@@ -26,3 +26,7 @@ config.json
 *_analysis.html
 *_offset.txt
 *_preview.mp4
+
+# 本地图标资源（不同步到 git）
+icons/
+*.ico
