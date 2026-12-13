@@ -1,0 +1,446 @@
+"""原生节奏条。输入为 export_player 的清单和已扣除播放偏移的谱面时间。"""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
+from typing import NamedTuple
+
+from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtQuick import QQuickItem, QQuickPaintedItem
+
+
+# make_html 使用 60 个源像素 × 1.8。把网页覆盖层的尺寸留在逻辑像素坐标，
+# 避免窗口启动时为取得常量而提前加载整套 matplotlib 分析模块。
+_STRIP_HEIGHT = 108
+_PLATE_WIDTH = round(_STRIP_HEIGHT * 173.2 / 130.8)
+_MARKER_DIAMETER = 52
+
+
+def _number(value):
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("节奏数据中存在无效数值")
+    return value
+
+
+@lru_cache(maxsize=64)
+def _readout(bpm: float, compact: bool):
+    """预生成分析页左端的两行文字轮廓，只在变速点和布局切换时重新排版。"""
+    caption, gap, number = (8, 4, 26) if compact else (11, 5, 34)
+    x = (_PLATE_WIDTH - (10 if compact else 20)) / 2
+    top = (_STRIP_HEIGHT - caption - gap - number * .95) / 2
+    font = QFont(["Noto Sans ExtraCondensed", "Consolas", "monospace"])
+    font.setPixelSize(caption)
+    font.setWeight(QFont.Weight.ExtraBold)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, caption * .18)
+    title = QPainterPath()
+    title.addText(0, 0, font, "BPM")
+    title.translate(QPointF(x, top + caption / 2) - title.boundingRect().center())
+    text = f"{bpm:.2f}".rstrip("0").rstrip(".")
+    value = _label(text, number, "Noto Sans ExtraCondensed,Consolas,monospace",
+                   "bold", "normal", "middle")
+    return title, value.translated(x, top + caption + gap + number * .95 / 2)
+
+
+def _draw_plate(painter: QPainter, bpm: float, compact: bool):
+    """按原页的三层五边形裁剪路径和水平偏移覆盖已经滚过判定点的部分。"""
+    path = QPainterPath()
+    path.lineTo(_PLATE_WIDTH * .875, 0)
+    path.lineTo(_PLATE_WIDTH, _STRIP_HEIGHT / 2)
+    path.lineTo(_PLATE_WIDTH * .875, _STRIP_HEIGHT)
+    path.lineTo(0, _STRIP_HEIGHT)
+    path.closeSubpath()
+    dark = QColor("#282828")
+    painter.fillPath(path, dark)
+    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 7.2 / 130.8, 1), 0), Qt.white)
+    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 18 / 130.8, 1), 0), dark)
+    title, value = _readout(bpm, compact)
+    painter.fillPath(title, QColor(255, 255, 255, 235))
+    painter.fillPath(value, Qt.white)
+
+
+@lru_cache(maxsize=512)
+def _label(text, size, family, weight, style, anchor):
+    """在较大字号下生成一次矢量轮廓，缩放和水平滚动时保留小数位置。"""
+    font = QFont(family.split(","))
+    font.setPixelSize(100)
+    font.setBold(weight == "bold")
+    font.setItalic(style == "italic")
+    path = QPainterPath()
+    path.addText(0, 0, font, text)
+    box = path.boundingRect()
+    x = {"start": box.left(), "end": box.right(), "middle": box.center().x()}[anchor]
+    scale = size / 100
+    return QTransform.fromScale(scale, scale).map(path.translated(-x, -box.center().y()))
+
+
+@lru_cache(maxsize=128)
+def _symbol(kind, radius):
+    path = QPainterPath()
+    if kind in ("dot", "circle", "ring"):
+        path.addEllipse(QPointF(), radius, radius)
+    elif kind in ("diamond", "diamond_ring", "star"):
+        count = 10 if kind == "star" else 4
+        path.moveTo(0, -radius)
+        for i in range(1, count):
+            angle = math.tau * i / count
+            r = radius * 0.45 if kind == "star" and i % 2 else radius
+            path.lineTo(r * math.sin(angle), -r * math.cos(angle))
+        path.closeSubpath()
+    elif kind == "tri":
+        path.moveTo(0, -radius)
+        path.lineTo(0, radius)
+        path.lineTo(1.3 * radius, 0)
+        path.closeSubpath()
+    else:
+        raise ValueError(f"未知节奏图元 {kind}")
+    return path
+
+
+@lru_cache(maxsize=128)
+def _pen(stroke, width, dash):
+    if stroke == "none" or width <= 0:
+        return QPen(Qt.PenStyle.NoPen)
+    pen = QPen(QColor(stroke), width, Qt.PenStyle.SolidLine,
+               Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin)
+    if dash:
+        # Qt 使用线宽的倍数，导出器使用绝对像素。
+        pen.setDashPattern([_number(v) / width for v in dash.split()])
+    return pen
+
+
+class _Glyph(NamedTuple):
+    x: float
+    y: float
+    path: QPainterPath
+    pen: QPen
+    brush: QBrush
+    stretch: bool
+
+
+def _glyph(p):
+    kind = p["type"]
+    pen = _pen(p.get("stroke", "none"), _number(p.get("stroke_width", 0)), p.get("dash"))
+    brush = QBrush()
+    if p.get("fill", "none") != "none":
+        color = QColor(p["fill"])
+        color.setAlphaF(_number(p.get("alpha", 1)))
+        brush = QBrush(color)
+
+    if kind == "line":
+        # schema 1 中 x1 是线段起点，不是包围盒右界。
+        x, y = _number(p["x1"]), _number(p["y1"])
+        path = QPainterPath()
+        path.lineTo(_number(p["x2"]) - x, _number(p["y2"]) - y)
+    else:
+        x, y = _number(p["x"]), _number(p["y"])
+        if kind == "rect":
+            path = QPainterPath()
+            path.addRect(0, 0, _number(p["width"]), _number(p["height"]))
+        elif kind == "text":
+            path = _label(str(p["text"]), _number(p["font_size"]),
+                          p.get("font_family", "SimHei,Microsoft YaHei"),
+                          p["weight"], p["style"], p["anchor"])
+        else:
+            path = _symbol(kind, _number(p["size" if kind == "tri" else "radius"]))
+    return _Glyph(x, y, path, pen, brush, kind in ("rect", "line"))
+
+
+class _Scene:
+    """只在切歌时解析图元，播放时从横向索引获取可见内容。"""
+
+    def __init__(self, manifest, scene):
+        if manifest["schema_version"] != 1 or scene["schema_version"] != 1:
+            raise ValueError("不支持的播放器数据版本")
+        self.height = _number(scene["height"])
+        self.spacing = _number(scene["px_per_beat"])
+        self.pad = _number(scene["pad_x"])
+        if self.height <= 0 or self.spacing <= 0 or not scene["primitives"]:
+            raise ValueError("节奏图为空或尺寸无效")
+
+        timing = manifest["timing"]
+        self.tempos = [(_number(t["time_sec"]), _number(t["beat"]), _number(t["bpm"]))
+                       for t in timing["bpm_timeline"]]
+        if not self.tempos or any(t[2] <= 0 for t in self.tempos):
+            raise ValueError("BPM 时间轴无效")
+        self.boundaries = [_number(v) for v in timing["measure_boundaries"]]
+        self.meters = [(_number(m["start_beat"]), str(m["signature"]))
+                       for m in timing["meter_sections"]] or [(0, "4/4")]
+
+        self.glyphs = []
+        spans = []
+        self.max_span = 0
+        self.backgrounds = []
+        self.center_y = self.height * 23 / 60
+        for record in sorted(scene["primitives"], key=lambda p: p["order"]):
+            g = _glyph(record)
+            box = g.path.boundingRect()
+            if record["type"] == "rect" and g.x == 0 and box.width() >= scene["width"]:
+                # 整行底色延伸至视口边缘，起始和结束处不会露出空白。
+                if g.y == 0:
+                    self.center_y = box.height() / 2
+                self.backgrounds.append((g.y, box.height(), g.brush))
+                continue
+            margin = g.pen.widthF() + 2
+            left = g.x + box.left() - margin
+            right = g.x + box.right() + margin
+            self.max_span = max(self.max_span, right - left)
+            spans.append((left, right, len(self.glyphs)))
+            self.glyphs.append(g)
+        self.spans = sorted(spans)
+        self.starts = [s[0] for s in self.spans]
+
+    def visible(self, left, right):
+        # 先二分，再按导出器的绘制顺序恢复图层，避免网格盖住音符。
+        start = bisect_left(self.starts, left - self.max_span)
+        end = bisect_right(self.starts, right)
+        indices = sorted(i for _, x2, i in self.spans[start:end] if x2 >= left)
+        return (self.glyphs[i] for i in indices)
+
+    def paint_tile(self, painter: QPainter, x, width, height, zoom):
+        """在桌面纹理和导出视频中按同一比例、相同的覆盖顺序绘制一段。"""
+        scale = height / self.height
+        size = min(zoom, 1.0)
+        left = x / (scale * zoom)
+        right = left + width / (scale * zoom)
+        painter.save()
+        painter.scale(scale, scale)
+        for y, h, brush in self.backgrounds:
+            painter.fillRect(QRectF(0, y, width / scale, h), brush)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for g in self.visible(left, right):
+            painter.save()
+            painter.translate((g.x - left) * zoom, g.y)
+            if g.stretch:
+                painter.scale(zoom, 1)
+            else:
+                painter.scale(size, size)
+            painter.setPen(g.pen)
+            painter.setBrush(g.brush)
+            painter.drawPath(g.path)
+            painter.restore()
+        painter.restore()
+
+    def state(self, position_ms):
+        seconds = position_ms / 1000
+        index = bisect_right(self.tempos, seconds, key=lambda t: t[0]) - 1
+        start, beat, bpm = self.tempos[max(0, index)]
+        # 与网页播放器一致，前导视频期间保持第一拍，最后一小节之后不再增加编号。
+        beat += max(0.0, seconds - start) * bpm / 60
+        measure = max(1, bisect_right(self.boundaries, beat + 1e-6))
+        section = bisect_right(self.meters, beat + 1e-6, key=lambda m: m[0]) - 1
+        return beat, bpm, measure, self.meters[max(0, section)][1]
+
+
+# 每段用独立的 Qt Quick 纹理。边缘留相同的重叠内容，避免非整数滑动时
+# 双线性采样在相邻纹理之间露出缝隙。
+_TILE_WIDTH = 512
+_BLEED = 4
+
+
+class _StripTile(QQuickPaintedItem):
+    """只在进入下一段、切谱或调整比例时提交新的图像。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.scene = None
+        self.zoom = 1.0
+        self.setWidth(_TILE_WIDTH + 2 * _BLEED)
+        self.setSmooth(True)
+        self.setFillColor(QColor("#10151e"))
+        self.setOpaquePainting(True)
+
+    def place(self, scene, index, height, zoom):
+        x = index * _TILE_WIDTH - _BLEED
+        if (self.scene is scene and self.x() == x and self.height() == height
+                and self.zoom == zoom):
+            return
+        self.scene, self.zoom = scene, zoom
+        self.setX(x)
+        self.setHeight(height)
+        self.update()
+
+    def paint(self, painter: QPainter):
+        if self.scene is not None and self.height() > 0:
+            self.scene.paint_tile(painter, self.x(), self.width(), self.height(), self.zoom)
+
+
+class _StripLayout:
+    """桌面预览和视频导出使用相同的判定点、BPM 底板和滚动坐标。"""
+
+    def __init__(self, scene, width, height, zoom, compact):
+        self.compact = compact
+        self.scale = height / _STRIP_HEIGHT
+        self.scale_x = height / scene.height * zoom
+        self.marker = width * (.20 if compact else .168)
+        self.point = QPointF(self.marker / self.scale, scene.center_y * _STRIP_HEIGHT / scene.height)
+        self.radius = _MARKER_DIAMETER * min(zoom, 1.0) / 2
+        self.readout_width = math.ceil(max(_PLATE_WIDTH, self.point.x() + self.radius + 2) * self.scale)
+
+    def offset(self, scene, beat):
+        return (scene.pad + beat * scene.spacing) * self.scale_x - self.marker
+
+    def paint_readout(self, painter: QPainter, bpm):
+        painter.save()
+        painter.scale(self.scale, self.scale)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _draw_plate(painter, bpm, self.compact)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 184), 1))
+        painter.drawEllipse(self.point, self.radius + .5, self.radius + .5)
+        painter.setPen(QPen(Qt.white, 2))
+        painter.drawEllipse(self.point, self.radius - 1, self.radius - 1)
+        painter.restore()
+
+
+class _Readout(QQuickPaintedItem):
+    """固定在视口上的 BPM 底板和定位圆，独立于滚动内容。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.bpm = 0.
+        self.layout = None
+
+    def paint(self, painter: QPainter):
+        if self.layout:
+            self.layout.paint_readout(painter, self.bpm)
+
+
+class RhythmStrip(QQuickItem):
+    manifestPathChanged = Signal()
+    positionMsChanged = Signal()
+    zoomChanged = Signal()
+    timingChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._path = self._error = ""
+        self._scene = None
+        self._position = self._beat = 0.0
+        self._zoom = 1.0
+        self._timing = (0.0, 0, "")
+        self.setImplicitHeight(_STRIP_HEIGHT)
+        self.setClip(True)
+        self._content = QQuickItem(self)
+        self._tiles: list[_StripTile] = []
+        self._first_tile = None
+        self._readout = _Readout(self)
+        self.widthChanged.connect(self._layout)
+        self.heightChanged.connect(self._layout)
+
+    ready = Property(bool, lambda self: self._scene is not None, notify=manifestPathChanged)
+    error = Property(str, lambda self: self._error, notify=manifestPathChanged)
+    bpm = Property(float, lambda self: self._timing[0], notify=timingChanged)
+    measure = Property(int, lambda self: self._timing[1], notify=timingChanged)
+    signature = Property(str, lambda self: self._timing[2], notify=timingChanged)
+
+    @Property(str, notify=manifestPathChanged)
+    def manifestPath(self):
+        return self._path
+
+    @manifestPath.setter
+    def manifestPath(self, value):
+        self._load(value, {}, {})
+
+    def set_scene(self, manifest: dict, scene: dict):
+        """在 GUI 线程接收后台直接生成的场景，传入两个空字典即可清空。"""
+        self._load("", manifest, scene)
+
+    def _load(self, path, manifest, scene):
+        self._path = path
+        self._scene = None
+        self._error = ""
+        try:
+            if path:
+                source = Path(path)
+                manifest = json.loads(source.read_text(encoding="utf-8"))
+                scene_path = source.parent / manifest["scene"]["path"]
+                scene = json.loads(scene_path.read_text(encoding="utf-8"))
+            if path or manifest or scene:
+                self._scene = _Scene(manifest, scene)
+        except (OSError, LookupError, ValueError, TypeError, AttributeError,
+                OverflowError, RecursionError) as exc:
+            self._error = f"无法加载节奏图：{exc}"
+        self._layout()
+        self._sync()
+        self.manifestPathChanged.emit()
+
+    @Property(float, notify=positionMsChanged)
+    def positionMs(self):
+        return self._position
+
+    @positionMs.setter
+    def positionMs(self, value):
+        if math.isfinite(value) and self._position != value:
+            self._position = value
+            self._sync()
+            self.positionMsChanged.emit()
+
+    @Property(float, notify=zoomChanged)
+    def zoom(self):
+        return self._zoom
+
+    @zoom.setter
+    def zoom(self, value):
+        if math.isfinite(value) and value > 0 and value != self._zoom:
+            self._zoom = value
+            self.zoomChanged.emit()
+            self._layout()
+
+    def _sync(self):
+        state = self._scene.state(self._position) if self._scene else (0.0, 0.0, 0, "")
+        self._beat = state[0]
+        if self._timing != state[1:]:
+            self._timing = state[1:]
+            self.timingChanged.emit()
+        if self._readout.bpm != state[1]:
+            self._readout.bpm = state[1]
+            self._readout.update()
+        self._scroll()
+
+    def _layout(self):
+        width, height = self.width(), self.height()
+        scene = self._scene
+        self._first_tile = None
+        if not scene or width <= 0 or height <= 0:
+            self._content.setVisible(False)
+            self._readout.setVisible(False)
+            for tile in self._tiles:
+                tile.scene = None
+            return
+        self._content.setVisible(True)
+        self._readout.setVisible(True)
+        # 左、右各保留至少一块预绘区。只分配当前窗口需要的纹理数量。
+        count = math.ceil(width / _TILE_WIDTH) + 3
+        while len(self._tiles) < count:
+            self._tiles.append(_StripTile(self._content))
+        while len(self._tiles) > count:
+            self._tiles.pop().deleteLater()
+
+        window = self.window()
+        compact = width <= 700 or (window is not None and window.height() <= 620)
+        plate = self._readout
+        plate.layout = _StripLayout(scene, width, height, self._zoom, compact)
+        plate.setWidth(plate.layout.readout_width)
+        plate.setHeight(height)
+        plate.update()
+        self._scroll()
+
+    def _scroll(self):
+        scene = self._scene
+        if not scene or not self._tiles or self.width() <= 0 or self.height() <= 0:
+            return
+        offset = self._readout.layout.offset(scene, self._beat)
+        # 普通帧只平移一个父节点。跨段后按编号循环使用纹理，跳转时直接定位。
+        self._content.setX(-offset)
+        first = math.floor(offset / _TILE_WIDTH) - 1
+        if self._first_tile == first:
+            return
+        self._first_tile = first
+        count = len(self._tiles)
+        for index in range(first, first + count):
+            self._tiles[index % count].place(scene, index, self.height(), self._zoom)

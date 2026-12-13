@@ -1,3 +1,16 @@
+<#
+.SYNOPSIS
+将应用源码及所需工具打包为可直接运行的 Windows x64 ZIP。
+.DESCRIPTION
+先在暂存目录组装 app 与 required-programs，通过嵌入式 Python 冒烟检查后压缩，
+并生成 SHA-256 校验文件；源码中的用户歌曲和下载缓存不纳入发行包。
+.PARAMETER Version
+用于包名和 VERSION 文件的版本号，格式为 v主版本.次版本.修订号。
+.PARAMETER OutputDirectory
+发行文件输出目录，默认为项目根目录下的 release。
+.PARAMETER SkipRuntimeBuild
+当嵌入式 Python 或桌面依赖缺失时直接报错，不自动调用运行时构建脚本。
+#>
 [CmdletBinding()]
 param(
     [string]$Version = "v0.3.0",
@@ -17,6 +30,7 @@ if (-not $OutputDirectory) {
 }
 $releaseRoot = [System.IO.Path]::GetFullPath($OutputDirectory)
 $packageName = "maimai-rhythm-analysis-$Version-windows-x64-full"
+# 源码与较大的工具分开存放；启动器通过 MRA_APP_ROOT 连接二者。
 $stageRoot = Join-Path $releaseRoot ".staging"
 $packageRoot = Join-Path $stageRoot $packageName
 $appRoot = Join-Path $packageRoot "app"
@@ -26,6 +40,7 @@ $pythonSource = Join-Path $project ".tools\python\$pythonVersion"
 $archive = Join-Path $releaseRoot "$packageName.zip"
 $checksum = "$archive.sha256"
 
+# 复制目录内容而非目录自身，保证发布布局不额外嵌套一层源目录名称。
 function Copy-DirectoryContent([string]$Source, [string]$Destination) {
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
         throw "缺少发行内容: $Source"
@@ -34,6 +49,7 @@ function Copy-DirectoryContent([string]$Source, [string]$Destination) {
     Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $Destination -Recurse -Force
 }
 
+# 相对 .tools 的结构在发布包中保持一致，供运行时按固定路径定位工具。
 function Copy-Runtime([string]$RelativePath) {
     $source = Join-Path (Join-Path $project ".tools") $RelativePath
     $destination = Join-Path $runtimeRoot $RelativePath
@@ -41,9 +57,12 @@ function Copy-Runtime([string]$RelativePath) {
 }
 
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-if (-not (Test-Path -LiteralPath (Join-Path $pythonSource "python.exe") -PathType Leaf)) {
+# 之前的 Web 版运行时也有 python.exe，需要补装 Qt Quick 和多媒体依赖。
+$qtMultimedia = Join-Path $pythonSource "Lib\site-packages\PySide6\QtMultimedia.pyd"
+if (-not (Test-Path -LiteralPath (Join-Path $pythonSource "python.exe") -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $qtMultimedia -PathType Leaf)) {
     if ($SkipRuntimeBuild) {
-        throw "缺少嵌入式 Python 运行时: $pythonSource"
+        throw "缺少嵌入式 Python 或 PySide6 运行时: $pythonSource"
     }
     & (Join-Path $PSScriptRoot "build_runtime.ps1") -PythonVersion $pythonVersion
     if ($LASTEXITCODE -ne 0) {
@@ -51,6 +70,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $pythonSource "python.exe") -PathTyp
     }
 }
 if (Test-Path -LiteralPath $stageRoot) {
+    # 暂存目录可重复构建，但递归清理前必须确认它仍位于本次发行目录内。
     $resolvedStage = [System.IO.Path]::GetFullPath($stageRoot)
     if (-not $resolvedStage.StartsWith($releaseRoot + [System.IO.Path]::DirectorySeparatorChar,
             [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -64,6 +84,11 @@ New-Item -ItemType Directory -Path $appRoot, $runtimeRoot, (Join-Path $appRoot "
 
 Copy-DirectoryContent (Join-Path $project "mra") (Join-Path $appRoot "mra")
 Copy-DirectoryContent (Join-Path $project "docs") (Join-Path $appRoot "docs")
+& (Join-Path $PSScriptRoot "build_desktop_launcher.ps1") -OutputDirectory $appRoot
+$icon = Join-Path $project "maimai-rhythm-analysis.ico"
+if (Test-Path -LiteralPath $icon -PathType Leaf) {
+    Copy-Item -LiteralPath $icon -Destination $appRoot -Force
+}
 
 $rootFiles = @(
     "README.md",
@@ -95,6 +120,7 @@ foreach ($file in $requiredFiles) {
     }
 }
 
+# 使用单引号 here-string 保留批处理变量，直到用户运行启动器时再由 cmd 展开。
 $runAll = @'
 @echo off
 setlocal
@@ -124,23 +150,38 @@ $songsReadme = @'
 每首歌至少需要 maidata.txt 和 track.mp3，bg.png、pv.mp4 为可选文件。
 '@
 
+# run_all.bat 内容为纯英文用 ASCII 写出；两个含中文的启动/说明文件改用 UTF-8。
 Set-Content -LiteralPath (Join-Path $appRoot "run_all.bat") -Value $runAll -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $appRoot "启动节奏分析.cmd") -Value $startWeb -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $appRoot "songs\把歌曲放到这里.txt") -Value $songsReadme -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $packageRoot "VERSION") -Value $Version -Encoding ASCII
 
+# 压缩前检查组装目录，缺失运行依赖时提前失败，避免生成表面完整的 ZIP。
 & (Join-Path $PSScriptRoot "smoke_test_release.ps1") -PackageRoot $packageRoot
 if ($LASTEXITCODE -ne 0) {
     throw "发行包冒烟测试失败，退出码 $LASTEXITCODE"
 }
 
+# 使用 Windows 自带的 tar.exe 打包（-a 按扩展名自动选格式），无需引入额外压缩依赖。
 $tar = Get-Command tar.exe -ErrorAction Stop
-& $tar.Source -a -c -f $archive -C $stageRoot $packageName
+# 显式写入 ZIP 的 UTF-8 标志，避免系统解压器把中文入口名称按本地代码页解码。
+# Qt Quick 桌面端无需随 PySide6 分发 Chromium 和网页引擎资源。
+# MajdataViewX 发现同目录的独立编辑器时会自动启动它。播放器只需要预览程序。
+& $tar.Source -a -c -f $archive --options "zip:hdrcharset=UTF-8" `
+    --exclude="__pycache__" --exclude="*WebEngine*" --exclude="MajdataEdit-Neo.exe" `
+    --exclude="*webengine*" --exclude="*WebView*" --exclude="v8_context_snapshot*" `
+    -C $stageRoot $packageName
 if ($LASTEXITCODE -ne 0) {
     throw "创建 ZIP 失败，退出码: $LASTEXITCODE"
 }
 
+& (Join-Path $pythonSource "python.exe") -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); z.getinfo(sys.argv[2] + '/app/节奏分析桌面版.exe'); z.close()" $archive $packageName
+if ($LASTEXITCODE -ne 0) {
+    throw "无法从 ZIP 读取桌面启动器，请检查文件名编码。"
+}
+
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+# 校验文件记录最终 ZIP 的摘要，供下载后核对；完成后清除本次暂存副本。
 Set-Content -LiteralPath $checksum -Value "$hash *$([System.IO.Path]::GetFileName($archive))" -Encoding ASCII
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 

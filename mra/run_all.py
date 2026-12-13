@@ -6,11 +6,12 @@ maimai 节奏解析 一键生成
   1. init_meter     — 生成默认 4/4 拍号文件
   2. visualize      — 用拍号时间轴生成节奏解析图片 (SVG + PNG)
   3. render_preview — 从 maidata.txt 生成缺失的谱面预览视频 (MajdataView)
-  4. align_audio    — 自动对齐视频音轨与谱面 (首个 tap 检测)
+  4. align_audio    — 自动对齐视频音轨与谱面 (整曲相关匹配，失败时回退到 onset 检测)
   5. make_html      — 生成网页版 (谱面预览视频 + 滚动节奏条)
   6. export_player  — 导出原生桌面播放器 manifest/scene
 
-各步骤相互独立，某步失败不会阻断后续步骤。
+一般步骤失败后仍尝试后续步骤；音频对齐失败时停止该难度的 HTML 与播放器导出，
+避免将旧偏移量固化到新的前端产物中。
 用法:
   python run_all.py                            # 批量所有歌曲 (默认 MASTER/Re:MASTER)
   python run_all.py -d "WiPE OUT MEMORIES"     # 单曲
@@ -31,10 +32,12 @@ from .song_library import PROJECT_ROOT, discover_song_folders
 
 
 def timestamp_now() -> str:
+    """生成日志使用的本地时分秒；步骤耗时另用单调计时器计算。"""
     return datetime.now().strftime("%H:%M:%S")
 
 
 def target_difficulties_for_song(song_path, requested_difficulty=None):
+    """显式指定时原样交给步骤处理；否则优先选择现有 MASTER/Re:MASTER。"""
     if requested_difficulty is not None:
         return [requested_difficulty]
     maidata = os.path.join(song_path, 'maidata.txt')
@@ -44,11 +47,16 @@ def target_difficulties_for_song(song_path, requested_difficulty=None):
 
 
 def run_step(name, script, args_list, force=False):
-    """运行单个步骤的脚本，返回是否成功"""
+    """用当前 Python 解释器运行脚本或模块，按进程退出码返回是否成功。
+
+    成功时仅展示步骤耗时，失败时补充标准输出和错误输出以便定位原因。
+    项目根目录作为子进程工作目录，保证模块导入和相对路径一致。
+    """
     if script.endswith('.py'):
         cmd = [sys.executable, script] + args_list
     else:
         cmd = [sys.executable, '-m', script] + args_list
+    # 强制参数统一追加在命令末尾；先检查是否已存在，避免个别子命令重复出现 -f。
     if force and '-f' not in cmd:
         cmd.append('-f')
     started = time.perf_counter()
@@ -103,6 +111,7 @@ def main():
     ]
 
     ok_all = True
+    # 每首歌逐难度运行完整链路；累计失败状态，最终通过退出码反馈批处理结果。
     for song in selected_songs:
         difficulties = target_difficulties_for_song(song.path, args.difficulty)
         for difficulty in difficulties:

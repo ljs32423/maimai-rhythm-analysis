@@ -1,3 +1,9 @@
+"""跨模块回归测试：从歌曲发现到图形、媒体、HTML 与命令行流水线。
+
+使用最小谱面、临时目录和进程替身验证模块间约定；直接检查图元与生成文件，
+覆盖时间轴、显示优先级、内容缓存失效及失败步骤对后续产物的影响。
+"""
+
 import json
 import os
 import sys
@@ -43,19 +49,25 @@ MAIDATA_WITH_TOUCH = """&title=DX Song
 
 
 class DifficultyTests(unittest.TestCase):
+    """保证 Re:MASTER 显示名称、Windows 安全文件名和历史文件查找各自一致。"""
+
     def test_remaster_keeps_display_label(self):
+        """难度 6 的显示名称保持 Re:MASTER。"""
         self.assertEqual(difficulty_name(6), "Re:MASTER")
 
     def test_remaster_uses_safe_file_stem(self):
+        """难度 6 的文件主干不含冒号（ReMASTER），保证 Windows 文件名兼容。"""
         self.assertEqual(difficulty_file_stem(6), "ReMASTER")
         self.assertNotIn(":", difficulty_file_stem(6))
 
     def test_remaster_preview_candidates_include_safe_name(self):
+        """难度 6 的预览候选首位为标准 outputs/ReMASTER/video 路径，且包含安全文件名候选。"""
         candidates = preview_video_candidates(6)
         self.assertEqual(candidates[0], "outputs/ReMASTER/video/preview.mp4")
         self.assertIn("ReMASTER_preview.mp4", candidates)
 
     def test_remaster_preview_finder_accepts_punctuation_and_case(self):
+        """查找难度 6 预览时忽略文件名中的标点与大小写差异，仍能命中实际文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             actual = Path(tmp) / "re.master_PREVIEW.MP4"
             actual.touch()
@@ -63,7 +75,11 @@ class DifficultyTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    """验证真实业务模块协作，外部录制/编码调用在对应测试中用替身隔离。"""
+
+    # 歌曲发现：首次迁移可按旧目录名选择，后续扫描按新曲名稳定找到同一目录。
     def test_song_folders_move_into_library_and_use_maidata_title(self):
+        """首次按旧目录 id 迁移，谱面搬入 songs/maidata标题 目录；再按新曲名扫描可稳定找到同一目录。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             legacy = root / "11820"
@@ -83,9 +99,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual([song.path for song in second], [expected])
 
     def test_song_folder_name_replaces_windows_invalid_characters(self):
+        """目录名中的 Windows 非法字符（: / ?）被替换成全角等价字符。"""
         self.assertEqual(safe_folder_name('A:B/C?'), 'A：B／C？')
 
     def test_song_folder_name_appends_dx_suffix_when_touch_exists(self):
+        """谱面含触摸音符时，迁移目录名自动追加 [DX] 后缀。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             legacy = root / "12345"
@@ -98,6 +116,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue((expected / "maidata.txt").exists())
 
     def test_song_selector_prefers_directory_name_before_shared_title(self):
+        """多个歌曲共享同一标题时按目录名精确匹配，两种查询都各选对目标目录。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             library = root / "songs"
@@ -119,6 +138,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual([song.path for song in variant_songs], [variant])
 
     def test_preview_recording_defaults_match_requested_view_settings(self):
+        """录制请求负载携带 noteSpeed/touchSpeed 7.5 与背景覆盖 0.5 的默认设置。"""
+        # 录制设置同时影响工具请求和用户看到的预览，集中锁定这些默认约定。
         response = mock.MagicMock()
         response.status = 200
         response.__enter__.return_value = response
@@ -131,12 +152,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(payload['backgroundCover'], 0.5)
 
     def test_recording_disables_pv_playback_by_default(self):
+        """录制默认关闭 PV 播放开关。"""
         self.assertFalse(render_preview.ENABLE_PV_PLAYBACK)
 
     def test_audio_alignment_uses_higher_sample_rate(self):
+        """音频对齐以 22050 Hz 采样，保证对齐精度。"""
         self.assertEqual(align_audio.ALIGN_SAMPLE_RATE, 22050)
 
     def test_default_majdata_home_prefers_sibling_required_programs(self):
+        """无显式配置时优先选择随程序同级的 required-programs 内 MajdataView，而非应用内 .tools。"""
         with tempfile.TemporaryDirectory() as tmp:
             app_root = Path(tmp) / "app"
             sibling_tools = Path(tmp) / "required-programs" / ".tools" / "majdataviewx" / render_preview.MAJDATA_VERSION
@@ -152,6 +176,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(render_preview.default_majdata_home(), sibling_tools)
 
     def test_preview_recording_uses_2k_at_60_fps(self):
+        """录制窗口为 2560x1440，ffmpeg 参数固定 60fps、cfr 与 ultrafast。"""
         self.assertEqual(render_preview.render_window_size(), (2560, 1440))
         arguments = render_preview.RECORDER_FFMPEG_ARGUMENTS
         self.assertIn('-s "{0}x{1}"', arguments)
@@ -160,6 +185,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('-fps_mode cfr', arguments)
 
     def test_recording_skips_pv_preparation_when_disabled(self):
+        """关闭 PV 播放后不执行任何子进程，也不在工作目录生成 pv.mp4。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = root / "song"
@@ -176,6 +202,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((work / "pv.mp4").exists())
 
     def test_recording_pv_is_normalized_without_overwriting_source(self):
+        """开启 PV 播放时把源 pv 规范化为 baseline/60fps 的工作副本，源文件保持原字节。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = root / "song"
@@ -203,7 +230,41 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("setpts=PTS-STARTPTS,fps=60", command)
             self.assertEqual(run.call_args.kwargs["cwd"], work)
 
+    def test_recording_does_not_control_an_existing_majdataviewx(self):
+        """已有实时预览占用端口时仍可读取缓存，强制录制则在启动前退出。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "Majdata"
+            song = Path(tmp) / "song"
+            home.mkdir()
+            # 旧目录原地升级时可能同时包含两版编辑器。
+            (home / "MajdataEdit.dll").touch()
+            (home / "MajdataEdit-Neo.dll").touch()
+            output = preview_video_path(song, 5)
+            output.parent.mkdir(parents=True)
+            output.write_bytes(b"cached")
+            with mock.patch.object(render_preview, "find_executable", return_value="ffmpeg"), \
+                 mock.patch.object(render_preview, "configure_recorder"), \
+                 mock.patch.object(render_preview, "prepare_recording_assets", return_value=None), \
+                 mock.patch.object(render_preview, "majdatax_ws_ready", return_value=True) as ready, \
+                 mock.patch.object(render_preview.subprocess, "Popen") as launch, \
+                 mock.patch.object(render_preview, "post_record_majdatax") as record:
+                self.assertEqual(render_preview.record_preview(home, song, 5), output)
+                ready.assert_not_called()
+                with self.assertRaisesRegex(RuntimeError, "8083.*关闭其他窗口的实时预览.*重试"):
+                    render_preview.record_preview(home, song, 5, force=True)
+                launch.assert_not_called()
+                record.assert_not_called()
+            self.assertEqual(output.read_bytes(), b"cached")
+
     def test_recording_closes_majdata_explorer_window_after_success(self):
+        """新版启动前端口空闲，启动后通过 WebSocket 录制并关闭输出目录。"""
+        self._check_successful_recording(legacy=False)
+
+    def test_legacy_recording_uses_only_http(self):
+        """旧版只等待 HTTP，即使有其他实时预览也不使用它的控制端口。"""
+        self._check_successful_recording(legacy=True)
+
+    def _check_successful_recording(self, legacy: bool):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "Majdata"
@@ -212,32 +273,39 @@ class WorkflowTests(unittest.TestCase):
             song.mkdir()
             viewer = home / "MajdataView.exe"
             viewer.write_bytes(b"")
+            if legacy:
+                (home / "MajdataEdit.dll").touch()
             output = preview_video_path(song, 5)
 
             process = mock.Mock()
             process.pid = 1234
-            process.poll.side_effect = [None]
-            fake_response = mock.MagicMock()
-            fake_response.status = 200
-            fake_response.__enter__.return_value = fake_response
+            process.poll.return_value = None
 
-            with mock.patch.object(render_preview, "find_executable", side_effect=["ffprobe", "ffmpeg"]), \
-                 mock.patch.object(render_preview, "configure_recorder"), \
-                 mock.patch.object(render_preview, "convert_maidata", return_value=song / "majdata.json"), \
-                 mock.patch.object(render_preview, "prepare_audio"), \
-                 mock.patch.object(render_preview, "prepare_recording_assets", return_value=None), \
-                 mock.patch.object(render_preview, "render_window_size", return_value=(2560, 1440)), \
-                 mock.patch.object(render_preview.subprocess, "Popen", return_value=process), \
-                 mock.patch.object(render_preview, "http_ready", return_value=True), \
-                 mock.patch.object(render_preview, "post_record"), \
-                 mock.patch.object(render_preview, "video_is_complete", side_effect=[True]), \
-                 mock.patch.object(render_preview, "video_has_picture", return_value=True), \
-                 mock.patch.object(render_preview, "crop_recorded_preview",
-                                   side_effect=lambda _ffmpeg, src, dst: Path(dst).write_bytes(Path(src).read_bytes())), \
-                 mock.patch.object(render_preview, "close_explorer_window_for_path") as close_window, \
-                 mock.patch.object(render_preview, "stop_process_tree"), \
-                 mock.patch.object(render_preview.urllib.request, "urlopen", return_value=fake_response), \
-                 mock.patch.object(render_preview.tempfile, "TemporaryDirectory") as tempdir:
+            ready = mock.Mock(side_effect=[True] if legacy else [False, True])
+            with (
+                mock.patch.multiple(
+                    render_preview,
+                    find_executable=mock.Mock(side_effect=["ffprobe", "ffmpeg"]),
+                    configure_recorder=mock.DEFAULT,
+                    convert_maidata=mock.Mock(return_value=song / "majdata.json"),
+                    prepare_audio=mock.DEFAULT,
+                    prepare_recording_assets=mock.Mock(return_value=None),
+                    render_window_size=mock.Mock(return_value=(2560, 1440)),
+                    move_windows_offscreen=mock.DEFAULT,
+                    http_ready=mock.Mock(side_effect=[False, True] if legacy else [False]),
+                    majdatax_ws_ready=ready,
+                    post_record=mock.DEFAULT,
+                    post_record_majdatax=mock.DEFAULT,
+                    video_is_complete=mock.Mock(return_value=True),
+                    video_has_picture=mock.Mock(return_value=True),
+                    crop_recorded_preview=lambda _ffmpeg, src, dst: dst.write_bytes(src.read_bytes()),
+                    close_explorer_window_for_path=mock.DEFAULT,
+                    stop_process_tree=mock.DEFAULT,
+                ) as calls,
+                mock.patch.object(render_preview.subprocess, "Popen", return_value=process),
+                mock.patch.object(render_preview.time, "sleep"),
+                mock.patch.object(render_preview.tempfile, "TemporaryDirectory") as tempdir,
+            ):
                 work = root / "work"
                 work.mkdir()
                 raw = work / "out.mp4"
@@ -246,13 +314,22 @@ class WorkflowTests(unittest.TestCase):
                 tempdir.return_value.__exit__.return_value = False
                 result = render_preview.record_preview(home, song, 5, force=True, timeout=1)
 
+            if legacy:
+                ready.assert_not_called()
+                calls["post_record"].assert_called_once()
+                calls["post_record_majdatax"].assert_not_called()
+            else:
+                self.assertEqual(ready.call_count, 2)
+                calls["post_record"].assert_not_called()
+                calls["post_record_majdatax"].assert_called_once()
             self.assertEqual(result, output)
             self.assertEqual(output.read_bytes(), b"video")
             tempdir.assert_called_once_with(prefix="mra-majdata-record-")
-            close_window.assert_called_once_with(work)
+            calls["close_explorer_window_for_path"].assert_called_once_with(work)
             self.assertTrue(output.exists())
 
     def test_final_preview_reencodes_audio_for_browser_compatibility(self):
+        """最终裁剪预览时音频不使用 copy，而重编码为 aac 固定码率以兼容浏览器。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "raw.mp4"
@@ -282,6 +359,7 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_key_sounds_are_enabled_and_follow_majdata_note_types(self):
+        """按键音事件按 Majdata 音符类型展开：普通判定/回答、触摸烟花与 Break 滑条起头各得所需音效集合。"""
         self.assertTrue(render_preview.ENABLE_KEY_SOUNDS)
         chart = {
             "timingList": [{
@@ -302,6 +380,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(events[2.0], {"break_slide", "judge_break_slide"})
 
     def test_simultaneous_touch_notes_share_one_touch_sound(self):
+        """同一时刻的多触摸（含重复时间组）只合成一次 touch 音效。"""
         chart = {
             "timingList": [
                 {
@@ -313,7 +392,7 @@ class WorkflowTests(unittest.TestCase):
                     ],
                 },
                 {
-                    # Duplicate timing groups must also collapse to one cue.
+                    # 重复时间组也应合并为一次音效，避免同一时刻叠加重复触摸声。
                     "time": 1.0,
                     "noteList": [{"noteType": 3, "isHanabi": False}],
                 },
@@ -326,6 +405,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(events[1.0], {"answer", "hanabi", "touch"})
 
     def test_key_sound_mixer_adds_lead_in_and_note_audio(self):
+        """混音把 track_start 前导与应答/判定音写入输出，开头与 500 采样处均应非静音。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "Majdata"
@@ -352,6 +432,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertGreater(abs(int(mixed[500, 0])), 0)
 
     def test_long_svgs_have_trailing_measures_but_folded_png_does_not(self):
+        """长条 SVG 在曲尾多保留整段额外小节，而折叠 PNG 不含多余小节。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -370,6 +451,8 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_rhythm_shape_uses_nearest_neighbor_not_displayed_next_gap(self):
+        """图形形状参考前一间隔（16 分得圆点），而时值标签参考后一间隔（附点 4.）。"""
+        # 图形分类可参考前一间隔，而时值文字描述后一间隔，两者用途不同。
         chart = Chart(
             level=12,
             designer="Tester",
@@ -391,6 +474,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(any(p[0] == 'diamond' and p[1] == middle_x for p in primitives))
 
     def test_rhythm_shape_can_use_dotted_previous_gap(self):
+        """前间隔为附点时音符形状取菱形，时值仍标注后间隔。"""
         chart = Chart(
             level=12,
             designer="Tester",
@@ -411,6 +495,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(any(p[0] == 'diamond' and p[1] == middle_x for p in primitives))
 
     def test_rhythm_infers_quintuplet_from_fine_grained_approximation_run(self):
+        """19/96×3+20/96 的近似细分被推断为 20 五连音，且样式标注一致。"""
         deltas = [19 / 96, 19 / 96, 19 / 96, 20 / 96]
         beat_positions = [0.0]
         for delta in deltas:
@@ -426,6 +511,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([event['style_label'] for event in events], ['20', '20', '20', '20', '20'])
 
     def test_rhythm_infers_septuplet_from_fine_grained_approximation_run(self):
+        """约 1/7 拍的抖动间隔序列被推断为 28 七连音。"""
         deltas = [53 / 384, 56 / 384, 54 / 384, 56 / 384, 54 / 384, 55 / 384]
         beat_positions = [0.0]
         for delta in deltas:
@@ -441,6 +527,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([event['style_label'] for event in events], ['28', '28', '28', '28', '28', '28', '28'])
 
     def test_rhythm_does_not_merge_regular_sixteenths_into_following_quintuplet_run(self):
+        """规整十六分不并入其后的五连音运行，前段保持 16 标注。"""
         beat_positions = [0.0, 0.25, 0.5, 0.75, 0.947916667, 1.145833334, 1.343750001, 1.541666668, 1.75]
         chart = Chart(
             level=12,
@@ -453,6 +540,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([event['nv_label'] for event in events[3:8]], ['20', '20', '20', '20', '20'])
 
     def test_rhythm_infers_quintuplet_from_96th_grid_5_5_4_pattern(self):
+        """96 分网格 5-5-4 模式的一拍被推断为五个 20 五连音。"""
         deltas = [5 / 24, 5 / 24, 4 / 24, 5 / 24, 5 / 24]
         beat_positions = [0.0]
         for delta in deltas:
@@ -467,6 +555,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([event['nv_label'] for event in events[:-1]], ['20', '20', '20', '20', '20'])
 
     def test_rhythm_infers_quintuplet_from_96th_grid_compensated_run(self):
+        """带补偿的 96 分网格全程推断为 20 五连音，且显示与屏幕间距均匀。"""
         deltas = [5 / 24, 5 / 24, 4 / 24, 5 / 24, 4 / 24, 6 / 24, 5 / 24, 4 / 24, 5 / 24, 5 / 24]
         beat_positions = [0.0]
         for delta in deltas:
@@ -496,6 +585,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(abs(gap - screen_gaps[0]) < 1e-9 for gap in screen_gaps))
 
     def test_rhythm_does_not_normalize_coarse_skipped_comma_gaps_to_quintuplets(self):
+        """跳过的粗粒度逗号间隔（1.5/2 拍）不被归一化为五连音，标注与间距保持原样。"""
         deltas = [1.5, 1.5, 1.5, 2.0, 1.5, 1.5, 1.5]
         beat_positions = [0.0]
         for delta in deltas:
@@ -518,6 +608,7 @@ class WorkflowTests(unittest.TestCase):
                             for actual, expected in zip(display_gaps, deltas)))
 
     def test_rhythm_does_not_normalize_clean_integer_meter_mix_to_tuplets(self):
+        """规整的 16 分与三连混合不被归一化，保留各自标注与原始间距。"""
         deltas = [1 / 4, 1 / 3, 1 / 3, 1 / 3, 1 / 4]
         beat_positions = [0.0]
         for delta in deltas:
@@ -540,6 +631,7 @@ class WorkflowTests(unittest.TestCase):
                             for actual, expected in zip(display_gaps, deltas)))
 
     def test_rhythm_does_not_promote_long_hold_gaps_to_complex_non_tuplet(self):
+        """长按间的长间隔以精确分数标注，不强行归并为复杂连音。"""
         beat_positions = [8 + 1 / 12, 10, 12, 14, 16, 18, 20]
         chart = Chart(
             level=12,
@@ -552,6 +644,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([event['nv_label'] for event in events[1:6]], ['2', '2', '2', '2', '2'])
 
     def test_variable_bpm_timing_segments_include_starting_beat(self):
+        """build_timing_segments 每段从起始拍开始，并把时间换算到对应 BPM。"""
         chart = Chart(
             level=12,
             designer="Tester",
@@ -567,6 +660,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_audio_alignment_keeps_first_note_arrival_synced_with_scroll_marker(self):
+        """对齐偏移叠加 first_offset 使首音与滚动标记同步，并写入 offset 文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -588,6 +682,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(offset_file_path(root, 5).read_text(encoding="utf-8").strip(), "6.5000")
 
     def test_audio_alignment_reuses_matching_fingerprint_without_processing_media(self):
+        """指纹命中缓存时跳过媒体解码，直接读回旧偏移且文件不被重写。"""
+        # 命中缓存应连媒体解码/分析也跳过，而不仅仅是避免再次写偏移文件。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             maidata = root / "maidata.txt"
@@ -613,6 +709,7 @@ class WorkflowTests(unittest.TestCase):
             extract.assert_not_called()
 
     def test_audio_alignment_recalculates_when_media_fingerprint_changes(self):
+        """媒体文件内容变化使指纹失配，重新执行解码与相关对齐计算。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             maidata = root / "maidata.txt"
@@ -642,6 +739,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(extract.call_count, 2)
 
     def test_forced_audio_alignment_atomically_overwrites_existing_offset(self):
+        """force=True 忽略缓存重算，并原子覆盖 offset 文件、不留临时文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -666,6 +764,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(list(output.parent.glob(".offset.txt.*.tmp")), [])
 
     def test_required_release_tools_are_resolved_without_downloading(self):
+        """.tools 下已有 MajdataView/ffprobe 时直接解析返回，不触发下载。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / ".tools"
             viewer = root / "majdataviewx" / render_preview.MAJDATA_VERSION
@@ -681,6 +780,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(render_preview.require_ffprobe(), str(probe))
 
     def test_missing_release_tools_have_actionable_error(self):
+        """工具缺失且 PATH 不可用时抛错，并提示 Windows x64 完整包安装指引。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / ".tools"
             with mock.patch.object(render_preview, "LOCAL_TOOLS_ROOT", root), \
@@ -693,6 +793,7 @@ class WorkflowTests(unittest.TestCase):
                     render_preview.require_ffprobe()
 
     def test_variable_bpm_marker_is_rendered(self):
+        """变 BPM 位置渲染 BPM 240 文本标注。"""
         chart = Chart(
             level=12,
             designer="Tester",
@@ -703,6 +804,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('BPM 240', labels)
 
     def test_repeated_same_bpm_marker_is_not_rendered(self):
+        """连续相同 BPM 段不重复标注，只在真实变化处输出 240 与 120。"""
         chart = Chart(
             level=12,
             designer="Tester",
@@ -723,6 +825,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(['BPM 240', 'BPM 120'], labels)
 
     def test_bpm_and_meter_changes_at_same_beat_keep_horizontal_gap(self):
+        """同拍处的拍号与 BPM 标注保持设定的横向间隙，不互相重叠。"""
         chart = Chart(
             level=12,
             designer="Tester",
@@ -758,12 +861,14 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_measure_boundary_keeps_sixteenth_subdivision_dots(self):
+        """小节边界内保留十六分细分点。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         primitives, _ = visualize.build_primitives([], 8, 8, 120, chart)
         expected_x = visualize.PAD_X + 4.25 * visualize.PX_PER_BEAT
         self.assertTrue(any(p[0] == 'dot' and p[1] == expected_x for p in primitives))
 
     def test_left_padding_renders_empty_beat_grid(self):
+        """左侧留白区也渲染空拍网格（竖线与细分点）。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         primitives, _ = visualize.build_primitives([], 8, 8, 120, chart)
         self.assertTrue(any(
@@ -776,6 +881,8 @@ class WorkflowTests(unittest.TestCase):
         ))
 
     def test_primitive_spatial_index_matches_full_scan_and_preserves_order(self):
+        """空间索引查询结果与全量扫描一致，且保持图元绘制顺序。"""
+        # 空间索引优化必须得到与全量扫描相同的图元集合和绘制先后顺序。
         primitives = [
             ('rect', 0, 0, 50, 20, '#000', 1),
             ('dot', 90, 10, 5, '#fff'),
@@ -812,6 +919,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(filtered, expected)
 
     def test_segment_svg_uses_two_sided_bleed_without_logical_gap(self):
+        """相邻 SVG 分段带双侧 bleed，重叠恰为 2 倍 bleed 且标有分段标记。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
@@ -836,6 +944,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(visualize.STRIP_SEGMENT_MARKER, second_text)
 
     def test_analysis_context_reuses_long_layout_for_all_consumers(self):
+        """同一上下文对相同参数多次调用复用同一个图元对象，只构建一次。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -851,6 +960,7 @@ class WorkflowTests(unittest.TestCase):
             build.assert_called_once()
 
     def test_visualize_writes_safe_remaster_paths(self):
+        """process_song 将 Re:MASTER 产物写到无冒号的安全路径，并渲染分段 SVG。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -870,6 +980,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((root / "Re").exists())
 
     def test_visualize_records_existing_outputs_then_skips_unchanged_content(self):
+        """首次运行记录已有产物并生成缺失部分；内容未变时第二次运行全部跳过渲染。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -906,6 +1017,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue((root / "outputs" / "ReMASTER" / "strip" / "segments" / "strip_seg_000.svg").exists())
 
     def test_visualize_rebuilds_when_maidata_content_changes_even_with_older_mtime(self):
+        """maidata 内容变化（即使时间戳被改旧）也必须重建，缓存依据内容而非时间。"""
+        # 模拟替换文件时保留旧时间戳，验证缓存依据实际内容而非时间新旧。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             maidata = root / "maidata.txt"
@@ -938,6 +1051,7 @@ class WorkflowTests(unittest.TestCase):
             segment_render.assert_called_once()
 
     def test_visualize_rebuilds_existing_outputs_when_meter_is_newer(self):
+        """人工拍号文件比既有产物新时，触发全部渲染重建。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(
@@ -980,6 +1094,7 @@ class WorkflowTests(unittest.TestCase):
             segment_render.assert_called_once()
 
     def test_html_uses_safe_remaster_paths(self):
+        """生成的 HTML 使用安全的 ReMASTER 引用与完整分段 SVG 播放器/控件，且无旧实现残留（strip-video、offset 等）。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1130,6 +1245,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('<div class="detail-item"><span>拍号</span>', html)
 
     def test_html_fine_tune_delay_control_present(self):
+        """页面包含微调延迟滑块及其输入/更新绑定。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1152,6 +1268,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('rgba(77,208,225,0.14)', html)
 
     def test_html_measure_numbering_keeps_empty_measure_before_first_note(self):
+        """首音前的空小节计入小节边界与总数显示。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             maidata = MAIDATA_WITH_REMASTER.replace(
@@ -1169,6 +1286,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('<strong id="measureNumber">1</strong><em>/ 2</em>', html)
 
     def test_html_rebuilds_and_uses_complete_svg_segments(self):
+        """缺失的分段被重新生成，HTML 走 segmented-svg 渲染，并附带本地 http 辅助文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1213,6 +1331,7 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_html_ignores_obsolete_strip_video_metadata(self):
+        """旧式 strip_video 元数据被忽略，页面回落到分段 SVG 渲染。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(
@@ -1253,6 +1372,7 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_html_regenerates_when_offset_is_newer_than_output(self):
+        """offset 文件比 HTML 新时判定需要重新生成。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             html_path = root / "MASTER_analysis.html"
@@ -1267,6 +1387,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(make_html.output_needs_regeneration(str(root), 5, str(html_path)))
 
     def test_html_regenerates_when_meter_is_newer_than_output(self):
+        """拍号文件比 HTML 新时判定需要重新生成。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             html_path = analysis_html_path(root, 5)
@@ -1286,6 +1407,7 @@ class WorkflowTests(unittest.TestCase):
             ))
 
     def test_html_skips_unchanged_content_and_detects_older_changed_offset(self):
+        """内容未变且 offset 一致时跳过；传入不同 offset 或磁盘 offset 变化时判定重建。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1309,6 +1431,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(make_html.output_needs_regeneration(root, 6, html_path))
 
     def test_html_render_loop_avoids_redundant_dom_work(self):
+        """检查页面渲染调度：分段按需挂载、位移交给合成线程的 Web Animation、PV 用原生流式加载、状态按间隔刷新并在缓冲/恢复时重对齐。"""
+        # 检查生成页面的关键调度约定，避免逐帧重复 DOM 查询、样式读取或布局。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1321,8 +1445,7 @@ class WorkflowTests(unittest.TestCase):
             output = make_html.generate_html(str(root), "test", diff_id=6)
             html = Path(output).read_text(encoding="utf-8")
 
-            # Vector sources stay lossless, while only a time-based window is
-            # decoded and mounted as GPU textures.
+            # 保留无损矢量源，只解码并挂载当前时间窗口需要的分段纹理。
             active = html.split(
                 '<script>\n// ===== 高性能分段 SVG 播放器 =====',
                 1,
@@ -1353,7 +1476,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('updateSegmentWindowSvg(videoTime)', status_block)
             self.assertEqual(frame_loop.count('updateSegmentWindowSvg('), 1)
 
-            # The hot path is offloaded to a compositor-thread Web Animation.
+            # 高频位移交给合成线程上的 Web Animation，降低主线程逐帧工作量。
             self.assertIn('function frameSvg(timestamp)', html)
             self.assertIn('rafSvg = requestAnimationFrame(frameSvg);', html)
             self.assertIn(
@@ -1378,8 +1501,8 @@ class WorkflowTests(unittest.TestCase):
             )[1])
             self.assertIn('seekRectSvg', html)
 
-            # The PV uses native Range streaming and is never copied into a
-            # page-owned Blob; only metadata and SVG textures gate playback.
+            # PV 使用浏览器原生 Range 流式加载，不复制成页面 Blob；
+            # 预加载门槛只要求媒体元数据和所需 SVG 纹理就绪。
             self.assertIn("pvSvg.preload = 'metadata';", active)
             self.assertIn('pvSvg.src = source.src;', active)
             self.assertNotIn('fetchWholeVideoSvg', active)
@@ -1399,8 +1522,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('dataset.svgSegmentEvictions', html)
             self.assertIn('dataset.svgSegmentDecodeFailures', html)
 
-            # Buffering pauses the compositor clock, and every recovery plus
-            # actually presented video frame reanchors it to the PV.
+            # 缓冲时暂停合成动画时钟，恢复播放与实际呈现的视频帧都要重新对齐 PV。
             waiting_handler = active.split(
                 "pvSvg.addEventListener('waiting', () => {", 1
             )[1].split('});', 1)[0]
@@ -1435,6 +1557,7 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_strip_video_timeline_uses_chart_time_zero_and_120_fps(self):
+        """滚动时间线从谱面 0 时刻与标记 x 起始，帧位置等距插值且帧率常量为 120。"""
         notes, timeline, _ = parse_inote("{4},,,,1,2,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
 
@@ -1455,6 +1578,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(render_strip_video.STRIP_VIDEO_FPS, 120)
 
     def test_strip_video_cache_tracks_manual_sweep_edits(self):
+        """条带视频指纹覆盖本难度扫键文件：编辑它使缓存过期，无关难度的文件不影响当前判定。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1502,6 +1626,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(render_strip_video.strip_video_is_current(root, 6))
 
     def test_compact_strip_png_can_render_at_video_scale(self):
+        """紧凑 PNG 以视频光栅比例渲染，尺寸为行宽乘缩放与视频高度。"""
         notes, timeline, _ = parse_inote("{16}1,2,3,4,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1529,6 +1654,7 @@ class WorkflowTests(unittest.TestCase):
                 )
 
     def test_smaller_sixteenth_notes_remain_visually_tangent(self):
+        """音符外径与十六分间距相等，环宽等常量保证 16 分音符仍相切可辨。"""
         visible_diameter = visualize.NOTE_OUTER_DIAMETER
         sixteenth_spacing = visualize.PX_PER_BEAT / 4
         self.assertAlmostEqual(visible_diameter, sixteenth_spacing)
@@ -1540,6 +1666,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(visualize.NOTE_RING_GAP, 1.0)
 
     def test_sweep_marks_first_note_with_highlight_ring(self):
+        """单键连续下行时仅首事件被标记为扫键起点，并渲染扫键色高亮环。"""
         notes, timeline, _ = parse_inote("{24}1,2,3,4,5,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1555,6 +1682,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(ring[4] != visualize.SWEEP_RING_COLOR for ring in rings[1:]))
 
     def test_sweep_accepts_sixteenth_note_staircase(self):
+        """十六分单键阶梯（1→2→…→5）可被识别为扫键起点。"""
         notes, timeline, _ = parse_inote("{16}1,2,3,4,5,E", 120)
         chart = Chart(
             level=12,
@@ -1571,6 +1699,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_sweep_supports_reverse_wrap_and_equivalent_48th_grid(self):
+        """48 分网格的往返包络扫键（3→1→8→7）仍识别为同一扫键段。"""
         notes, timeline, _ = parse_inote("{48}3,,2,,1,,8,,7,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1582,6 +1711,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_sweep_supports_simultaneous_two_hand_staircases(self):
+        """双手同步、相向及更密的并行阶梯均从首事件开始扫键。"""
         cases = (
             "{16}4/8,3/7,2/6,1/5,E",  # parallel counter-clockwise
             "{16}1/8,2/7,3/6,E",      # hands move towards each other
@@ -1600,6 +1730,7 @@ class WorkflowTests(unittest.TestCase):
                 )
 
     def test_two_hand_sweep_allows_one_incidental_head_key(self):
+        """双手扫键允许起始和弦附带一个偶然键，而不破坏识别。"""
         notes, timeline, _ = parse_inote(
             "{16}1/5/8,2/6,3/7,4/8,1/5,E",
             120,
@@ -1619,6 +1750,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_two_hand_sweep_marks_shared_single_key_head(self):
+        """共享单键头的双手扫键只标记首个事件，其余事件无扫键环。"""
         notes, timeline, _ = parse_inote(
             "{48}8,1/7,2/6,3/5,4,E",
             120,
@@ -1653,6 +1785,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_sweep_rejects_slower_two_note_and_inconsistent_chord_staircases(self):
+        """过慢（每拍两音）或和弦结构不连续的序列不被判定为扫键。"""
         cases = (
             "{8}1,2,3,4,5,E",
             "{24}1,2,E",
@@ -1668,6 +1801,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertFalse(any(event['is_sweep_start'] for event in events))
 
     def test_sweep_rejects_axis_interactions(self):
+        """沿轴向来回的抖动序列（如 6-5-6-7-6）不构成扫键。"""
+        # 轴键夹杂的模式容易误判为连续扫键，必须与真正沿相邻按钮移动的序列区分。
         cases = (
             "{16}6,5,6,7,6,E",
             "{16}3,4,3,2,3,E",
@@ -1687,6 +1822,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertFalse(any(event['is_sweep_start'] for event in events))
 
     def test_single_hand_sweep_is_not_remarked_at_incidental_chords(self):
+        """单手扫键途中的偶然和弦不触发二次标记。"""
         notes, timeline, _ = parse_inote(
             "{24}1/5,2,3,4,5,6,3/7,8,1,2,3,4,1/5,6,7,8,1,2,E",
             120,
@@ -1706,6 +1842,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_single_hand_sweep_ignores_interleaved_isolated_taps(self):
+        """交织的孤立 TAP 不打断也不重开扫键段。"""
         notes, timeline, _ = parse_inote(
             (
                 "{96}4/8,,,7,,,6,,,5,,,4,,,3,7,,2,,,1,,,8,,,7,,,6,,2,"
@@ -1728,6 +1865,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_double_break_head_forms_a_sweep_and_break_color_has_priority(self):
+        """双 Break 头仍构成扫键，但环色取 Break 色而非扫键色。"""
         notes, timeline, _ = parse_inote("{24}1/5b,6,7,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1739,6 +1877,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotEqual(rings[0][4], visualize.SWEEP_RING_COLOR)
 
     def test_reversing_sweep_uses_the_turning_note_as_the_next_start(self):
+        """往返扫键在折返音符处开启新的扫键段。"""
         notes, timeline, _ = parse_inote("{24}1,2,3,4,5,4,3,2,1,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1749,6 +1888,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_protected_touch_and_break_note_rings(self):
+        """EX/触摸等受保护音符与 Break 音符的环，按虚线/颜色规则区分且 SVG 输出一致。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         events = [
             {'beat': 0.0, 'nv': 16, 'nv_label': '16',
@@ -1775,6 +1915,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(visualize.BREAK_RING_COLOR, visualize._prim_to_svg(rings[3], 0))
 
     def test_center_touch_c1_renders_as_protected_dashed_ring(self):
+        """中心触摸 C1 解析为单个受保护触摸，并以虚线环渲染。"""
         notes, timeline, _ = parse_inote("{16}C1,,5,E", 120)
         chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
         events = visualize.compute_rhythm_events(chart)
@@ -1786,6 +1927,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rings[0][6], visualize.NOTE_RING_DASH)
 
     def test_note_ring_uses_all_protected_multi_and_diamond_rules(self):
+        """菱形环仅用于 EX 事件；多键/触摸/带 Break 的组合事件按优先级取颜色与虚线。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         events = [
             {'beat': 0.0, 'nv': 16, 'nv_label': '16', 'style_label': '4.',
@@ -1822,6 +1964,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rings[2][4], visualize.BREAK_RING_COLOR)
 
     def test_break_hold_star_head_uses_break_ring_color(self):
+        """Break 长按星滑头事件以 Break 色环标记。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         events = [
             {'beat': 0.0, 'nv': 16, 'nv_label': '16',
@@ -1838,6 +1981,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rings[0][4], visualize.BREAK_RING_COLOR)
 
     def test_slide_objects_do_not_create_multi_press_ring_color(self):
+        """同一时刻存在滑条不算多键，普通 TAP 环不被误染成特殊颜色。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         events = [
             {'beat': 0.0, 'nv': 16, 'nv_label': '16',
@@ -1867,6 +2011,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rings[2][6], visualize.NOTE_RING_DASH)
 
     def test_note_value_labels_grow_without_exceeding_neighbor_space(self):
+        """密集 32 分音符的标签字号可放大，但不超过相邻音符间距。"""
         chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
         events = [
             {'beat': beat, 'nv': 32, 'nv_label': '32', 'notes': [], 'time': beat / 2}
@@ -1884,10 +2029,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(estimated_width, 0.125 * visualize.PX_PER_BEAT)
 
     def test_label_style_defaults_to_bold_for_readability(self):
+        """标签样式默认粗体；非主时值（3/2）用灰色但仍为粗体。"""
         self.assertEqual(visualize._label_style('16', 16), ('#111111', 'bold', 'normal'))
         self.assertEqual(visualize._label_style('3/2', None), ('#7f7f7f', 'bold', 'normal'))
 
     def test_html_prefers_actual_remaster_preview_filename(self):
+        """HTML 优先引用目录中真实存在的预览文件名，回退路径排在其后。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "maidata.txt").write_text(MAIDATA_WITH_REMASTER, encoding="utf-8")
@@ -1903,6 +2050,7 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_run_all_reuses_alignment_without_force(self):
+        """默认不强制时各步骤 force 全为 False，且音频步骤固定追加 -offset。"""
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -1921,6 +2069,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(run_step.call_args_list[4].args[2], ['-d', 'song', '-diff', '5', '-offset', '0.0'])
 
     def test_run_all_force_preserves_meter_and_video_but_realigns_audio(self):
+        """-f 强制时仅小节与视频步骤保持非强制，其余（含音频）步骤强制重建。"""
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py", "-f"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -1935,6 +2084,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_run_all_returns_failure_when_a_step_fails(self):
+        """任一步骤失败时 run_all 返回失败码 1。"""
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -1944,6 +2094,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result, 1)
 
     def test_run_all_does_not_publish_frontend_after_alignment_failure(self):
+        """对齐步骤失败后不再继续后续 HTML/播放器发布步骤。"""
+        # 对齐失败后不应继续生成会引用旧偏移的 HTML/播放器数据。
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -1957,6 +2109,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(run_step.call_args_list), 4)
 
     def test_run_all_only_passes_difficulty_to_supporting_steps(self):
+        """难度与偏移参数按步骤类别传递：分析步骤带 -diff，音频步骤额外带 -offset。"""
         selected = [SongFolder(Path("Xaleid◆scopiX"), "Xaleid◆scopiX", "11820")]
         with mock.patch.object(sys, "argv", ["run_all.py", "-d", "11820", "-diff", "6"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -1974,6 +2127,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_run_step_returns_status_and_prints_only_its_timing(self):
+        """run_step 成功返回 True，且只打印该步骤用时、不泄漏子进程输出。"""
         process = mock.Mock(returncode=0, stdout="child stdout", stderr="child stderr")
         with mock.patch.object(run_all.subprocess, "run", return_value=process), \
              mock.patch("builtins.print") as fake_print:
@@ -1985,6 +2139,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("child stdout", fake_print.call_args.args[0])
 
     def test_run_all_prints_once_after_all_steps_of_a_difficulty_finish(self):
+        """一个难度全部步骤完成后只打印一次带时间戳的完成行。"""
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \
@@ -2001,6 +2156,7 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_run_all_does_not_print_when_a_difficulty_has_failed_steps(self):
+        """难度存在失败步骤时不打印完成汇总。"""
         selected = [SongFolder(Path("song"), "song", "song")]
         with mock.patch.object(sys, "argv", ["run_all.py"]), \
              mock.patch.object(run_all, "discover_song_folders", return_value=selected), \

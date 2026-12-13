@@ -1,0 +1,331 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Effects
+import QtQuick.Layouts
+import QtQml.Models
+
+Item {
+    id: page
+    property bool canReturn: false
+    readonly property bool searching: grid.headerItem ? grid.headerItem.searching : false
+    signal choose(string key)
+    signal settings()
+    signal browse()
+
+    readonly property color line: "#2e8d97b5"
+    readonly property color muted: "#98a0b7"
+    readonly property color accent: "#ff765c"
+    readonly property color cyan: "#49d7ff"
+    readonly property var colors: ["#49d7ff", "#45c8ff", "#9ade51", "#ffd54f",
+                                   "#ff7d7d", "#cf8bff", "#f2ecff"]
+    readonly property int batch: 120
+    property int limit: batch
+    property string query: ""
+
+    function focusSearch() {
+        grid.positionViewAtBeginning()
+        if (grid.headerItem) grid.headerItem.focusSearch()
+    }
+    function openSong(key) {
+        grid.forceActiveFocus()
+        page.choose(key)
+    }
+
+    component Eyebrow: Ink {
+        font.pixelSize: 11; font.letterSpacing: 2.42; font.weight: Font.ExtraBold
+        color: page.accent
+    }
+    component WebButton: Button {
+        id: button
+        implicitHeight: 42
+        implicitWidth: label.implicitWidth + 36
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        opacity: enabled ? 1 : 0.5
+        font.pixelSize: 16; font.weight: Font.ExtraBold
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        contentItem: Ink {
+            id: label
+            horizontalAlignment: Text.AlignHCenter
+            font: button.font
+            color: button.highlighted ? "#160c09" : "#f5f7fb"
+            text: button.text
+        }
+        background: Rectangle {
+            radius: 11
+            color: button.highlighted ? (button.hovered ? "#ff866d" : page.accent)
+                                      : (button.hovered ? "#1cffffff" : "#0fffffff")
+            border.color: button.visualFocus ? page.cyan : button.highlighted ? "transparent" : page.line
+            border.width: button.visualFocus ? 2 : 1
+        }
+    }
+
+    // 网页左上与右上的径向渐变只在尺寸变化时重绘。
+    Canvas {
+        anchors.fill: parent
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.fillStyle = "#080a10"
+            ctx.fillRect(0, 0, width, height)
+            function glow(x,y,r,color) {
+                const g = ctx.createRadialGradient(x,y,0,x,y,r)
+                g.addColorStop(0,color)
+                g.addColorStop(1,"transparent")
+                ctx.fillStyle = g
+                ctx.fillRect(0,0,width,height)
+            }
+            glow(width*.15, 0, width*.52, "rgba(65,121,255,0.17)")
+            glow(width*.88, height*.12, width*.46, "rgba(255,90,110,0.13)")
+        }
+    }
+
+    // 仅把当前页范围加入视图。曲库继续在后台追加时保留已展开页和滚动位置。
+    DelegateModel {
+        id: songs
+        model: library
+        filterOnGroup: "listed"
+        groups: [DelegateModelGroup { name: "listed"; includeByDefault: false }]
+        items.onChanged: showPage()
+        function showPage() {
+            const n = Math.min(page.limit, items.count)
+            if (n) items.addGroups(0, n, "listed")
+        }
+        delegate: Item {
+            id: card
+            required property string songName
+            required property string artistName
+            required property string songKey
+            required property string songBpm
+            required property string artwork
+            required property var badges
+            width: grid.cellWidth - 16
+            height: grid.cellHeight - 16
+            readonly property bool lit: hover.hovered || activeFocus
+            Accessible.role: Accessible.Button
+            Accessible.name: songName + "  " + artistName
+            Accessible.onPressAction: page.openSong(songKey)
+            HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: page.openSong(card.songKey) }
+            Rectangle {
+                width: parent.width; height: parent.height
+                y: card.lit ? -3 : 0
+                radius: 18; color: "#d1161924"
+                Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Rectangle {
+                    id: corners
+                    anchors.fill: parent
+                    radius: parent.radius
+                    visible: false
+                    layer.enabled: true
+                }
+                Image {
+                    anchors.fill: parent
+                    source: card.artwork
+                    asynchronous: true
+                    sourceSize: Qt.size(480, 320)
+                    fillMode: Image.PreserveAspectCrop
+                    clip: true
+                    opacity: card.lit ? .5 : .38
+                    layer.enabled: true
+                    layer.effect: MultiEffect { maskEnabled: true; maskSource: corners }
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
+                }
+                Rectangle {
+                    anchors.fill: parent; radius: 18
+                    border.color: card.lit ? "#7349d7ff" : page.line
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "#f7080a10" }
+                        GradientStop { position: 1; color: "#ad080a10" }
+                    }
+                }
+                Column {
+                    x: 19; y: 18; width: parent.width - 38
+                    Ink {
+                        width: parent.width
+                        text: card.songName
+                        color: "#f5f7fb"
+                        font.pixelSize: 20; font.bold: true
+                        wrapMode: Text.Wrap; maximumLineCount: 2
+                        bottomPadding: 7
+                        ToolTip.visible: truncated && hover.hovered
+                        ToolTip.text: text; ToolTip.delay: 450
+                    }
+                    Ink { width: parent.width; color: page.muted; text: card.artistName || "未知艺术家" }
+                    Ink { width: parent.width; color: page.muted; text: "BPM " + card.songBpm }
+                    Item {
+                        width: 1
+                        height: Math.max(0, Math.min(23, card.height - parent.y - y - pills.height - 15))
+                    }
+                    Flow {
+                        id: pills
+                        width: parent.width
+                        spacing: 6
+                        readonly property bool compact: card.badges.length > 4 && width < 288
+                        Repeater {
+                            model: card.badges
+                            Rectangle {
+                                required property var modelData
+                                readonly property color tint: page.colors[modelData.id] || page.cyan
+                                width: tag.implicitWidth + (pills.compact ? 7 : 16)
+                                height: 25; radius: height / 2
+                                color: Qt.alpha(tint, .14)
+                                Ink {
+                                    id: tag
+                                    anchors.centerIn: parent
+                                    text: modelData.name + " · " + modelData.level
+                                    color: parent.tint
+                                    font.pixelSize: pills.compact ? 10 : 11
+                                    font.weight: Font.ExtraBold
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    GridView {
+        id: grid
+        objectName: "library"
+        readonly property int columns: Math.max(1, Math.floor(width / 296))
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: 8
+        width: Math.max(1, Math.min(1496, parent.width - 32))
+        height: parent.height
+        cellWidth: Math.floor(width / columns)
+        cellHeight: 230
+        model: songs
+        clip: true
+        reuseItems: true
+        currentIndex: -1
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { width: 9 }
+        Keys.onReturnPressed: if (currentItem) page.openSong(currentItem.songKey)
+        Keys.onEnterPressed: if (currentItem) page.openSong(currentItem.songKey)
+        header: Item {
+            width: grid.width - 16
+            height: heading.y + heading.height + 16
+            onHeightChanged: if (grid.contentY < 0) Qt.callLater(grid.positionViewAtBeginning)
+            readonly property bool searching: search.activeFocus
+            function focusSearch() { search.forceActiveFocus(); search.selectAll() }
+            Column {
+                id: titleBlock
+                y: 42
+                spacing: 8
+                Eyebrow { text: "LOCAL RHYTHM WORKSPACE" }
+                Ink {
+                    readonly property int headingSize: Math.round(Math.min(56, Math.max(30, page.width * .04)))
+                    text: "Maimai Rhythm Analysis"
+                    color: "#f5f7fb"
+                    font.family: "Segoe UI"
+                    font.pixelSize: headingSize
+                    font.letterSpacing: -headingSize * .04
+                    font.bold: true
+                }
+            }
+            Ink {
+                anchors.right: parent.right
+                anchors.bottom: titleBlock.bottom
+                anchors.bottomMargin: 3
+                color: page.muted
+                text: desk.scanning ? "正在读取歌曲…" : liveView.supported ? "桌面版 · MajdataViewX 实时预览" : "桌面版 · 实时简图"
+            }
+            Rectangle {
+                id: divider
+                y: titleBlock.y + titleBlock.height + 24
+                width: parent.width; height: 1; color: page.line
+            }
+            Rectangle {
+                id: toolbar
+                width: parent.width; height: 72
+                y: divider.y + 25
+                color: "#d1161924"; radius: 18; border.color: page.line
+                RowLayout {
+                    anchors.fill: parent; anchors.margins: 15
+                    spacing: 12
+                    TextField {
+                        id: search
+                        objectName: "search"
+                        Layout.fillWidth: true; Layout.preferredHeight: 42
+                        placeholderText: "搜索歌曲或艺术家"
+                        placeholderTextColor: "#80838f"; color: "#f5f7fb"
+                        leftPadding: 12; rightPadding: 36
+                        font.pixelSize: 16
+                        selectByMouse: true
+                        background: Rectangle {
+                            color: "#d907090f"; radius: 11
+                            border.color: search.activeFocus ? page.cyan : "#40949ebb"
+                        }
+                        ActionButton {
+                            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                            visible: !!search.text; flat: true; glyph: "close"
+                            hint: "清空搜索"
+                            onClicked: { search.clear(); search.forceActiveFocus() }
+                        }
+                        onTextChanged: {
+                            page.query = text.trim()
+                            page.limit = page.batch
+                            library.search(text)
+                            grid.positionViewAtBeginning()
+                        }
+                        onAccepted: if (songs.items.count) page.openSong(library.keyAt(0))
+                        Keys.onEscapePressed: grid.forceActiveFocus()
+                    }
+                    WebButton { text: "刷新歌曲"; highlighted: true; enabled: !desk.scanning; onClicked: desk.scan(true) }
+                    WebButton { text: "运行设置"; onClicked: page.settings() }
+                    WebButton { text: "返回分析"; visible: page.canReturn; onClicked: page.browse() }
+                }
+            }
+            Column {
+                id: heading
+                x: 2; y: toolbar.y + toolbar.height + 34
+                spacing: 8
+                Eyebrow { text: "SONG LIBRARY" }
+                Ink { text: "歌曲库"; color: "#f5f7fb"; font.pixelSize: 26; font.bold: true }
+            }
+            Ink {
+                anchors.right: parent.right; anchors.rightMargin: 2
+                anchors.bottom: heading.bottom
+                color: page.muted; font.pixelSize: 16
+                text: desk.scanning ? "正在加载歌曲…"
+                    : grid.count < songs.items.count ? "已显示 " + grid.count + " / " + songs.items.count + " 首"
+                    : grid.count + " 首"
+            }
+        }
+        footer: Item {
+            width: grid.width - 16
+            height: !grid.count ? 225 : more.visible ? 128 : 64
+            WebButton {
+                id: more
+                visible: grid.count < songs.items.count
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 6; text: "再显示 120 首"
+                onClicked: { page.limit += page.batch; songs.showPage() }
+            }
+            Rectangle {
+                visible: !grid.count
+                width: parent.width; height: 148
+                radius: 18; color: "#d1161924"; border.color: page.line
+                Column {
+                    anchors.centerIn: parent; spacing: 14; width: parent.width - 40
+                    Ink {
+                        width: parent.width; horizontalAlignment: Text.AlignHCenter
+                        color: page.muted; font.pixelSize: 16
+                        text: desk.scanning ? "正在加载歌曲…" : page.query ? "没有匹配「" + page.query + "」的歌曲"
+                            : desk.errorText || "歌曲库为空"
+                    }
+                    WebButton {
+                        visible: !desk.scanning && !page.query
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: desk.errorText ? "重试" : "打开歌曲目录"
+                        onClicked: desk.errorText ? desk.scan(true) : desk.openFolder("root")
+                    }
+                }
+            }
+        }
+    }
+}

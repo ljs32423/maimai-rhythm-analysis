@@ -1,9 +1,13 @@
+"""验证本地 Web API、资源缓存、编辑保存和服务停机，保留真实路由校验链。"""
+
 import errno
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fastapi import HTTPException
@@ -12,6 +16,7 @@ from fastapi.testclient import TestClient
 from mra.difficulty import sweep_maidata_path
 from mra.simai_parser import parse_maidata_content
 from mra.sweep_marks import sweep_maidata_semantically_equal
+from mra import web_app
 from mra.web_app import (WEB_ROOT, _atomic_text, _safe_song, _song_catalog_summary,
                          create_app)
 
@@ -32,7 +37,10 @@ MULTI_MAIDATA = MAIDATA + """&lv_6=14+
 
 
 class WebAppTests(unittest.TestCase):
+    """每例使用隔离歌曲库和配置，通过 TestClient 调用应用而无需监听真实端口。"""
+
     def setUp(self):
+        """创建最小 MASTER 歌曲和独立应用实例，防止测试读取或写入用户歌曲库。"""
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name) / "songs"
         self.song = self.root / "Web Test"
@@ -43,9 +51,11 @@ class WebAppTests(unittest.TestCase):
         self.client = TestClient(self.app)
 
     def tearDown(self):
+        """清理本例创建的配置与歌曲产物。"""
         self.temporary.cleanup()
 
     def test_health_and_song_library(self):
+        """健康检查返回 ok；歌曲列表包含目录内歌曲，且其 MASTER 难度尚未有扫键标记产物。"""
         self.assertEqual(self.client.get("/api/health").json(), {"status": "ok"})
         response = self.client.get("/api/songs")
         self.assertEqual(response.status_code, 200)
@@ -54,7 +64,74 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(song["difficulties"][0]["id"], 5)
         self.assertFalse(song["difficulties"][0]["outputs"]["sweep"])
 
+    def test_main_bounds_graceful_shutdown_wait(self):
+        """web_app.main 解析 CLI 端口并覆盖配置，最终以 host/port 调用 _run_web_server。"""
+        config = {
+            "web": {
+                "host": "127.0.0.1",
+                "port": 0,
+                "open_browser": False,
+            },
+        }
+        instance_file = Path(self.temporary.name) / "instance.json"
+        fake_app = object()
+        with mock.patch.object(web_app, "load_config", return_value=(config, [])), \
+             mock.patch.object(web_app, "resolve_songs_root", return_value=self.root), \
+             mock.patch.object(web_app, "_cleanup_stale_videos"), \
+             mock.patch.object(web_app, "_running_instance_url", return_value=None), \
+             mock.patch.object(web_app, "create_app", return_value=fake_app), \
+             mock.patch.object(web_app, "INSTANCE_FILE", instance_file), \
+             mock.patch.object(web_app, "_run_web_server") as run:
+            result = web_app.main(["--no-browser", "--port", "43123"])
+
+        self.assertEqual(result, 0)
+        run.assert_called_once_with(
+            mock.ANY,
+            fake_app,
+            host="127.0.0.1",
+            port=43123,
+        )
+
+    def test_server_signal_notifies_event_streams_before_shutdown(self):
+        """停机信号到达时先置位 shutdown_requested 通知事件流，再按优雅关闭超时进入关闭流程。"""
+        # 用假的 Uvicorn Server 记录调用顺序，确认先通知流退出，再进入服务器关闭流程。
+        observed = []
+        config_kwargs = {}
+        app = SimpleNamespace(
+            state=SimpleNamespace(shutdown_requested=threading.Event()),
+        )
+
+        class FakeServer:
+            def __init__(self, *, config):
+                self.config = config
+                self.started = True
+
+            def run(self):
+                self.handle_exit(2, None)
+
+            def handle_exit(self, _sig, _frame):
+                observed.append(app.state.shutdown_requested.is_set())
+
+        def fake_config(*args, **kwargs):
+            config_kwargs.update(kwargs)
+            return args[0]
+
+        fake_uvicorn = SimpleNamespace(Server=FakeServer, Config=fake_config)
+        web_app._run_web_server(
+            fake_uvicorn,
+            app,
+            host="127.0.0.1",
+            port=43123,
+        )
+
+        self.assertEqual(observed, [True])
+        self.assertEqual(
+            config_kwargs["timeout_graceful_shutdown"],
+            web_app.GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
+        )
+
     def test_catalog_reuses_index_until_explicit_refresh(self):
+        """catalog=true 的目录响应在显式 refresh 前复用索引；刷新时才重新汇总，且目录项不携带 outputs 明细。"""
         with mock.patch(
             "mra.web_app._song_catalog_summary",
             wraps=_song_catalog_summary,
@@ -71,6 +148,7 @@ class WebAppTests(unittest.TestCase):
         self.assertNotIn("outputs", song["difficulties"][0])
 
     def test_catalog_cover_is_a_versioned_cached_thumbnail(self):
+        """封面以带版本号 ?v= 的 webp 缩略图输出，并附带 immutable 缓存头。"""
         from PIL import Image
 
         cover = self.song / "bg.png"
@@ -87,6 +165,7 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("immutable", response.headers["cache-control"])
 
     def test_generated_analysis_html_is_never_served_from_stale_cache(self):
+        """动态生成的分析 HTML 使用 no-store 缓存策略，避免浏览器复用旧文件。"""
         analysis = self.song / "outputs" / "MASTER" / "html" / "analysis.html"
         analysis.parent.mkdir(parents=True)
         analysis.write_text("<html>fresh offset</html>", encoding="utf-8")
@@ -100,6 +179,7 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("fresh offset", response.text)
 
     def test_generated_rhythm_svg_is_never_served_from_stale_cache(self):
+        """动态生成的节奏 SVG 同样禁止缓存，保证修改后立即可见。"""
         strip = self.song / "outputs" / "MASTER" / "strip" / "strip.svg"
         strip.parent.mkdir(parents=True)
         strip.write_text("<svg></svg>", encoding="utf-8")
@@ -112,6 +192,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_starting_job_saves_dirty_editors_before_submission(self):
+        """前端 startJob 在提交任务前先保存小节与扫键编辑器（页面源码中的顺序断言）。"""
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
         start_job = script.split("async function startJob()", 1)[1].split(
             "function renderJob(job)", 1,
@@ -127,6 +208,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_meter_can_be_saved_and_reloaded(self):
+        """小节配置经 PUT 落盘后 GET 能原样读回，含 7/8 变化点。"""
         payload = {
             "data": {
                 "default": "4/4",
@@ -143,6 +225,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(loaded["data"]["sections"][1]["signature"], "7/8")
 
     def test_sweep_file_is_validated_and_saved(self):
+        """保存扫键文件前会用解析器校验内容，保存结果返回标记数且文件内容与回读一致。"""
         displayed = self.client.get("/api/songs/Web%20Test/sweep/5").json()["content"]
         marked = displayed.replace("1,2,3", "1/S,2,3")
         with mock.patch(
@@ -167,6 +250,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_each_difficulty_uses_an_independent_sweep_file(self):
+        """难度 5 与 6 的扫键内容互不包含对方难度；仅保存 5 时只生成难度 5 的文件，6 的原内容不受影响。"""
         (self.song / "maidata.txt").write_text(MULTI_MAIDATA, encoding="utf-8")
 
         master = self.client.get("/api/songs/Web%20Test/sweep/5").json()
@@ -195,6 +279,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_sweep_payload_must_match_route_difficulty(self):
+        """内容混入其他难度返回 422；不存在的难度返回 404；缺少难度参数返回 400。"""
         (self.song / "maidata.txt").write_text(MULTI_MAIDATA, encoding="utf-8")
 
         wrong = self.client.put(
@@ -214,6 +299,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_root_level_sweep_file_is_ignored(self):
+        """歌曲根的旧式 maidata_sweep.txt 被忽略：接口返回源谱内容、不改写旧文件，且歌曲不报存在扫键。"""
         (self.song / "maidata.txt").write_text(MULTI_MAIDATA, encoding="utf-8")
         root_content = MULTI_MAIDATA.replace(
             "1,2,3,E", "1/S,2,3,E",
@@ -237,6 +323,7 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(song["sweep_exists"])
 
     def test_sweep_editor_cannot_change_chart_structure(self):
+        """改动音符序列等谱面结构的保存被拒绝（422），且不产生标记文件。"""
         changed = MAIDATA.replace("1,2,3,E", "1,2,4,E")
         response = self.client.put(
             "/api/songs/Web%20Test/sweep/5", json={"content": changed},
@@ -245,6 +332,7 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(sweep_maidata_path(self.song, 5).exists())
 
     def test_sweep_save_tolerates_temp_cleanup_failure(self):
+        """清理临时文件失败（模拟杀软锁定）不使保存失败，最终内容仍正确落盘。"""
         # 杀毒软件锁定或沙箱拦截删除时，清理临时文件失败不应使保存失败
         displayed = self.client.get("/api/songs/Web%20Test/sweep/5").json()["content"]
         marked = displayed.replace("1,2,3", "1/S,2,3")
@@ -267,6 +355,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_sweep_get_reflows_variable_meter_without_writing_source(self):
+        """GET 按已保存的拍号对粗网格做自由秒重排展示，但源谱与标记文件均不被写入。"""
         coarse = MAIDATA.replace("(150){4}1,2,3,E", "(150){2}1,2,3,E")
         (self.song / "maidata.txt").write_text(coarse, encoding="utf-8")
         meter = {
@@ -305,6 +394,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_atomic_text_reports_real_error_when_cleanup_fails(self):
+        """写入失败时，临时文件清理失败不能掩盖真正的 os.replace 错误。"""
         # 写入失败时，临时文件清理失败不能掩盖真正的错误
         def bad_replace(*args, **kwargs):
             raise OSError("simulated replace failure")
@@ -319,6 +409,7 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("replace failure", str(context.exception))
 
     def test_atomic_text_retries_transient_replace_lock(self):
+        """对瞬时文件占用自动重试，第三次成功后写入内容。"""
         target = self.root / "retry.txt"
         real_replace = os.replace
         attempts = 0
@@ -337,6 +428,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "saved")
 
     def test_atomic_text_does_not_reuse_legacy_pid_temp_file(self):
+        """写入不使用旧进程遗留的 pid 临时文件，遗留文件保持原样。"""
         target = self.root / "fresh.txt"
         legacy_temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         legacy_temp.write_text("orphaned", encoding="utf-8")
@@ -347,6 +439,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(legacy_temp.read_text(encoding="utf-8"), "orphaned")
 
     def test_sweep_write_error_returns_actionable_status(self):
+        """写入被占用时返回 503 与请稍后重试的提示，不留下半成品文件。"""
         marked = MAIDATA.replace("1,2,3,E", "1/S,2,3,E")
         with mock.patch(
             "mra.web_app._atomic_text",
@@ -361,6 +454,7 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(sweep_maidata_path(self.song, 5).exists())
 
     def test_invalid_meter_is_rejected_without_overwriting(self):
+        """非法拍号（4/3）的小节保存被 422 拒绝，且不写入 meter.json。"""
         response = self.client.put(
             "/api/songs/Web%20Test/meter/5",
             json={"data": {"default": "4/3", "sections": []}},
@@ -369,10 +463,12 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse((self.song / "outputs" / "MASTER" / "meter" / "meter.json").exists())
 
     def test_song_resolution_rejects_parent_traversal(self):
+        """越界歌曲路径（父目录穿越）必须被 _safe_song 以 HTTPException 拒绝。"""
         with self.assertRaises(HTTPException):
             _safe_song(self.root, "..")
 
     def test_settings_are_persisted(self):
+        """设置经 PUT 保存后写入配置文件，重读得到同样的 encoder。"""
         current = self.client.get("/api/settings").json()
         current["encoder"] = "libx264"
         response = self.client.put("/api/settings", json={"data": current})
@@ -383,6 +479,7 @@ class WebAppTests(unittest.TestCase):
         )
 
     def test_job_request_uses_validated_song_path(self):
+        """提交任务前把 song_id 解析为校验过的绝对路径，再传给任务管理器。"""
         fake_job = mock.Mock()
         fake_job.to_dict.return_value = {"id": "job"}
         with mock.patch.object(self.app.state.jobs, "submit", return_value=fake_job) as submit:

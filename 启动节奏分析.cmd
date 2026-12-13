@@ -1,9 +1,12 @@
 ﻿@echo off
+REM 使用 UTF-8 显示中文提示，并把工作目录切到脚本所在位置以稳定解析相对路径。
 chcp 65001 >nul
+REM setlocal 隔离环境变量与当前目录，脚本结束后自动还原，避免污染调用方控制台。
 setlocal
 cd /d "%~dp0"
 
 REM ===== 查找 Python =====
+REM 优先使用 Windows Python 启动器；不存在时再尝试 PATH 中的 python。
 set "PYTHON="
 py -3 -c "import sys" >nul 2>&1 && set "PYTHON=py -3"
 if not defined PYTHON (
@@ -18,6 +21,7 @@ if not defined PYTHON (
 )
 
 REM ===== 检查并安装依赖 =====
+REM 以 Web 服务必需模块作为快速检查，缺失时按项目依赖清单安装。
 %PYTHON% -c "import fastapi, uvicorn, pydantic" >nul 2>&1
 if errorlevel 1 (
     echo [提示] 首次运行，正在安装依赖，请稍候...
@@ -29,6 +33,7 @@ if errorlevel 1 (
     )
 )
 
+REM 将用户附加的命令行参数原样交给模块入口；异常退出时暂停以保留错误信息。
 echo 正在启动 Maimai Rhythm Analysis Web 应用...
 echo 应用仅监听本机 127.0.0.1，关闭本窗口即停止服务。
 %PYTHON% -m mra.web_app %*

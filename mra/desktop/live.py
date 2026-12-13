@@ -1,0 +1,234 @@
+"""用独立的 MajdataViewX 会话播放谱面，Qt 只负责布局、控制和节奏条。"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+import time
+from urllib.parse import quote
+
+from PySide6.QtCore import QObject, Property, QPointF, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+
+from ..web_app import _safe_song
+from .thumbnail import Thumbnail
+from .viewer_session import ViewerSession
+
+
+class LiveViewer(QObject):
+    changed = Signal()
+    _result = Signal(int, str, object, float, str)
+
+    def __init__(self, root: Path, parent=None):
+        super().__init__(parent)
+        self._root = root
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="majdata")
+        self._abort = Event()
+        self._session = None
+        self._viewport = None
+        self._thumbnail = Thumbnail()
+        self._source = 0
+        self._revision = 0
+        self._key = self._error = ""
+        self._difficulty = 0
+        self._ms = self._anchor = 0.0
+        self._requested_at = 0.0
+        self._rate, self._speed = 1.0, 7.5
+        self._volume, self._keys = .7, True
+        self._busy = self._playing = self._closed = False
+        self._result.connect(self._finish)
+        self._watch = QTimer(self, interval=500)
+        self._watch.timeout.connect(self._refresh)
+        self._mixer = QTimer(self, interval=100, singleShot=True)
+        self._mixer.timeout.connect(self._mix)
+
+    supported = Property(bool, lambda self: QGuiApplication.platformName() == "windows",
+                         constant=True)
+    playing = Property(bool, lambda self: self._playing, notify=changed)
+    busy = Property(bool, lambda self: self._busy, notify=changed)
+    ready = Property(bool, lambda self: bool(self._source), notify=changed)
+    error = Property(str, lambda self: self._error, notify=changed)
+
+    def attach(self, item: QQuickItem):
+        self._viewport = item
+        for signal in (item.visibleChanged, item.widthChanged, item.heightChanged,
+                       item.xChanged, item.yChanged, item.window().screenChanged,
+                       item.window().visibleChanged):
+            signal.connect(self._refresh)
+
+    @Slot()
+    def _refresh(self):
+        item = self._viewport
+        if self._closed or not self._source or item is None:
+            return
+        if not self._session.alive() and not self._busy:
+            self._fail("MajdataViewX 已退出")
+            return
+        win = item.window()
+        if not win or not win.isVisible() or not item.isVisible():
+            self._thumbnail.hide()
+            return
+        point = item.mapToScene(QPointF())
+        scale = win.devicePixelRatio()
+        rect = (point.x(), point.y(), item.width(), item.height())
+        try:
+            self._thumbnail.show(int(win.winId()), self._source,
+                                 *(round(pixel * scale) for pixel in rect))
+        except OSError as exc:
+            self._fail(str(exc))
+
+    def _at(self, now):
+        # v6.0.0 的 Timeline 通知恒为零。仅用单调时钟驱动下方节奏条和进度，
+        # 谱面和声音都由 Unity 自己的音频时钟驱动。
+        if self._playing and not self._busy:
+            return self._ms + max(0., now - self._anchor) * self._rate * 1000
+        return self._ms
+
+    @Slot(result=float)
+    def position(self):
+        return self._at(time.perf_counter())
+
+    @Slot(str, int, float, float, float, float, bool)
+    def select(self, key, difficulty, ms, rate, speed, volume, keys):
+        if self._closed:
+            return
+        if (key, difficulty) != (self._key, self._difficulty):
+            self._source = 0
+            self._thumbnail.hide()
+        self._key, self._difficulty = key, difficulty
+        self._rate, self._speed = rate, speed
+        self._volume, self._keys = volume, keys
+        self._playing = False
+        self._error = ""
+        self.seek(ms)
+
+    @Slot(float, float)
+    def timing(self, rate, speed):
+        ms = self.position()
+        self._rate, self._speed = rate, speed
+        self.seek(ms)
+
+    @Slot(float)
+    def seek(self, ms):
+        if self._closed or not self._key:
+            return
+        self._ms = max(0., ms)
+        if self._session is None:
+            self._abort = Event()
+            self._session = ViewerSession(self._abort)
+        self._submit("load")
+
+    @Slot()
+    def toggle(self):
+        if not self._session or self._error:
+            return
+        self._requested_at = time.perf_counter()
+        self._ms = self._at(self._requested_at)
+        self._playing = not self._playing
+        # 冷启动或定位尚未结束时，保留用户最后一次播放意图。
+        if self._busy:
+            self._submit("load")
+        else:
+            self._submit("resume" if self._playing else "pause")
+
+    @Slot(float, bool)
+    def audio(self, volume, keys):
+        self._volume, self._keys = volume, keys
+        if self._session is not None:
+            self._mixer.start()
+
+    def _mix(self):
+        if self._session is not None:
+            self._submit("mix")
+
+    def _submit(self, action):
+        if action != "mix":
+            self._revision += 1
+            self._busy = True
+        revision = self._revision
+        session = self._session
+        key, difficulty = self._key, self._difficulty
+        volume, keys = self._volume, self._keys
+        args = self._ms, self._rate, self._speed, volume, keys, not self._playing
+
+        def run():
+            if revision != self._revision:
+                return
+            try:
+                hwnd = 0
+                if action == "load":
+                    folder = _safe_song(self._root, quote(key, safe=""))
+                    hwnd = session.start()
+                    if revision != self._revision:
+                        return
+                    if not hwnd:
+                        raise RuntimeError("未找到 MajdataViewX 渲染窗口")
+                    anchor = session.play(folder, difficulty, *args)
+                elif action == "mix":
+                    anchor = session.audio(volume, keys)
+                    if not anchor:
+                        return
+                elif action == "pause":
+                    anchor = session.pause()
+                else:
+                    session.audio(volume, keys)
+                    anchor = session.resume()
+                self._result.emit(revision, action, hwnd, anchor, "")
+            except Exception as exc:
+                self._result.emit(revision, action, 0, 0., str(exc) or type(exc).__name__)
+
+        self._pool.submit(run)
+        if action != "mix":
+            self.changed.emit()
+
+    @Slot(int, str, object, float, str)
+    def _finish(self, revision, action, hwnd, anchor, error):
+        if self._closed or revision != self._revision:
+            return
+        if error:
+            self._fail(error)
+            return
+        if action == "mix":
+            self._anchor += anchor
+            return
+        if action == "load":
+            self._source = hwnd
+            self._watch.start()
+        elif action == "pause":
+            self._ms += max(0., anchor - self._requested_at) * self._rate * 1000
+        self._anchor = anchor
+        self._busy = False
+        self._refresh()
+        self.changed.emit()
+
+    def _fail(self, reason):
+        self._error = reason
+        self.release()
+
+    @Slot()
+    def release(self):
+        self._ms = self.position()
+        self._revision += 1
+        self._abort.set()
+        self._mixer.stop()
+        self._watch.stop()
+        self._thumbnail.hide()
+        self._source = 0
+        self._key = ""
+        self._busy = self._playing = False
+        if self._session is not None:
+            self._pool.submit(self._session.close)
+            self._session = None
+        self.changed.emit()
+
+    def before_recording(self):
+        # 实时预览与录制共用端口。让界面异步等待队列清空，包括此前已提交的关闭任务。
+        self.release()
+        return self._pool.submit(lambda: None)
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self.release()
+            self._pool.shutdown(wait=True)

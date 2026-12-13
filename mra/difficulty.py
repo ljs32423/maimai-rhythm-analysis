@@ -1,9 +1,20 @@
 """
 难度标签定义与文件系统安全名称
 ================================
-提供 maimai 谱面难度编号到可读名称的映射，以及
-文件名安全化处理（尤其是 Re:MASTER 的多种别名）。
-其他模块统一通过此模块获取难度名称，避免硬编码。
+提供 maimai 谱面难度编号到可读名称的映射，以及文件名安全化处理
+（尤其是 Re:MASTER 的多种别名）。其他模块统一通过此模块获取难度
+名称与产物路径，避免在各处硬编码。
+
+难度编号约定（与 simai 格式 &lv_N= 一致）:
+  1 EASY / 2 BASIC / 3 ADVANCED / 4 EXPERT / 5 MASTER
+  6 Re:MASTER / 7 UTOPIA
+
+产物目录树（统一以 difficulty_output_dir 为根）:
+  outputs/<难度前缀>/html/ 分析页  video/ 预览视频  sync/ 偏移文件
+  meter/ 人工拍号  sweep/ 扫键标记  rhythm/ 节奏图  strip/ 长条图
+  player/ 桌面播放器数据
+旧版实现把产物直接放在歌曲目录下（如 <前缀>_preview.mp4），本模块仍
+提供 legacy_difficulty_path / find_preview_video 兼容读取。
 """
 
 from pathlib import Path
@@ -26,7 +37,9 @@ DIFFICULTY_FILE_STEMS = {
     **DIFFICULTY_NAMES,
     6: "ReMASTER",
 }
+# 默认进入节奏分析的难度：MASTER 与 Re:MASTER（多数分析/渲染管线以二者为目标）。
 DEFAULT_ANALYSIS_DIFFICULTIES = (5, 6)
+# 每首歌曲产物根目录名（位于歌曲目录之下，其下再按难度划分）。
 OUTPUTS_DIR = "outputs"
 
 
@@ -52,14 +65,17 @@ def difficulty_output_path(song_dir: str | Path, difficulty_id: int,
 
 
 def analysis_html_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回该难度分析页的标准位置，不在此处创建父目录。"""
     return difficulty_output_path(song_dir, difficulty_id, "html", "analysis.html")
 
 
 def preview_video_path(song_dir: str | Path, difficulty_id: int, extension: str = ".mp4") -> Path:
+    """构造新结构下的预览视频路径；extension 需包含开头的点。"""
     return difficulty_output_path(song_dir, difficulty_id, "video", f"preview{extension}")
 
 
 def offset_file_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回视频与谱面时间轴的偏移文件位置，文件内容以秒为单位。"""
     return difficulty_output_path(song_dir, difficulty_id, "sync", "offset.txt")
 
 
@@ -76,31 +92,37 @@ def sweep_maidata_path(song_dir: str | Path, difficulty_id: int) -> Path:
 
 
 def rhythm_svg_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回完整节奏图 SVG 的统一路径。"""
     return difficulty_output_path(song_dir, difficulty_id, "rhythm", "rhythm.svg")
 
 
 def rhythm_png_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回折叠布局节奏图 PNG 的统一路径。"""
     return difficulty_output_path(song_dir, difficulty_id, "rhythm", "rhythm.png")
 
 
 def strip_svg_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回供分析页滚动显示的长条 SVG 路径。"""
     return difficulty_output_path(song_dir, difficulty_id, "strip", "strip.svg")
 
 
 def strip_segment_base_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回分段 SVG 的路径前缀，调用方继续拼接段编号及扩展名。"""
     return difficulty_output_path(song_dir, difficulty_id, "strip", "segments") / "strip"
 
 
 def player_output_dir(song_dir: str | Path, difficulty_id: int) -> Path:
-    """Return the native desktop-player output directory."""
+    """返回原生桌面播放器的数据目录，包含资源清单和可绘制场景。"""
     return difficulty_output_dir(song_dir, difficulty_id) / "player"
 
 
 def player_manifest_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回播放器清单路径，清单记录媒体引用、谱面信息与时间轴。"""
     return player_output_dir(song_dir, difficulty_id) / "manifest.json"
 
 
 def player_scene_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """返回播放器场景路径，场景保存与 SVG 共用的绘图图元。"""
     return player_output_dir(song_dir, difficulty_id) / "scene.json"
 
 
@@ -128,6 +150,7 @@ def difficulty_file_aliases(difficulty_id: int) -> list[str]:
 
 
 def default_target_difficulties(existing_difficulties) -> list[int]:
+    """去重并规范化难度编号，优先处理 5/6；两者都不存在时回退到全部难度。"""
     existing = sorted({int(difficulty) for difficulty in existing_difficulties})
     preferred = [difficulty for difficulty in DEFAULT_ANALYSIS_DIFFICULTIES if difficulty in existing]
     return preferred or existing
@@ -155,7 +178,7 @@ def preview_video_candidates(difficulty_id: int) -> list[str]:
 def _normalized_asset_name(name: str) -> str:
     """
     将文件名归一化：只保留字母数字字符并转为小写。
-    用于宽松匹配：忽略空格、标点、全角符号差异。
+    用于宽松匹配：忽略空格、标点及大小写差异；字母数字字符本身不做全半角转换。
     """
     return "".join(char.casefold() for char in name if char.isalnum())
 
@@ -164,7 +187,7 @@ def find_preview_video(song_dir: str, difficulty_id: int) -> str | None:
     """
     在歌曲目录中查找预览视频文件的实际文件名。
     先精确匹配候选名，再通过归一化(只保留字母数字)宽松匹配。
-    返回实际文件名（含扩展名），未找到时返回 None。
+    返回相对歌曲目录的 POSIX 路径（旧结构下即文件名），未找到时返回 None。
     """
     directory = Path(song_dir)
     if not directory.is_dir():

@@ -1,0 +1,224 @@
+"""离屏验证原生节奏条的时间映射、导出兼容性和图层顺序。"""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtGui import QGuiApplication, QImage, QPainter
+
+from mra.desktop.strip import RhythmStrip
+from mra.export_player import _serialize_primitive, export_player, player_scene
+from mra.make_html import SVG_SCALE
+from mra.simai_parser import parse_maidata
+from mra.visualize import LABEL_AREA_H, LABEL_GAP, NOTE_AREA_H, NOTE_CY, NOTE_OUTER_DIAMETER
+
+
+def sample_scene():
+    manifest = {
+        "schema_version": 1,
+        "media": {"video_offset_sec": 0.5},
+        "timing": {
+            "bpm_timeline": [
+                {"time_sec": 0, "beat": 0, "bpm": 120},
+                {"time_sec": 2, "beat": 4, "bpm": 60},
+            ],
+            "measure_boundaries": [0, 4, 7, 10],
+            "meter_sections": [
+                {"start_beat": 0, "signature": "4/4"},
+                {"start_beat": 4, "signature": "3/4"},
+                {"start_beat": 10, "signature": "5/4"},
+            ],
+        },
+    }
+    primitives = [
+        ("rect", 0, 0, 2000, 46, "#10151e", 1),
+        ("line", 20, 5, 1400, 5, "#d7ebfa", 2),
+        ("line", 400, 0, 400, 46, "#ffffff", 2),
+        ("circle", 400, 23, 10, "#237dda", "none", 0),
+        ("ring", 400, 23, 13, "#fd3700", 1, "3 2"),
+    ]
+    scene = {
+        "schema_version": 1, "width": 2000, "height": 60,
+        "px_per_beat": 100, "pad_x": 300,
+        "primitives": sorted(
+            [_serialize_primitive(p, i) for i, p in enumerate(primitives)],
+            key=lambda p: p["x0"],
+        ),
+    }
+    return manifest, scene
+
+
+class RhythmStripTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
+
+    def setUp(self):
+        self.item = RhythmStrip()
+        self.item.setWidth(500)
+        self.item.setHeight(60)
+
+    def render(self):
+        image = QImage(int(self.item.width()), int(self.item.height()),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0)
+        with QPainter(image) as painter:
+            # 以和 Qt Quick 相同的层次，离屏合成预绘分段和固定读数。
+            if self.item.ready:
+                for tile in self.item._tiles:
+                    painter.save()
+                    painter.translate(self.item._content.x() + tile.x(), 0)
+                    painter.setClipRect(tile.boundingRect())
+                    tile.paint(painter)
+                    painter.restore()
+                self.item._readout.paint(painter)
+        return image
+
+    def test_tempo_meter_boundaries_preroll_and_backward_seek(self):
+        item = self.item
+        item.positionMs = -1200
+        item.set_scene(*sample_scene())
+        self.assertTrue(item.ready, item.error)
+        for ms, beat, bpm, measure, signature in (
+            (-1200, 0, 120, 1, "4/4"),
+            (1999, 3.998, 120, 1, "4/4"),
+            (2000, 4, 60, 2, "3/4"),
+            (4999, 6.999, 60, 2, "3/4"),
+            (5000, 7, 60, 3, "3/4"),
+            (8000, 10, 60, 4, "5/4"),
+            (14000, 16, 60, 4, "5/4"),
+            (500, 1, 120, 1, "4/4"),
+        ):
+            with self.subTest(ms=ms):
+                item.positionMs = ms
+                self.assertAlmostEqual(item._beat, beat)
+                self.assertEqual((item.bpm, item.measure, item.signature), (bpm, measure, signature))
+
+    def test_zoom_layer_order_and_long_line_intersection(self):
+        self.item.set_scene(*sample_scene())
+        # 窄屏沿用网页的 20% 判定位置。第一拍正好在判定点右边 100px。
+        self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
+        self.item.zoom = 2
+        image = self.render()
+        self.assertEqual(image.pixelColor(200, 23).name(), "#10151e")
+        self.assertEqual(image.pixelColor(300, 23).name(), "#237dda")
+        self.item.positionMs = 500
+        self.assertEqual(self.render().pixelColor(100, 23).name(), "#237dda")
+        self.item.positionMs = 4500
+        # 导出器的 line.x1 是远在视口左边的起点，右端 x2 仍然可见。
+        self.assertEqual(self.render().pixelColor(400, 5).name(), "#d7ebfa")
+
+    def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
+        item = self.item
+        item.set_scene(*sample_scene())
+        tiles = tuple(item._tiles)
+        initial = [tile.x() for tile in tiles]
+        x = item._content.x()
+        with patch.object(item._readout, "update") as refresh, \
+                patch.object(type(tiles[0]), "update") as repaint:
+            for ms in (8.33, 16.67, 25, 33.33):
+                item.positionMs = ms
+            self.assertAlmostEqual(item._content.x(), x - 6.666)
+            refresh.assert_not_called()
+            repaint.assert_not_called()
+            item.positionMs = 1700
+            repaint.assert_called_once()
+            refresh.assert_not_called()
+        self.assertEqual(tuple(item._tiles), tiles)
+        self.assertEqual(sum(tile.x() != x for tile, x in zip(tiles, initial)), 1)
+        item.positionMs = 0
+        self.assertEqual([tile.x() for tile in tiles], initial)
+        self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
+
+    def test_tile_overlap_resize_and_large_seek(self):
+        item = self.item
+        item.set_scene(*sample_scene())
+        item.setWidth(1536)
+        image = self.render()
+        # 横线跨过多个分块边界，不得出现背景色裂缝。
+        # 避开 x≈358 的白色小节线与 x≈1358 的线段端点。
+        self.assertEqual({image.pixelColor(i, 5).name() for i in range(400, 1300)}, {"#d7ebfa"})
+        pool = tuple(item._tiles)
+        item.positionMs = 550000
+        self.assertEqual(tuple(item._tiles), pool)
+        item.positionMs = 0
+        self.assertEqual(image, self.render())
+        item.setWidth(500)
+        self.assertLess(len(item._tiles), len(pool))
+        self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
+
+    def test_web_scale_pentagon_bpm_and_play_marker(self):
+        item = self.item
+        item.set_scene(*sample_scene())
+        self.assertEqual(item.implicitHeight(), (NOTE_AREA_H + LABEL_AREA_H + LABEL_GAP) * SVG_SCALE)
+        item.setHeight(item.implicitHeight())
+        item.setWidth(1250)
+        x = round(item.width() * .168)
+        y = round(NOTE_CY * SVG_SCALE)
+        radius = round((NOTE_OUTER_DIAMETER + 2) * SVG_SCALE / 2)
+        image = self.render()
+        self.assertEqual(image.pixelColor(x + round(100 * SVG_SCALE), y).name(), "#237dda")
+        # 网页判定圈只有 2px 的白色描边和 1px 的外阴影，没有贯穿的竖线。
+        self.assertEqual(image.pixelColor(x, 2).name(), "#10151e")
+        self.assertGreater(image.pixelColor(x + radius - 1, y).lightness(), 247)
+        self.assertLess(image.pixelColor(x + radius, y).red(), 16)
+        # 同一横坐标在尖端和上下边缘分别穿过白边和深色底。
+        self.assertEqual(image.pixelColor(133, 54).name(), "#ffffff")
+        self.assertEqual(image.pixelColor(133, 2).name(), "#10151e")
+        self.assertEqual(image.pixelColor(140, 54).name(), "#282828")
+        self.assertEqual(image.pixelColor(120, 54).name(), "#282828")
+        # 变速后只有数值发生变化，BPM 标题和五边形不动。
+        item.positionMs = 2000
+        updated = self.render()
+        self.assertEqual(image.copy(0, 20, 105, 25), updated.copy(0, 20, 105, 25))
+        self.assertNotEqual(image.copy(0, 45, 105, 40), updated.copy(0, 45, 105, 40))
+
+    def test_live_scene_matches_export_without_creating_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            song = Path(tmp) / "原生 播放器"
+            song.mkdir()
+            maidata = song / "maidata.txt"
+            maidata.write_text(
+                "&title=测试\n&wholebpm=120\n&first=0\n&inote_5=(120){4}1,A1,(180)3b,4x,E\n",
+                encoding="utf-8",
+            )
+            self.item.set_scene(*player_scene(song, parse_maidata(str(maidata)), 5, live=True))
+            self.assertTrue(self.item.ready, self.item.error)
+            self.assertEqual(list(song.iterdir()), [maidata])
+            live_frame = self.render()
+            path = export_player(song, 5)
+            self.item.manifestPath = str(path)
+            self.assertTrue(self.item.ready, self.item.error)
+            self.assertEqual(self.render(), live_frame)
+            self.assertEqual(self.item.bpm, 120)
+            self.item.positionMs = 1000
+            self.assertEqual(self.item.bpm, 180)
+            self.assertEqual(self.render().pixelColor(0, 59).name(), "#282828")
+            self.assertEqual(self.render().pixelColor(85, 59).name(), "#ffffff")
+            self.item.manifestPath = ""
+            self.assertFalse(self.item.ready)
+            self.assertEqual(self.item.error, "")
+            self.assertEqual(self.item.measure, 0)
+            path.write_text(json.dumps({"schema_version": 99}), encoding="utf-8")
+            self.item.manifestPath = str(path)
+            self.assertFalse(self.item.ready)
+            self.assertTrue(self.item.error)
+
+    def test_invalid_scene_does_not_keep_previous_song(self):
+        item = self.item
+        manifest, scene = sample_scene()
+        item.set_scene(manifest, scene)
+        self.assertTrue(item.ready)
+        scene["primitives"] = [{"order": 0, "type": "broken"}]
+        item.set_scene(manifest, scene)
+        self.assertFalse(item.ready)
+        self.assertTrue(item.error)
+        self.assertEqual(item.bpm, 0)
+        self.render()
+        item.set_scene(*sample_scene())
+        self.assertTrue(item.ready)
+        self.assertFalse(item.error)
+        item.set_scene({}, {})
+        self.assertFalse(item.ready)
+        self.assertFalse(item.error)

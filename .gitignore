@@ -16,6 +16,7 @@ release/
 .cache/
 .workbuddy/
 *.lnk
+/节奏分析桌面版.exe
 .mra-web-instance.json
 config.json
 

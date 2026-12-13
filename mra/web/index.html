@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- 本地 Web 工作区入口。固定 ID 是 app.js 的节点契约；样式统一由 app.css 管理。 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -8,6 +9,7 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+  <!-- 页面标题与运行环境摘要；环境检测由启动脚本异步完成后替换占位文本。 -->
   <header>
     <div>
       <p class="eyebrow">LOCAL RHYTHM WORKSPACE</p>
@@ -17,12 +19,14 @@
   </header>
 
   <main>
+    <!-- 歌曲操作入口：搜索在浏览器中筛选，刷新按钮要求服务端重建目录索引。 -->
     <section class="toolbar panel">
       <input id="searchInput" type="search" placeholder="搜索歌曲或艺术家">
       <button id="refreshButton">刷新歌曲</button>
       <button id="settingsButton" class="secondary">运行设置</button>
     </section>
 
+    <!-- 可折叠的运行设置。表单只编辑完整配置的一部分，保存时由脚本保留其余字段。 -->
     <section id="settingsPanel" class="panel settings hidden">
       <div class="section-heading">
         <div>
@@ -31,6 +35,8 @@
         </div>
         <button id="probeButton" class="secondary">重新检测编码器</button>
       </div>
+      <!-- 表单初值由 loadSettings 从 /api/settings 填入；编码器与画质为枚举选项，
+           分辨率与帧率用 min/max 限定范围，保存时连同其余配置一并提交。 -->
       <div class="settings-grid">
         <label>编码器
           <select id="encoderInput">
@@ -52,11 +58,13 @@
           </select>
         </label>
       </div>
+      <!-- 编码器探测结果填入这里，展示每个候选编码器的可用状态或失败原因。 -->
       <div id="encoderDetails" class="encoder-details"></div>
       <button id="saveSettingsButton">保存设置</button>
       <span class="hint">录制参数修改后需要重启应用。</span>
     </section>
 
+    <!-- 歌曲库数据异步加载；计数、卡片及“再显示”按钮由同一个渲染流程维护。 -->
     <section class="section-heading">
       <div>
         <p class="eyebrow">SONG LIBRARY</p>
@@ -64,11 +72,13 @@
       </div>
       <span id="songCount"></span>
     </section>
+    <!-- 加载时放骨架卡片，成功后放歌曲卡片；点击/键盘事件委托到此容器。 -->
     <section id="songGrid" class="song-grid"></section>
     <div class="load-more">
       <button id="loadMoreButton" class="secondary hidden">再显示 120 首</button>
     </div>
 
+    <!-- 打开歌曲后显示工作区；切换难度会同时加载拍号与扫键两个编辑器。 -->
     <section id="workspace" class="workspace hidden">
       <div class="section-heading">
         <div>
@@ -77,12 +87,15 @@
         </div>
         <button id="closeWorkspace" class="secondary">关闭</button>
       </div>
+      <!-- 难度按钮由歌曲详情生成，颜色表示难度，圆点表示该难度已有产物的状态。 -->
       <div id="difficultyTabs" class="tabs"></div>
       <div class="workspace-actions panel">
+        <!-- “强制重建并重新对齐”复选框随“开始完整处理”提交，作为任务的 force 标志。 -->
         <label class="check"><input id="forceInput" type="checkbox"> 强制重建并重新对齐</label>
         <button id="runButton">开始完整处理</button>
         <a id="analysisLink" class="button-link disabled" target="_blank" rel="noopener">打开分析页面</a>
       </div>
+      <!-- 两个编辑器分别保存：拍号是 JSON，扫键是仅允许增删 /S 的当前难度谱面。 -->
       <div class="editors">
         <section class="panel">
           <div class="editor-title">
@@ -96,6 +109,8 @@
             <h3>扫键标记谱面</h3>
             <button id="saveSweepButton">保存扫键标记</button>
           </div>
+          <!-- 小节号侧栏仅用于视觉辅助；脚本同步其滚动。关闭文本自动换行，
+               使按拍号分行的谱面与左侧编号保持一一对应。 -->
           <div class="sweep-editor-frame">
             <div id="sweepMeasureGutter" class="sweep-measure-gutter"
                  title="小节号（从谱面节拍网格开始，包含首音前的空小节）"
@@ -105,6 +120,7 @@
           </div>
         </section>
       </div>
+      <!-- 后台任务区域通过 SSE 快照更新；停止按钮发送取消请求，终态由后端确认。 -->
       <section class="panel job-panel">
         <div class="progress"><span id="progressBar"></span></div>
         <div class="job-line">
@@ -116,7 +132,9 @@
       </section>
     </section>
   </main>
+  <!-- 全页共用的短时通知节点；脚本控制内容、颜色和隐藏时机。 -->
   <div id="toast" class="toast hidden"></div>
+  <!-- 脚本放在文末，使启动时绑定事件所需的固定节点均已创建。 -->
   <script src="/static/app.js"></script>
 </body>
 </html>

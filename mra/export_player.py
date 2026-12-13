@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Export the shared rhythm primitives for the native desktop player."""
+"""把共享节奏绘图原语导出为原生桌面播放器可读取的 JSON 文件。
+
+scene.json 保存像素坐标和绘制样式，manifest 保存歌曲、媒体、拍号及变速
+信息。导出复用 visualize 的分析与布局结果，确保桌面和网页显示同一套节奏。
+"""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +26,7 @@ from .difficulty import (
     player_scene_path,
     sweep_maidata_path,
 )
-from .meter import ensure_meter_file
+from .meter import ensure_meter_file, load_meter_map
 from .simai_parser import parse_maidata, time_to_beat
 from .song_library import PROJECT_ROOT, find_song_dirs
 from .visualize import (
@@ -41,11 +45,13 @@ from .visualize import (
 )
 from .sweep_marks import apply_sweep_maidata
 
+# schema 用于播放器格式兼容；revision 用于格式未变时使旧导出缓存失效。
 SCHEMA_VERSION = 1
-EXPORTER_REVISION = 3
+EXPORTER_REVISION = 4
 
 
 def _sha256(path: Path) -> str | None:
+    """分块计算文件内容摘要；缺失文件返回 None，避免一次读入大文件。"""
     if not path.is_file():
         return None
     digest = hashlib.sha256()
@@ -56,12 +62,14 @@ def _sha256(path: Path) -> str | None:
 
 
 def _relative(path: Path | None, base: Path) -> str | None:
+    """生成以 manifest 目录为基准的相对路径，并统一使用正斜杠。"""
     if path is None:
         return None
     return Path(os.path.relpath(path, base)).as_posix()
 
 
 def _find_cover(song_dir: Path) -> Path | None:
+    """先按约定文件名选封面，再从歌曲目录直属图片中选择候选。"""
     preferred = ("bg.png", "bg.jpg", "bg.jpeg", "cover.png", "cover.jpg", "jacket.png", "jacket.jpg")
     files = {path.name.casefold(): path for path in song_dir.iterdir() if path.is_file()}
     for name in preferred:
@@ -74,6 +82,11 @@ def _find_cover(song_dir: Path) -> Path | None:
 
 
 def _read_offset(song_dir: Path, difficulty: int) -> tuple[float, Path | None]:
+    """读取视频偏移秒数和来源路径，优先难度目录下的新格式文件。
+
+    缺失、无法读取或内容不是数字时偏移回退为 0；仍保留已有文件路径，
+    使其修复后的内容能参与下一次导出的缓存失效判断。
+    """
     modern = offset_file_path(song_dir, difficulty)
     legacy = legacy_difficulty_path(song_dir, difficulty, "_offset.txt")
     path = modern if modern.is_file() else legacy if legacy.is_file() else None
@@ -86,6 +99,11 @@ def _read_offset(song_dir: Path, difficulty: int) -> tuple[float, Path | None]:
 
 
 def _serialize_primitive(primitive: tuple, order: int) -> dict[str, Any]:
+    """将按类型约定参数顺序的绘图元组转成具名字段，坐标单位为像素。
+
+    order 保存原始绘制顺序，横向范围供播放器筛选可见图元；折线的 x1
+    同时是线段端点字段。遇到未知类型直接报错，避免悄悄漏画元素。
+    """
     kind = primitive[0]
     bounds = _prim_x_bounds(primitive) or (0.0, 0.0)
     result: dict[str, Any] = {
@@ -130,6 +148,11 @@ def _serialize_primitive(primitive: tuple, order: int) -> dict[str, Any]:
 
 def _file_fingerprints(song_dir: Path, difficulty: int,
                        preview: Path | None, offset: Path | None) -> dict[str, Any]:
+    """生成本次导出的输入指纹，用于判断已有 manifest 是否可复用。
+
+    谱面、扫键、拍号和偏移按内容哈希；体积较大的视频用大小及纳秒修改
+    时间识别变更。导出器版本也纳入比较，布局更新后可强制刷新旧缓存。
+    """
     maidata = song_dir / "maidata.txt"
     meter = meter_file_path(song_dir, difficulty)
     sweep_maidata = sweep_maidata_path(song_dir, difficulty)
@@ -148,10 +171,96 @@ def _file_fingerprints(song_dir: Path, difficulty: int,
     return result
 
 
+def player_scene(song_root: Path, song, difficulty: int, *,
+                 analysis: AnalysisContext | None = None,
+                 live: bool = False) -> tuple[dict, dict]:
+    """生成内存中的节奏条。实时预览只读歌曲，缺少人工文件时使用默认拍号和自动扫键。"""
+    chart = song.charts[difficulty]
+    if not chart.notes:
+        raise ValueError("此难度没有音符")
+    # 媒体有效时长覆盖长按/滑条尾端；留白先补到下一小节，再添加完整小节。
+    last_note_time = max(note.time_sec + note.duration_sec for note in chart.notes)
+    last_note_beat = time_to_beat(last_note_time, chart.bpm_timeline)
+    last_note_start_beat = max(
+        time_to_beat(note.time_sec, chart.bpm_timeline) for note in chart.notes
+    )
+    meter_map = load_meter_map(song_root, difficulty, last_note_beat)
+    folded_total_beats = meter_map.add_measures(last_note_beat, 1)
+    total_beats = meter_map.add_measures(folded_total_beats, LONG_IMAGE_EXTRA_MEASURES)
+    row_beats = max(1, int(math.ceil(total_beats)))
+
+    if analysis is None:
+        events = compute_rhythm_events(chart)
+        if not live or sweep_maidata_path(song_root, difficulty).is_file():
+            apply_sweep_maidata(events, song_root, difficulty)
+        primitives, _ = build_primitives(
+            events, row_beats, total_beats, song.bpm, chart, meter_map,
+        )
+    else:
+        primitives, _ = analysis.primitives(
+            row_beats, total_beats, meter_map,
+        )
+    serialized = [_serialize_primitive(primitive, order)
+                  for order, primitive in enumerate(primitives)]
+    # 按横向起点排序方便可见区检索；order 让消费者仍可恢复正确覆盖顺序。
+    serialized.sort(key=lambda item: (item["x0"], item["order"]))
+    scene = {
+        "schema_version": SCHEMA_VERSION,
+        "coordinate_system": "rhythm_strip_px",
+        "width": row_width_px(row_beats),
+        "height": NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H,
+        "px_per_beat": PX_PER_BEAT,
+        "pad_x": PAD_X,
+        "total_beats": round(total_beats, 9),
+        "primitive_count": len(serialized),
+        "primitives": serialized,
+    }
+
+    # 每个变速点同时保存秒和拍位，播放器可在相邻节点间做线性换算。
+    timings = [
+        {
+            "time_sec": round(float(time_sec), 9),
+            "beat": round(float(time_to_beat(time_sec, chart.bpm_timeline)), 9),
+            "bpm": float(bpm),
+        }
+        for time_sec, bpm in chart.bpm_timeline
+    ]
+    if not timings:
+        timings = [{"time_sec": 0.0, "beat": 0.0, "bpm": float(song.bpm)}]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "timing": {
+            "bpm_timeline": timings,
+            # 最后一个音符若恰在终点小节线上，该小节仍有实际内容，需要编号。
+            "measure_boundaries": [round(value, 9)
+                                   for value in meter_map.numbered_boundaries(
+                                       last_note_beat,
+                                       include_end=math.isclose(
+                                           last_note_start_beat, last_note_beat,
+                                           rel_tol=0.0, abs_tol=1e-6,
+                                       ),
+                                   )],
+            "meter_sections": meter_map.signature_sections(),
+        },
+        "scene": {
+            "path": "scene.json",
+            "width": scene["width"],
+            "height": scene["height"],
+            "px_per_beat": PX_PER_BEAT,
+            "pad_x": PAD_X,
+        },
+    }, scene
+
+
 def export_player(song_dir: str | Path, difficulty: int,
                   force: bool = False, *,
                   analysis: AnalysisContext | None = None) -> Path:
-    """Export one exact song folder without discovering or renaming it."""
+    """导出给定歌曲目录和难度，并返回生成或复用的 manifest 绝对路径。
+
+    force 跳过输入指纹检查。analysis 可复用同一歌曲、同一难度在本次
+    任务中的分析结果；调用方应保证该上下文对应当前输入，且未在缓存
+    布局后修改事件。缺失谱面、难度或音符时直接报错。
+    """
     song_root = Path(song_dir).resolve()
     maidata = song_root / "maidata.txt"
     if not maidata.is_file():
@@ -166,21 +275,15 @@ def export_player(song_dir: str | Path, difficulty: int,
         ensure_sweep_maidata_for_song(song_root, song, difficulty)
 
     last_note_time = max(note.time_sec + note.duration_sec for note in chart.notes)
-    last_note_beat = time_to_beat(last_note_time, chart.bpm_timeline)
-    last_note_start_beat = max(
-        time_to_beat(note.time_sec, chart.bpm_timeline) for note in chart.notes
-    )
-    meter_map = ensure_meter_file(song_root, difficulty, last_note_beat)
-    folded_total_beats = meter_map.add_measures(last_note_beat, 1)
-    total_beats = meter_map.add_measures(folded_total_beats, LONG_IMAGE_EXTRA_MEASURES)
-    row_beats = max(1, int(math.ceil(total_beats)))
-
+    if not meter_file_path(song_root, difficulty).is_file():
+        ensure_meter_file(song_root, difficulty)
     preview_name = find_preview_video(str(song_root), difficulty)
     preview = song_root / preview_name if preview_name else None
     video_offset, offset_path = _read_offset(song_root, difficulty)
     fingerprints = _file_fingerprints(song_root, difficulty, preview, offset_path)
     manifest_path = player_manifest_path(song_root, difficulty)
     scene_path = player_scene_path(song_root, difficulty)
+    # 两个产物都存在且格式与全部输入指纹一致时，避免重复分析与写文件。
     if not force and manifest_path.is_file() and scene_path.is_file():
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -190,46 +293,10 @@ def export_player(song_dir: str | Path, difficulty: int,
         except (OSError, ValueError, TypeError):
             pass
 
-    if analysis is None:
-        events = compute_rhythm_events(chart)
-        apply_sweep_maidata(events, song_root, difficulty)
-        primitives, _ = build_primitives(
-            events, row_beats, total_beats, song.bpm, chart, meter_map,
-        )
-    else:
-        events = analysis.events
-        primitives, _ = analysis.primitives(
-            row_beats, total_beats, meter_map,
-        )
-    serialized = [_serialize_primitive(primitive, order)
-                  for order, primitive in enumerate(primitives)]
-    serialized.sort(key=lambda item: (item["x0"], item["order"]))
-    scene = {
-        "schema_version": SCHEMA_VERSION,
-        "coordinate_system": "rhythm_strip_px",
-        "width": row_width_px(row_beats),
-        "height": NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H,
-        "px_per_beat": PX_PER_BEAT,
-        "pad_x": PAD_X,
-        "total_beats": round(total_beats, 9),
-        "primitive_count": len(serialized),
-        "primitives": serialized,
-    }
-
+    player, scene = player_scene(song_root, song, difficulty, analysis=analysis)
     base = manifest_path.parent
-    timings = [
-        {
-            "time_sec": round(float(time_sec), 9),
-            "beat": round(float(time_to_beat(time_sec, chart.bpm_timeline)), 9),
-            "bpm": float(bpm),
-        }
-        for time_sec, bpm in chart.bpm_timeline
-    ]
-    if not timings:
-        timings = [{"time_sec": 0.0, "beat": 0.0, "bpm": float(song.bpm)}]
     cover = _find_cover(song_root)
     manifest = {
-        "schema_version": SCHEMA_VERSION,
         "song": {
             "title": song.title,
             "artist": song.artist,
@@ -251,29 +318,13 @@ def export_player(song_dir: str | Path, difficulty: int,
             "duration_sec": round(last_note_time, 6),
             "video_offset_sec": round(video_offset, 6),
         },
-        "timing": {
-            "bpm_timeline": timings,
-            "measure_boundaries": [round(value, 9)
-                                   for value in meter_map.numbered_boundaries(
-                                       last_note_beat,
-                                       include_end=math.isclose(
-                                           last_note_start_beat, last_note_beat,
-                                           rel_tol=0.0, abs_tol=1e-6,
-                                       ),
-                                   )],
-            "meter_sections": meter_map.signature_sections(),
-        },
-        "scene": {
-            "path": "scene.json",
-            "width": scene["width"],
-            "height": scene["height"],
-            "px_per_beat": PX_PER_BEAT,
-            "pad_x": PAD_X,
-        },
+        **player,
         "input_fingerprints": fingerprints,
     }
 
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    # scene 面向播放器流式读取且图元可能很多，用最紧凑的分隔符压缩体积；
+    # manifest 保留缩进，便于人工检查歌曲、拍号与偏移等元信息。
     scene_path.write_text(json.dumps(scene, ensure_ascii=False, separators=(",", ":")) + "\n",
                           encoding="utf-8")
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -282,6 +333,7 @@ def export_player(song_dir: str | Path, difficulty: int,
 
 
 def main() -> int:
+    """发现歌曲并导出所选难度；逐难度记录失败，最终用退出码报告结果。"""
     parser = argparse.ArgumentParser(description="导出原生桌面播放器数据")
     parser.add_argument("-i", "--input", default=None, help="歌曲根目录")
     parser.add_argument("-d", "--dir", default=None, help="只处理指定曲目名")

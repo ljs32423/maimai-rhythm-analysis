@@ -1,0 +1,265 @@
+"""离屏加载桌面 QML 和曲库。仅模拟 Windows 预览进程与 DWM 窗口。"""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+from unittest.mock import patch
+import wave
+
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+
+from mra.desktop.__main__ import create_window
+from mra.desktop.workspace import Workspace
+
+
+SCORE = """&title=离屏试听
+&first=0.25
+&wholebpm=120
+&lv_4=11
+&inote_4=(120){4}3,4,5,E
+&lv_5=13+
+&inote_5=(120){4}1,2/3,4,5,E
+"""
+
+
+class DesktopLiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+        cls.app = QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
+        QQuickStyle.setStyle("Basic")
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.folder = root / "试听 %20 #1"
+        self.folder.mkdir()
+        (self.folder / "maidata.txt").write_text(SCORE, encoding="utf-8")
+        # Qt 按文件头探测格式。使用可定位的静音 WAV，保留曲库约定的 track.mp3 文件名。
+        with wave.open(str(self.folder / "track.mp3"), "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(bytes(8000 * 2 * 6))
+
+        self.stub("QGuiApplication").platformName.return_value = "windows"
+        self.thumbnail = self.stub("Thumbnail").return_value
+        self.factory = self.stub("ViewerSession")
+        self.session = self.factory.return_value
+        self.session.start.return_value = 123
+        self.session.alive.return_value = True
+        self.session.play.side_effect = lambda *args: time.perf_counter()
+        self.session.resume.side_effect = time.perf_counter
+        self.session.pause.side_effect = time.perf_counter
+        self.session.audio.return_value = 0.0
+
+        self.ws = Workspace(root)
+        self.ws.catalog.cache_path = root / "cache.json"
+        self.live = self.ws.live
+        self.addCleanup(self.ws.close)
+        self.engine, self.win = create_window(self.ws)
+        self.addCleanup(self.dispose_window)
+        self.player = self.win.findChild(QQuickItem, "player")
+        self.circle = self.win.findChild(QQuickItem, "circle")
+        self.viewport = self.win.findChild(QQuickItem, "viewerViewport")
+        self.media = self.win.findChild(QObject, "media")
+        self.win.show()
+
+    def stub(self, name):
+        patcher = patch("mra.desktop.live." + name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def dispose_window(self):
+        self.win.close()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(self.engine, QEvent.DeferredDelete)
+
+    def wait_for(self, condition):
+        if condition():
+            return
+        loop = QEventLoop()
+        timer = QTimer(interval=10)
+        timer.timeout.connect(lambda: loop.quit() if condition() else None)
+        timer.start()
+        timeout = QTimer(interval=6000, singleShot=True)
+        timeout.timeout.connect(loop.quit)
+        timeout.start()
+        loop.exec()
+        self.assertTrue(condition(), f"等待桌面实时预览超时 {self.ws.errorText} {self.live.error}")
+
+    def choose_song(self):
+        self.ws.scan()
+        self.wait_for(lambda: not self.ws.scanning)
+        self.assertTrue(self.win.property("showingLibrary"))
+        self.factory.assert_not_called()
+        self.win.findChild(QQuickItem, "catalog").choose.emit(self.folder.name)
+
+    def load(self):
+        self.choose_song()
+        self.wait_for(lambda: not self.ws.scanning and not self.ws.loading and not self.live.busy)
+        self.assertEqual(self.ws.errorText, "")
+        self.wait_for(lambda: self.media.property("seekable"))
+
+    def open_options(self):
+        self.win.findChild(QQuickItem, "sourceButton").clicked.emit()
+        menu = self.win.findChild(QObject, "playbackOptions")
+        self.wait_for(lambda: menu.property("opened"))
+        return [item for item in menu.findChildren(QQuickItem) if item.isVisible()]
+
+    def test_playback_options_show_viewer_without_source_choices(self):
+        self.load()
+        items = self.open_options()
+        labels = {item.property("text") for item in items}
+        self.assertTrue({"MajdataViewX", "键音", "音符流速", "节奏条缩放"} <= labels)
+        self.assertTrue({"实时简图", "已录视频", "重试 MajdataViewX"}.isdisjoint(labels))
+        self.assertFalse(any(item.property("text") == "MajdataViewX" and hasattr(item, "clicked")
+                             for item in items))
+
+    def test_initial_frame_seek_and_source_switch(self):
+        self.load()
+        self.assertTrue(self.live.ready)
+        self.assertTrue(self.player.property("nativeView"))
+        self.assertFalse(self.player.property("playing"))
+        self.assertTrue(self.viewport.isVisible())
+        self.assertFalse(self.circle.isVisible())
+        self.session.play.assert_called_once_with(self.folder, 5, 0, 1, 7.5, .7, True, True)
+        self.assertEqual(self.thumbnail.show.call_args.args[1], 123)
+
+        self.player.jump(1500)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertEqual(self.session.play.call_args.args[2], 1500)
+        self.assertEqual(self.player.property("chartMs"), 1250)
+        # 隐藏简图不能继续订阅时钟，否则每一帧仍会上传整张圆盘。
+        self.assertEqual(self.circle.property("positionMs"), 0)
+        self.player.switchSource("simple")
+        self.wait_for(lambda: self.session.close.called)
+        self.assertFalse(self.live.ready)
+        self.assertTrue(self.circle.isVisible())
+        self.assertFalse(self.viewport.isVisible())
+        self.assertEqual(self.circle.property("positionMs"), 1250)
+
+        retry = next(item for item in self.open_options()
+                     if item.property("text") == "重试 MajdataViewX" and hasattr(item, "clicked"))
+        retry.clicked.emit()
+        self.wait_for(lambda: self.live.ready and not self.live.busy)
+        self.assertEqual(self.factory.call_count, 2)
+        self.assertEqual(self.session.play.call_args.args[2], 1500)
+        self.assertEqual(self.circle.property("positionMs"), 0)
+        self.assertFalse((self.folder / "outputs").exists())
+
+    def test_analysis_layout_and_return_to_library(self):
+        self.win.resize(1420, 930)
+        self.load()
+        strip = self.win.findChild(QQuickItem, "strip")
+        controls = self.win.findChild(QQuickItem, "analysisControls")
+        self.assertEqual(strip.width(), 1420)
+        self.assertEqual(strip.height(), 108)
+        self.assertEqual(strip.y() + strip.height(), self.win.height())
+        self.assertEqual(self.viewport.width(), 822)
+        self.assertEqual(self.viewport.height(), self.viewport.width())
+        right = self.viewport.mapToScene(QPointF(self.viewport.width(), 0)).x()
+        self.assertLess(right, controls.mapToScene(QPointF()).x())
+        self.assertEqual(self.ws.song["measureCount"], 1)
+        self.player.jump(1500)
+        self.wait_for(lambda: not self.live.busy)
+        QTest.keyClick(self.win, Qt.Key.Key_Escape)
+        self.wait_for(lambda: self.win.property("showingLibrary"))
+        self.assertFalse(self.viewport.isVisible())
+        self.thumbnail.hide.assert_called()
+        self.win.findChild(QQuickItem, "catalog").browse.emit()
+        self.wait_for(self.viewport.isVisible)
+        self.assertEqual(self.player.property("clockMs"), 1500)
+        self.factory.assert_called_once()
+
+    def test_timing_audio_and_difficulty(self):
+        self.load()
+        self.player.jump(1200)
+        self.player.setProperty("rate", .75)
+        self.player.setProperty("speed", 6.5)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertEqual(self.session.play.call_args.args[2:5], (1200, .75, 6.5))
+        self.player.setProperty("viewerKeys", False)
+        self.win.findChild(QQuickItem, "volume").setProperty("value", .5)
+        self.wait_for(lambda: self.session.audio.called)
+        self.session.audio.assert_called_with(.5, False)
+
+        self.ws.select(self.folder.name, 4)
+        self.wait_for(lambda: not self.ws.loading and not self.live.busy)
+        self.session.play.assert_called_with(self.folder, 4, 0, .75, 6.5, .5, False, True)
+        self.assertEqual(self.player.property("clockMs"), 0)
+        self.factory.assert_called_once()
+
+    def test_toggle_while_starting_and_close(self):
+        starting, allow = Event(), Event()
+        self.addCleanup(allow.set)
+
+        def start():
+            starting.set()
+            if not allow.wait(5):
+                raise TimeoutError("未解除模拟启动等待")
+            return 123
+
+        self.session.start.side_effect = start
+        self.choose_song()
+        self.wait_for(starting.is_set)
+        self.assertTrue(self.live.busy)
+        self.player.toggle()
+        allow.set()
+        self.wait_for(lambda: not self.live.busy and self.live.ready)
+        self.assertTrue(self.player.property("playing"))
+        self.assertFalse(self.session.play.call_args.args[-1])
+        self.player.toggle()
+        self.wait_for(lambda: not self.live.busy)
+        self.assertFalse(self.live.playing)
+        self.session.pause.assert_called_once()
+        self.player.toggle()
+        self.wait_for(lambda: not self.live.busy)
+        self.session.resume.assert_called_once()
+        self.ws.close()
+        self.assertTrue(self.factory.call_args.args[0].is_set())
+        self.session.close.assert_called_once()
+        self.assertFalse(self.live.ready)
+
+    def test_startup_error_visible_and_retry(self):
+        self.session.start.side_effect = [RuntimeError("预览端口被占用"), 123]
+        self.load()
+        self.assertEqual(self.live.error, "预览端口被占用")
+        self.assertFalse(self.live.ready)
+        visible = [item for item in self.player.findChildren(QQuickItem) if item.isVisible()]
+        self.assertIn(self.live.error, [item.property("text") for item in visible])
+        retry = next(item for item in visible
+                     if item.property("text") == "重试" and hasattr(item, "clicked"))
+        retry.clicked.emit()
+        self.wait_for(lambda: not self.live.busy and self.live.ready)
+        self.assertEqual(self.live.error, "")
+        self.assertEqual(self.factory.call_count, 2)
+        self.session.close.assert_called_once()
+        self.session.play.assert_called_once()
+
+    def test_switch_to_simple_cancels_pending_start(self):
+        starting = Event()
+
+        def start():
+            abort = self.factory.call_args.args[0]
+            starting.set()
+            if not abort.wait(5):
+                raise TimeoutError("启动没有被取消")
+            raise InterruptedError("取消预览")
+
+        self.session.start.side_effect = start
+        self.choose_song()
+        self.wait_for(starting.is_set)
+        self.player.switchSource("simple")
+        self.wait_for(lambda: self.session.close.called)
+        self.assertTrue(self.factory.call_args.args[0].is_set())
+        self.session.play.assert_not_called()
+        self.thumbnail.show.assert_not_called()
+        self.assertFalse(self.live.busy)
+        self.assertEqual(self.live.error, "")
+        self.assertTrue(self.circle.isVisible())

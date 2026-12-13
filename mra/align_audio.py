@@ -8,6 +8,11 @@
 用法:
   python align_audio.py -d "WiPE OUT MEMORIES"         # 自动对齐 MASTER
   python align_audio.py -d "WiPE OUT MEMORIES" -diff 4 # 指定难度
+
+与其它模块的关系: desktop_backend.analyze 的 alignment 步骤与 run_all 的第 4 步
+都会调用 align_song；二者在写 HTML/manifest 前要求对齐成功，防止固化过期偏移。
+关键约定: 偏移以秒写入 <难度>_offset 文件（同目录 alignment.json 记录输入指纹），
+修改匹配算法时必须递增 ALIGNMENT_CACHE_REVISION，避免误复用旧算法缓存。
 """
 import argparse
 import json
@@ -29,12 +34,17 @@ from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,
 from .song_library import PROJECT_ROOT, find_song_dirs
 from .build_cache import file_fingerprint, fingerprint_digest, media_fingerprint
 
-ALIGN_SAMPLE_RATE = 22050  # 提高采样率减少量化误差 (原 16000)
+ALIGN_SAMPLE_RATE = 22050  # 单位 Hz；预览与原曲使用相同采样率，才能直接比较采样点位移。
+# 修改匹配算法时递增版本，使已有偏移不能误用旧算法的缓存。
 ALIGNMENT_CACHE_REVISION = 1
 
 
 def write_offset_file(path, offset):
-    """原子写入对齐结果，避免前端读到半写入或空文件。"""
+    """以秒保存视频相对谱面的偏移，保留四位小数并原子替换目标文件。
+
+    正偏移表示视频中的同一音符比谱面时间更晚出现。只允许有限数值；临时文件
+    放在目标目录并先刷新到磁盘，避免页面读取时看到空文件或半写入的结果。
+    """
     value = float(offset)
     if not math.isfinite(value):
         raise ValueError(f'无效的音频偏移: {offset!r}')
@@ -56,6 +66,7 @@ def write_offset_file(path, offset):
 
 
 def alignment_cache_path(offset_path: str | Path) -> Path:
+    """返回偏移文件同目录下的缓存元数据路径。"""
     return Path(offset_path).with_name("alignment.json")
 
 
@@ -65,6 +76,7 @@ def _alignment_fingerprint(
     track_path: str | Path,
     difficulty: int,
 ) -> tuple[str, dict]:
+    """同时返回输入摘要和可检查的原始指纹字段，用于判定对齐结果能否复用。"""
     inputs = {
         "revision": ALIGNMENT_CACHE_REVISION,
         "difficulty": int(difficulty),
@@ -80,6 +92,7 @@ def _read_cached_alignment(
     offset_path: str | Path,
     fingerprint: str,
 ) -> float | None:
+    """仅在偏移有效且输入指纹一致时返回秒数；缺失、损坏或过期均视为未命中。"""
     output = Path(offset_path)
     metadata = alignment_cache_path(output)
     try:
@@ -101,6 +114,7 @@ def _write_alignment_cache(
     fingerprint: str,
     inputs: dict,
 ) -> None:
+    """原子保存算法及媒体输入指纹；调用方应先成功写入对应的偏移文件。"""
     output = alignment_cache_path(offset_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(
@@ -125,8 +139,10 @@ def _write_alignment_cache(
 
 def extract_audio_mono(path, sr=22050, duration=None):
     """
-    使用 FFmpeg 从视频/音频文件提取单声道 WAV。
-    返回 (float32归一化波形, 采样率)。
+    使用 FFmpeg 将视频或音频解码成指定采样率的单声道 WAV。
+
+    sr 的单位为 Hz，duration 为可选的截取秒数。返回归一化 float32 波形及
+    采样率，波形一个元素对应一个采样点；未生成临时文件时返回 (None, sr)。
     """
     tmp = tempfile.mktemp(suffix='.wav')
     cmd = ['ffmpeg', '-y', '-i', path, '-vn', '-ac', '1', '-ar', str(sr), '-f', 'wav']
@@ -138,6 +154,7 @@ def extract_audio_mono(path, sr=22050, duration=None):
         return None, sr
     with wave.open(tmp, 'rb') as w:
         frames = w.readframes(w.getnframes())
+        # FFmpeg 默认输出 16 位 PCM：转成 float32 后除以 32768，把幅值归一化到 [-1, 1]。
         audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
     os.remove(tmp)
     return audio, sr
@@ -147,7 +164,8 @@ def detect_first_onset(audio, sr, min_duration=0.3):
     """
     检测首个持续高能量的 onset (tap 音效到达判定线)。
     用于回退方案: 整曲匹配失败时，用能量检测找到第一个明显的 tap 音效。
-    min_duration: 高能量需持续多久才判定为真正的 onset (过滤短暂噪声)。
+    min_duration 的单位为秒，候选窗口中超过六成帧达到半阈值才接受，
+    因而允许持续音中存在短暂低谷。返回相对视频音轨开头的秒数，未找到则为 None。
     """
     if audio is None or len(audio) < sr:
         return None
@@ -161,7 +179,7 @@ def detect_first_onset(audio, sr, min_duration=0.3):
     energy = np.array(energy)
     energy_smooth = uniform_filter1d(energy, size=5)
 
-    # 自适应阈值: 用全曲能量的百分位
+    # 用非静音帧的分位数适应音量，再设绝对下限，避免把底噪当成首音。
     threshold = np.percentile(energy_smooth[energy_smooth > 1e-6], 40) * 0.3  # P40 (原 P50)，更低阈值更敏感
     if threshold < 0.01:
         threshold = 0.01
@@ -181,8 +199,10 @@ def detect_first_onset(audio, sr, min_duration=0.3):
 
 def _energy_envelope(audio, sr, frame_seconds=0.008):  # 8ms (原 20ms)，包络时间分辨率提升 2.5×
     """
-    提取音频的能量包络 (用于互相关匹配)。
-    返回 (标准化包络, 削波后波形, 帧大小)。
+    以 frame_seconds 秒为窗口提取 RMS 能量包络，用于粗粒度互相关。
+
+    去直流并削波可降低键音尖峰的影响；抽样后的包络再标准化以消除整体音量差。
+    返回 (标准化包络, 去直流并削波的波形, 每个包络采样间隔的音频采样点数)。
     """
     frame = max(1, int(sr * frame_seconds))
     centered = np.clip(audio - np.mean(audio), -0.50, 0.50)  # 放宽削波范围 (原 ±0.35)，保留更多动态
@@ -193,8 +213,10 @@ def _energy_envelope(audio, sr, frame_seconds=0.008):  # 8ms (原 20ms)，包络
 
 def _aligned_correlation(video, track, lag):
     """
-    计算两个音频信号在指定滞后(lag)下的归一化互相关。
-    用于衡量匹配置信度。
+    只比较指定 lag 下重叠区域的归一化点积，用作匹配置信度。
+
+    lag 使用输入数组的采样点单位，正值表示 video 比 track 晚；两个输入
+    可以是波形或包络，但必须使用相同时间分辨率。重叠不足两个点时返回 0。
     """
     if lag >= 0:
         size = min(len(video) - lag, len(track))
@@ -208,7 +230,12 @@ def _aligned_correlation(video, track, lag):
 
 
 def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=45.0):  # 收紧搜索范围 (原 -30~60s)，减少假峰值
-    """Return (video_time - track_time, confidence) using full-song correlation."""
+    """返回整曲匹配得到的 (视频时间减原曲时间, 包络相关置信度)。
+
+    输入为同采样率单声道波形，搜索上下限和返回偏移均以秒计。先用能量包络
+    找到粗位移，再在其附近用长波形细化到采样点；置信度保留粗匹配的指标。
+    任一音轨缺失、短于十秒或搜索区间无候选点时返回 (None, 0.0)。
+    """
     if video_audio is None or track_audio is None:
         return None, 0.0
     if min(len(video_audio), len(track_audio)) < sr * 10:
@@ -216,6 +243,8 @@ def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=4
 
     video_env, video_wave, hop = _energy_envelope(video_audio, sr)
     track_env, track_wave, _ = _energy_envelope(track_audio, sr)
+    # full 互相关对两轨的每个相对位移打分，峰值对应的 lag 即粗对齐位移；
+    # 正 lag 表示 video 里的同一事件比原曲出现得更晚（与偏移文件的正号含义一致）。
     correlations = signal.correlate(video_env, track_env, mode='full', method='fft')
     lags = signal.correlation_lags(len(video_env), len(track_env), mode='full')
     envelope_rate = sr / hop
@@ -227,7 +256,8 @@ def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=4
     coarse_lag = int(lags[best_index])
     confidence = _aligned_correlation(video_env, track_env, coarse_lag)
 
-    # Refine the 20ms envelope result against a long waveform section.
+    # 将包络位移换成音频采样点，在粗结果附近 ±150 ms 做波形相关。
+    # 只使用两轨共同覆盖且留有边距的片段，避免开头/结尾静音主导峰值。
     coarse_samples = int(round(coarse_lag * hop))
     radius = max(1, int(sr * 0.15))  # 搜索半径 150ms (原 80ms)，允许更大粗对齐误差
     margin = int(sr * 5)  # 首尾各跳 5s (原 10s)，用更多数据细化
@@ -250,6 +280,11 @@ def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=4
 
 def align_song(song_dir, song_id, diff_id=5, force=False, *,
                analysis: AnalysisContext | None = None):
+    """对齐单曲单难度并保存秒级偏移；缺少必要输入或无法匹配时返回 None。
+
+    analysis 可复用上游已经解析的歌曲和节奏事件，需对应当前难度。已有结果
+    仅在指纹相同且未 force 时复用；整曲匹配不足时使用首个持续能量起点回退。
+    """
     diff_name = DIFFICULTY_NAMES.get(diff_id, diff_id)
     video_name = find_preview_video(song_dir, diff_id)
     video_path = os.path.join(song_dir, video_name) if video_name else None
@@ -293,7 +328,7 @@ def align_song(song_dir, song_id, diff_id=5, force=False, *,
     # 谱面首音符的绝对时间 (相对音源开头)
     first_note_abs = first_offset + first_note_time
 
-    # 提高采样率，降低对齐时间量化误差；16000Hz 仍能控制整曲 FFT 的内存与耗时。
+    # 全曲波形统一使用 ALIGN_SAMPLE_RATE，兼顾采样精度与 FFT 的内存需求。
     print(f'  [{song_id}] 提取预览音轨...', end=' ', flush=True)
     v_audio, sr = extract_audio_mono(video_path, sr=ALIGN_SAMPLE_RATE)
     if v_audio is None:
@@ -313,6 +348,8 @@ def align_song(song_dir, song_id, diff_id=5, force=False, *,
             if media_offset is not None:
                 print(f'  [{song_id}] 整曲音频匹配: {media_offset:+.4f}s, 置信度 {confidence:.3f}')
                 if confidence >= 0.15:  # 放宽置信度阈值 (原 0.20)，减少误拒绝
+                    # media_offset 以原曲起点为基准；加上 &first 后才是播放器
+                    # 所需的谱面起点偏移，即 video_time = chart_time + offset。
                     first_note_video_time = media_offset + first_note_abs
                     offset = first_note_video_time - first_note_time
                 else:
@@ -339,6 +376,7 @@ def align_song(song_dir, song_id, diff_id=5, force=False, *,
 
 
 def main():
+    """按歌曲与难度批量对齐；单首失败继续处理，最终用非零退出码汇总失败。"""
     ap = argparse.ArgumentParser(description='音频自动对齐 (整曲相关匹配)')
     ap.add_argument('-i', '--input', default=None, help='歌曲根目录')
     ap.add_argument('-d', '--dir', default=None, help='只处理指定曲目名')

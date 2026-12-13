@@ -1,3 +1,8 @@
+"""验证播放器导出协议（mra.export_player）、小节编号、指纹缓存与桌面后端（mra.desktop_backend）的 JSON Lines 事件。
+
+全部用例运行在临时歌曲目录：媒体只需占位字节文件、不参与真实解码；
+对比内容指纹与 mtime 以验证场景缓存的跳过/重建判定。"""
+
 import json
 import tempfile
 import unittest
@@ -23,7 +28,12 @@ MAIDATA = """&title=播放器 测试
 
 
 class PlayerExportTests(unittest.TestCase):
+    """在临时歌曲目录检查导出内容，媒体只需占位文件，不参与实际解码。
+
+    make_song 夹具刻意使用含中文与空格的目录名，覆盖非 ASCII/空白路径的序列化。"""
+
     def make_song(self, root: Path) -> Path:
+        """构造含中文/空格路径、封面、视频和 0.125 秒偏移的最小歌曲夹具。"""
         song = root / "曲名 with spaces [DX]"
         song.mkdir()
         (song / "maidata.txt").write_text(MAIDATA, encoding="utf-8")
@@ -38,6 +48,7 @@ class PlayerExportTests(unittest.TestCase):
         return song
 
     def test_export_writes_versioned_manifest_and_shared_scene(self):
+        """导出生成带 schema 版本的主清单与共享 scene，scene 图元按 (x0, order) 排序且含三类基本图元。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             manifest_path = export_player(song, 5)
@@ -61,6 +72,7 @@ class PlayerExportTests(unittest.TestCase):
             self.assertTrue({"circle", "ring", "text"}.issubset(types))
 
     def test_fingerprint_skips_unchanged_scene_and_rebuilds_changed_input(self):
+        """输入指纹未变时 scene.json 不重写（mtime 相同）；maidata 内容一改即重建并更新清单。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             manifest_path = export_player(song, 5)
@@ -76,6 +88,7 @@ class PlayerExportTests(unittest.TestCase):
             self.assertEqual(manifest["song"]["artist"], "Changed")
 
     def test_sweep_marker_change_invalidates_scene_cache(self):
+        """人工扫键文件被纳入输入指纹：改动 /S 标记后指纹变化、scene 重建并出现扫键色环。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             manifest_path = export_player(song, 5)
@@ -99,6 +112,7 @@ class PlayerExportTests(unittest.TestCase):
             ))
 
     def test_measure_numbering_keeps_empty_measures_before_first_note(self):
+        """首个音符前的空小节也计入小节编号，leading 空白逗号不被折叠掉。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             maidata = song / "maidata.txt"
@@ -116,6 +130,8 @@ class PlayerExportTests(unittest.TestCase):
             )
 
     def test_measure_numbering_does_not_count_slide_end_boundary(self):
+        """滑条末端恰好撞上下个小节边界不代表出现新小节，编号不得因此多计。"""
+        # 滑条末端碰到下一小节边界，不代表在那里又出现了一个需要计数的小节。
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             maidata = song / "maidata.txt"
@@ -136,6 +152,7 @@ class PlayerExportTests(unittest.TestCase):
             )
 
     def test_measure_numbering_counts_instant_note_on_end_boundary(self):
+        """普通瞬时音符落在小节边界上时该小节被计数（与滑条末端结束语义不同）。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             maidata = song / "maidata.txt"
@@ -156,6 +173,8 @@ class PlayerExportTests(unittest.TestCase):
             )
 
     def test_backend_export_stdout_is_json_lines_only(self):
+        """桌面后端导出 stdout 必须逐行可解码为 JSON 事件，混入普通日志会破坏协议故要能被发现。"""
+        # 逐行 JSON 解码也能发现误混入标准输出的普通日志，保护桌面端通信格式。
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             with mock.patch("sys.stdout") as stdout:
@@ -172,6 +191,8 @@ class PlayerExportTests(unittest.TestCase):
             self.assertEqual(lines[-1]["event"], "completed")
 
     def test_backend_full_analysis_reuses_context_and_alignment_cache_by_default(self):
+        """默认分析共享同一 analysis 上下文与对齐结果：align 不强制重建且各产物复用同一对象引用。"""
+        # 替换耗时步骤，重点检查共享分析对象以及未强制重建时的缓存参数传递。
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             with mock.patch.object(desktop_backend, "init_meter"), \

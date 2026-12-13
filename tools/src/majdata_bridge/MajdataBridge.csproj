@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- 桥接器加载依赖 Windows/WPF 的 MajdataEdit 程序集，因此目标框架也限定为 Windows。 -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
+    <!-- 发布时携带 .NET 运行时，使完整发行包无需用户预装对应版本。 -->
     <SelfContained>true</SelfContained>
   </PropertyGroup>
 </Project>

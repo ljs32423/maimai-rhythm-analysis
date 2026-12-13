@@ -1,3 +1,8 @@
+"""验证各生成入口（render_preview / make_html / visualize）遵守默认难度规则。
+
+未指定 -diff 时只应处理 MASTER(5) 与 Re:MASTER(6)，避免误处理其他难度谱面；
+用例保留真实参数解析与歌曲发现，仅 mock 掉实际生成函数来观察传入的难度编号。"""
+
 import sys
 import tempfile
 import unittest
@@ -21,7 +26,13 @@ MAIDATA_MASTER_AND_REMASTER = """&title=Test
 
 
 class GenerationDefaultTests(unittest.TestCase):
+    """保留真实参数解析和谱面发现，通过模拟生成函数检查被传入的难度编号。
+
+    夹具 MAIDATA_MASTER_AND_REMASTER 同时声明难度 5 与 6，用于确认三个 CLI
+    入口的默认难度集合。"""
+
     def test_render_preview_default_cli_processes_all_chart_difficulties(self):
+        """未指定 -diff 时 render_preview 默认依次录制 MASTER 与 Re:MASTER 的预览视频。"""
         with tempfile.TemporaryDirectory() as tmp:
             song_dir = Path(tmp) / "song"
             song_dir.mkdir()
@@ -37,6 +48,7 @@ class GenerationDefaultTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in record_preview.call_args_list], [5, 6])
 
     def test_make_html_default_cli_processes_all_chart_difficulties(self):
+        """未指定 -diff 时 make_html 默认对 MASTER 与 Re:MASTER 各生成一份分析页面。"""
         with tempfile.TemporaryDirectory() as tmp:
             song_dir = Path(tmp) / "song"
             song_dir.mkdir()
@@ -51,6 +63,7 @@ class GenerationDefaultTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in generate_html.call_args_list], [5, 6])
 
     def test_visualize_default_cli_processes_master_and_remaster_only(self):
+        """谱面同时含难度 4/5/6 时 visualize 默认只处理 5 与 6，难度 4 谱面被跳过。"""
         with tempfile.TemporaryDirectory() as tmp:
             song_dir = Path(tmp) / "song"
             song_dir.mkdir()

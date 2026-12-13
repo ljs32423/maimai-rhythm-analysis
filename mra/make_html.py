@@ -7,6 +7,26 @@ maimai 节奏解析网页生成器
 布局: 上方谱面视频 / 下方 GPU 合成滚动的分段 SVG
 同步: PV 是主时钟，offset 由 align_audio.py 生成；单调时钟连续驱动 SVG 位移
 
+主流程:
+  main() 收集歌曲与目标难度 → 逐曲调用 generate_html()；页面主体是函数内拼出的
+  一整段 Python f-string HTML 模板，模板中 CSS/JS 的字面花括号必须写成双花括号，
+  单花括号只用于嵌入已算好的数值/URL；生成完成后在同目录补写本地服务启动器。
+
+与其他模块的关系:
+  - simai_parser: 解析 maidata.txt（含变速 BPM 时间线）与音符时长；
+  - visualize: 计算节奏事件，提供 SVG 像素常量与分段渲染 render_strip_svg_segments；
+  - difficulty: 统一新/旧目录布局下的 HTML、预览视频、分段、offset 等路径约定；
+  - meter / sweep_marks: 提供拍号小节线与人工扫键标记，参与状态栏与滚动内容；
+  - build_cache: 基于内容指纹的增量缓存，避免输入未变时重复生成；
+  - align_audio.py（外部工具）: 产出 offset 文本，驱动 PV 与节奏条同步。
+
+关键约定/公式:
+  - 页面与可视化输出共用 SVG 源像素坐标，仅在外层按 SVG_SCALE 统一缩放；
+    每拍屏幕像素 = PX_PER_BEAT * SVG_SCALE，调低 SVG_SCALE 即减慢滚动观感。
+  - 时间线一律使用“谱面时间”（不含 offset）；浏览器侧统一扣除视频偏移与
+    手动毫秒延迟后再驱动滚动与状态栏。
+  - PLAYER_RENDERER_VERSION 参与缓存指纹与 HTML 属性，播放器逻辑升级时递增。
+
 用法:
   python make_html.py                          # 批量所有歌曲
   python make_html.py -d "WiPE OUT MEMORIES"   # 单曲
@@ -43,14 +63,19 @@ from .sweep_marks import apply_sweep_maidata
 from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
                           media_fingerprint)
 
-# Arcaea 常量 (与 4.py 完全一致)
+# 与可视化输出共用 SVG 像素坐标，页面仅在外层统一缩放。
 # 降低滚动条整体缩放，等价于降低屏幕上“每拍经过的像素数”，从而减慢观感滚动速度。
 SVG_SCALE = 1.8
+# 播放器渲染器版本：写入 HTML 的 data-renderer-version 属性并计入缓存指纹。
+# 前端播放/滚动/分段拼接逻辑有结构性变化时手动递增，使旧页面与旧缓存一并失效。
 PLAYER_RENDERER_VERSION = 15
 
 
+# 生成页面旁的本地服务器脚本：根目录覆盖同难度的 HTML 与媒体输出目录。
+# 支持单个 HTTP 字节区间和 HEAD，让浏览器按需读取/跳转 MP4；Range 请求取消
+# 视为正常情况。仅监听回环地址，端口自动分配，空闲一段时间后自行关闭。
 ANALYSIS_SERVER_SCRIPT = r'''#!/usr/bin/env python3
-"""Start a short-lived local server for the generated analysis page."""
+"""为生成的分析页启动临时本地服务，支持视频按字节区间读取并在空闲后退出。"""
 from __future__ import annotations
 
 import time
@@ -68,14 +93,23 @@ last_activity = time.monotonic()
 
 
 class AnalysisHandler(SimpleHTTPRequestHandler):
+    """在标准静态文件服务上补充单区间 Range 与活动时间统计。"""
+
     def __init__(self, *args, **kwargs):
+        """以难度输出目录为根，同时提供页面及其相对路径引用的媒体资源。"""
         super().__init__(*args, directory=str(SERVE_ROOT), **kwargs)
 
     def _touch(self):
+        """记录最近一次请求的单调时钟时间，不受系统时间调整影响。"""
         global last_activity
         last_activity = time.monotonic()
 
     def _send_range(self, head_only=False):
+        """处理浏览器的单个 bytes 区间，返回是否已自行发送响应。
+
+        无 Range 或目标不是文件时交给标准处理器；区间格式无效或越界时
+        返回 416。head_only 发送同样的响应头但不读取文件正文。
+        """
         range_header = self.headers.get("Range")
         if not range_header:
             return False
@@ -88,6 +122,7 @@ class AnalysisHandler(SimpleHTTPRequestHandler):
             return True
         size = path.stat().st_size
         start_text, end_text = match.groups()
+        # 支持 bytes=N-M、bytes=N- 和末尾 bytes=-N；结束位置为包含端点。
         if not start_text:
             length = int(end_text or 0)
             start = max(0, size - length)
@@ -101,6 +136,8 @@ class AnalysisHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             return True
         length = end - start + 1
+        # 206 的长度必须对应当前区间，Content-Range 还需要给出整个文件大小，
+        # 浏览器据此定位 MP4 索引、决定后续预读范围并处理拖动进度条。
         self.send_response(206)
         self.send_header("Content-Type", self.guess_type(str(path)))
         self.send_header("Accept-Ranges", "bytes")
@@ -110,6 +147,7 @@ class AnalysisHandler(SimpleHTTPRequestHandler):
         if head_only:
             return True
         with path.open("rb") as source:
+            # 每次最多读取 1 MiB，避免播放大视频时把整个请求区间载入内存。
             source.seek(start)
             remaining = length
             while remaining:
@@ -120,26 +158,30 @@ class AnalysisHandler(SimpleHTTPRequestHandler):
                     self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError,
                         ConnectionAbortedError):
-                    # Browsers routinely cancel an obsolete Range request
-                    # after seeking or changing their read-ahead window.
+                    # 浏览器跳转或改变预读窗口时会取消旧请求，这类连接中断
+                    # 无需重试，新的 Range 请求会负责继续读取。
                     break
                 remaining -= len(chunk)
         return True
 
     def do_GET(self):
+        """更新空闲计时，优先处理区间请求，其余请求沿用标准静态文件逻辑。"""
         self._touch()
         if not self._send_range():
             super().do_GET()
 
     def do_HEAD(self):
+        """提供与 GET 对应的元数据响应，不发送正文。"""
         self._touch()
         if not self._send_range(head_only=True):
             super().do_HEAD()
 
     def log_message(self, _format, *args):
+        """省略常规访问日志，后台启动器无需控制台输出。"""
         pass
 
 
+# 端口 0 由系统选择可用端口；线程服务允许页面、SVG 和媒体请求并行进行。
 server = ThreadingHTTPServer(("127.0.0.1", 0), AnalysisHandler)
 server.daemon_threads = True
 server.timeout = 1
@@ -150,6 +192,8 @@ if os.environ.get("MRA_ANALYSIS_NO_BROWSER") == "1":
 else:
     webbrowser.open(url, new=2)
 try:
+    # handle_request 最多阻塞一秒，使空闲退出条件能定期重检；活动时间
+    # 在请求开始时更新，媒体传输线程不额外延长空闲期限。
     while time.monotonic() - last_activity < IDLE_TIMEOUT_SECONDS:
         server.handle_request()
 finally:
@@ -157,6 +201,8 @@ finally:
 '''
 
 
+# Windows 启动器依次尝试 pythonw、pyw、python，优先避免出现控制台窗口。
+# 此模板按 ASCII 写出，因此中文使用说明保留在 Python 注释和页面中。
 ANALYSIS_LAUNCHER_CMD = r'''@echo off
 setlocal
 set "SERVER_SCRIPT=%~dp0_open_analysis_server.py"
@@ -186,15 +232,30 @@ exit /b 1
 
 
 def write_analysis_launcher(html_dir: Path) -> tuple[Path, Path]:
+    """在 HTML 输出目录旁落盘本地服务脚本与 Windows 启动器，返回 (启动器, 服务脚本)。
+
+    “打开分析页面.cmd”供用户双击：按 pythonw/pyw/python 的顺序拉起
+    _open_analysis_server.py，为离线预览提供支持字节区间读取的本地 HTTP 服务。
+    """
     server_path = html_dir / "_open_analysis_server.py"
     launcher_path = html_dir / "打开分析页面.cmd"
+    # 服务脚本含中文注释与 UTF-8 源码，须按 utf-8 写并统一 LF 行尾；.cmd 是批处理
+    # 文件且模板本身只含 ASCII，故按 ascii 写并强制 CRLF，避免代码页差异致乱码。
     server_path.write_text(ANALYSIS_SERVER_SCRIPT, encoding="utf-8", newline="\n")
     launcher_path.write_text(ANALYSIS_LAUNCHER_CMD, encoding="ascii", newline="\r\n")
     return launcher_path, server_path
 
 
 def build_timing_segments(chart):
-    """Build piecewise timing data for precise variable-BPM playback."""
+    """把 BPM 时间线转成前端分段表，每项包含谱面秒数、累计拍数和该段 BPM。
+
+    参数 chart: 已解析的 Chart 对象，读取其 bpm_timeline（(秒, BPM) 变奏区间表）。
+    返回: 按时间升序的 dict 列表 [{'time', 'bpm', 'beat'}]，序列化进页面后，
+    前端播放器按当前谱面时间定位所处的 BPM 区间。
+
+    时间和拍数保留九位小数；浏览器只需寻找当前区间，再按该区间 BPM
+    做线性换算，避免用整曲固定 BPM 导致变速谱面的滚动累计误差。
+    """
     timeline = chart.bpm_timeline
     return [
         {
@@ -211,6 +272,15 @@ def _html_input_fingerprint(
     difficulty: int,
     requested_offset: float = 0.0,
 ) -> str:
+    """汇总播放器版本、参数、谱面及媒体依赖，判断 HTML 是否需要重新生成。
+
+    参数: song_dir 歌曲目录；difficulty 难度 id；requested_offset 命令行偏移（秒）。
+    返回: 输入集合的内容指纹摘要。maidata/扫键/拍号/偏移/整条 SVG 取文件内容
+    指纹，预览视频取媒体指纹（可容忍仅文件时间戳变化），渲染器版本、SVG_SCALE
+    等布局常量直接拼入摘要；任一项变化都会得到不同指纹。
+
+    分段列表本身也进入指纹，因此新增、删除或修复分段图片会使页面缓存失效。
+    """
     song_root = Path(song_dir)
     segment_dir = strip_segment_base_path(song_root, difficulty).parent
     segments = {
@@ -241,9 +311,25 @@ def _html_input_fingerprint(
 def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
                   analysis: AnalysisContext | None = None,
                   force: bool = False):
+    """生成指定难度的播放页面及启动器，成功时返回 HTML 路径字符串。
+
+    参数:
+      song_dir / song_id: 歌曲目录路径与展示用标识；diff_id: 目标难度 id（默认 5）。
+      offset: 秒；非零值覆盖自动对齐文件，零值表示优先读取对齐文件内容。
+      analysis: 复用同难度的解析、节奏事件与扫键结果，避免批量时重复解析；
+      force: True 时跳过增量缓存强制重建。
+    返回: 生成的 HTML 路径字符串；输入缺失、难度不存在或谱面无音符时返回 None。
+
+    流程: 先按输入指纹检查增量缓存，命中即直接返回旧路径；否则准备兼容新旧
+    目录布局的预览视频、SVG/分段与 offset/拍号资源（分段缺失时在此补建），
+    把几何尺寸与时间线数据嵌入页面模板写盘并补写本地启动器，最后以最终指纹
+    更新缓存——过程中的分段补建会改变输入集合，必须记录补建后的结果。
+    """
     song_root = Path(song_dir)
     out_path = analysis_html_path(song_root, diff_id)
     build_cache = BuildCache(song_root, diff_id)
+    # 增量构建：输入指纹一致且目标 HTML 已存在即视为命中，直接复用旧产物；
+    # force=True 时跳过该判断，强制按当前输入重新生成。
     initial_fingerprint = _html_input_fingerprint(song_root, diff_id, offset)
     if not force and build_cache.matches(
         "analysis_html", initial_fingerprint, [out_path],
@@ -253,6 +339,7 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     html_dir.mkdir(parents=True, exist_ok=True)
 
     def asset_url(path: str | Path) -> str:
+        """生成相对 HTML 的 URL，编码中文、空格等字符并统一路径分隔符。"""
         rel = os.path.relpath(Path(path), html_dir).replace(os.sep, '/')
         return quote(rel, safe='/')
 
@@ -261,20 +348,26 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     file_stem = difficulty_file_stem(diff_id)
     found_pv_name = find_preview_video(song_dir, diff_id)
     pv_candidates = preview_video_candidates(diff_id)
+    # 视频源候选：实际找到的预览文件排最前，再按扩展名候选补齐成 <source> 备选
+    # 列表；dict.fromkeys 在保序的同时去重。pv_name 取首个可用者，仅用于文案提示。
     pv_rel_names = list(dict.fromkeys(([found_pv_name] if found_pv_name else []) + pv_candidates))
     pv_name = found_pv_name or pv_candidates[0]
     pv_paths = [song_root / name for name in pv_rel_names]
+    # 节奏条 SVG 同样兼容新旧布局：新路径缺失时回退到旧式命名（难度词干 +
+    # _strip.svg）；svg_name 供无分段方案里 object 标签的 data 直接引用整图。
     svg_path = strip_svg_path(song_root, diff_id)
     legacy_svg_path = legacy_difficulty_path(song_root, diff_id, '_strip.svg')
     if not svg_path.exists() and legacy_svg_path.exists():
         svg_path = legacy_svg_path
     svg_name = asset_url(svg_path)
 
-    # 自动读取对齐偏移
+    # 新目录优先、旧目录兼容；调用方显式给出的非零偏移具有最高优先级。
     offset_file = offset_file_path(song_root, diff_id)
     legacy_offset_file = legacy_difficulty_path(song_root, diff_id, '_offset.txt')
     if not offset_file.exists() and legacy_offset_file.exists():
         offset_file = legacy_offset_file
+    # 自动对齐：offset_file 存放带符号秒数的文本；读取失败或文件缺失时静默保留
+    # 请求值——自动对齐只是可选校准，不应阻断页面生成。
     auto_offset = offset
     if os.path.exists(offset_file):
         try:
@@ -326,11 +419,15 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     for warning in sweep_result.warnings:
         print(f'  [{song_id}] 扫键标记警告: {warning}')
 
+    # BPM 显示范围：变速谱取全程最小与最大 BPM 组成区间；时间线为空时退回曲目
+    # 主 BPM，保证恒定 BPM 谱面只显示单一数值。
     bpm = song.bpm
     bpm_values = [value for _, value in ch.bpm_timeline] or [bpm]
     bpm_min, bpm_max = min(bpm_values), max(bpm_values)
     bpm_range = (f'{bpm_min:g}' if math.isclose(bpm_min, bpm_max)
                  else f'{bpm_min:g} – {bpm_max:g}')
+    # 谱面时长按最后一个音符（含长条收尾）的结束时刻计算，用于 m:ss 显示、进度条
+    # 上限与总拍数；last_note_start_beat 用于判断终点是否恰好落在某个音符上。
     chart_duration = max((note.time_sec + note.duration_sec for note in ch.notes), default=0.0)
     duration_text = f'{int(chart_duration // 60)}:{int(chart_duration % 60):02d}'
     total_beats = time_to_beat(chart_duration, ch.bpm_timeline)
@@ -339,12 +436,16 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         default=0.0,
     )
     meter_map = load_meter_map(song_root, diff_id, total_beats)
+    # 若最后一个音符恰好位于谱面终点，保留终点上的小节编号；否则终点
+    # 只作为前一小节的结束边界，避免状态栏出现额外空小节。
     measure_boundaries = meter_map.numbered_boundaries(
         total_beats,
         include_end=math.isclose(
             last_note_start_beat, total_beats, rel_tol=0.0, abs_tol=1e-6,
         ),
     )
+    # 供状态栏显示拍号变化的精简表（仅变化节点）；谱面没有任何拍号信息时
+    # meter_map 会以默认 4/4 补全，此处再兜底一段，保证前端始终有可显示值。
     meter_sections = [
         {"start_beat": section["start_beat"], "signature": section["signature"]}
         for section in meter_map.signature_sections()
@@ -352,15 +453,19 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     if not meter_sections:
         meter_sections = [{"start_beat": 0.0, "signature": "4/4"}]
 
-    # timing 数据
+    # 所有时间线都使用谱面时间；播放器稍后统一扣除视频偏移和手动毫秒延迟。
     timings_js = build_timing_segments(ch)
     if not timings_js:
         timings_js.append({'beat': 0, 'bpm': bpm, 'time': 0})
+    # 初始显示拍：在 [起点-16 拍, 首个时间点] 内取最后一条小节线，使页面从完整
+    # 小节边界开始展示而非落在半小节上；无候选时兜底 0.0，-16 只是向前搜索上限。
     start_candidates = meter_map.boundaries(-16.0, timings_js[0]['beat'])
     start_display_beat = start_candidates[-1] if start_candidates else 0.0
     if float(start_display_beat).is_integer():
         start_display_beat = int(start_display_beat)
 
+    # 按扩展名映射 MIME 交给 <source>；未知/缺失后缀一律按 mp4 处理，浏览器会
+    # 依序尝试各候选源直至找到可解码的格式。
     mime_types = {'.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska'}
     video_sources_js = [
         {
@@ -370,8 +475,10 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         for path in pv_paths
     ]
 
-    # 将超长 SVG 切成较短的独立图片。每段保持全局 viewBox 坐标，前端只需
-    # 平移一个父合成层；分段本身在播放前全部加载、解码并固定挂载。
+    # 将超长 SVG 切成较短的独立图片。分段保留全局位置，前端只平移父合成层；
+    # 仅当前播放位置附近的分段需要挂载/解码，其余源文件可在后台预取缓存。
+    # 只读整条 SVG 的头部以解析画布宽度：宽度决定单行容纳的拍数与理论分段数；
+    # 头部读不到 width 属性时兜底 30000px 让流程继续（后续完整性校验会纠正）。
     with open(svg_path, 'r', encoding='utf-8') as f:
         svg_head = f.read(500)
     width_match = re.search(r'width="([0-9.]+)"', svg_head)
@@ -385,6 +492,7 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     )
 
     def find_segments(directory, pattern):
+        """按文件名提取编号并数值排序，避免目录枚举顺序影响图片拼接。"""
         if not directory.is_dir():
             return []
         found = []
@@ -395,6 +503,9 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         found.sort()
         return found
 
+    # 分段文件有两代命名：新布局统一 strip_seg_NNN.svg，旧布局为难度词干后接
+    # _strip_seg_NNN.svg（存放在歌曲根目录）。两个正则都捕获三位序号，供数值
+    # 排序与完整性检查使用。
     modern_segment_dir = strip_segment_base_path(song_root, diff_id).parent
     modern_segment_re = re.compile(r'^strip_seg_([0-9]{3})[.]svg$')
     legacy_segment_re = re.compile(
@@ -402,6 +513,7 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     )
 
     def segments_are_complete(found):
+        """要求编号从零连续覆盖全长，并通过首段标记确认包含防缝出血区。"""
         if [index for index, _name in found] != list(
             range(expected_segment_count)
         ):
@@ -416,6 +528,8 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
             return False
         return STRIP_SEGMENT_MARKER in head
 
+    # 优先取新目录分段；数量/编号不连续或缺防缝标记时回落歌曲根目录按旧命名
+    # 查找，二者都不可用时进入下方“现场重建分段”分支。
     segment_dir = modern_segment_dir
     found_segments = find_segments(segment_dir, modern_segment_re)
     if not segments_are_complete(found_segments):
@@ -443,6 +557,9 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         except Exception as exc:
             print(f'  [{song_id}] 分段 SVG 生成失败，将使用完整 SVG: {exc}')
 
+    # 汇总分段清单（segments_js）：每项给出分段的文件 URL 与源像素区间 x/width。
+    # 第 0 段从左侧 padding 起，其余段起点为 PAD_X + index*分段宽；绘制区间再向
+    # 两侧扩展出血像素，抵消缩放与抗锯齿造成的拼接亮缝。
     segments_js = []
     if segments_are_complete(found_segments):
         last_position = len(found_segments) - 1
@@ -464,12 +581,16 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
                 ),
             )
             width = max(1, end - x)
+            # 相邻片段的绘制区域少量重叠，抵消缩放和抗锯齿造成的亮缝；
+            # x/width 仍是未乘 SVG_SCALE 的源坐标，交给页面统一缩放。
             segments_js.append({
                 'src': asset_url(segment_dir / name),
                 'x': round(x, 3),
                 'width': round(width, 3),
             })
 
+    # 有可用分段时 object 不含 data 且 hidden，由前端 JS 按 segments_js 动态挂载
+    # 分段图片；无分段时降级为引用整张 SVG 的常规 object，二者共用同一滚动层。
     if segments_js:
         scrolling_svg_html = (
             f'<object class="scrolling-svg" id="svgScroll" '
@@ -484,6 +605,9 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         )
 
     # 网页滚动单位: 每拍 = PX_PER_BEAT * SVG_SCALE (屏幕像素)。
+    # 五边形、三层错位阴影与播放标记沿用可视化 SVG 的相对几何并按屏幕高度等比
+    # 外推（宽高比 173.2/130.8、错位 7.2/18.0 来自原设计比例）；标记圈直径取
+    # 判定圈外径加 2px 边框，并按 NOTE_CY 判定行垂直居中。
     rhythm_height = int(math.ceil(svg_h * SVG_SCALE))
     pentagon_width = int(round(rhythm_height * (173.2 / 130.8)))
     pentagon_white_shift = round(rhythm_height * (7.2 / 130.8), 1)
@@ -491,6 +615,8 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     marker_size = int(round((NOTE_OUTER_DIAMETER + 2) * SVG_SCALE))
     marker_top = round(NOTE_CY * SVG_SCALE - marker_size / 2, 1)
 
+    # 这是 Python f-string 模板：JS/CSS 的字面花括号必须写成双花括号，
+    # 单花括号只用于嵌入已准备好的 Python 值。修改模板时需同时检查两种语法。
     html_content = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -498,6 +624,7 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{html.escape(song.title)} — 节奏解析</title>
 <style>
+/* 几何变量由 Python 与 SVG 尺寸一起生成，判定圆、标签和滚动内容共用比例。 */
 :root {{
     --rhythm-height: {rhythm_height}px;
     --play-position: 16.8%;
@@ -646,6 +773,7 @@ body {{
     z-index: 1;
     contain: strict;
 }}
+/* 外层负责缩放，内层负责以 SVG 像素平移；分离两层能避免位移重复乘缩放值。 */
 .scrolling-stage {{
     position: absolute; top: 0; left: 0;
     width: {svg_w}px; height: {svg_h}px;
@@ -1051,6 +1179,8 @@ body {{
 </div>
 
 <script type="text/plain" id="disabledStripVideoPlayer">
+// 保留的双视频播放器实现：text/plain 使本段不执行，实际入口是下方分段 SVG 脚本。
+// 此方案以有声 PV 为主时钟，另一路无声节奏条视频仅跟随其谱面时间。
 window.__RHYTHM_PLAYER_ERRORS__ = [];
 window.addEventListener('error', (event) => {{
     window.__RHYTHM_PLAYER_ERRORS__.push({{
@@ -1125,6 +1255,7 @@ if (window.location.protocol === 'file:') localFileWarning.hidden = false;
 
 // ===== 视频时间 → beat + 当前 BPM =====
 function findTimingSegment(chartT) {{
+    // 正常播放优先命中当前 BPM 段；跨段或跳转时二分查找最后一个不晚于目标的起点。
     if (chartT <= timings[0].time) {{
         timingIndex = 0;
         return timings[0];
@@ -1145,6 +1276,7 @@ function findTimingSegment(chartT) {{
 }}
 
 function videoTimeToState(videoT) {{
+    // 秒级自动偏移加毫秒级手动延迟；正延迟让相同视频时刻显示更早的谱面位置。
     const chartT = videoT - VIDEO_OFFSET - delayMs / 1000;
     if (chartT <= timings[0].time) {{
         return {{ beat: START_DISPLAY_BEAT, bpm: timings[0].bpm }};
@@ -1349,6 +1481,7 @@ function startStripFrameObserver() {{
 }}
 
 function syncStripToVideo(videoT, force = false, timestamp = performance.now()) {{
+    // 开场负谱面时间保持首帧；主动跳转用硬定位，连续播放仅小幅调速修正相位。
     if (!stripReady || !Number.isFinite(videoT)) return;
     const rawStripTime = videoT - VIDEO_OFFSET - delayMs / 1000;
     const desired = clampStripTime(Math.max(0, rawStripTime));
@@ -1382,14 +1515,14 @@ function syncStripToVideo(videoT, force = false, timestamp = performance.now()) 
         return;
     }}
 
-    // Use the frame that was actually presented, not merely the decoder clock.
-    // This measures visible A/V phase error and avoids chasing currentTime noise.
+    // 优先测量已经呈现的节奏条帧，避免将解码时钟抖动误认为可见画面的偏移。
     const presentedStripTime = Number.isFinite(latestStripFrameTime)
         ? latestStripFrameTime
         : stripVideo.currentTime;
     const drift = desired - presentedStripTime;
     lastVisualDrift = drift;
     let targetCorrection = 0;
+    // 死区为一帧，误差按预期收敛时间换算成速度修正；限幅再平滑，抑制速度跳变。
     if (Math.abs(drift) > STRIP_SYNC_DEADBAND) {{
         targetCorrection = Math.max(
             -STRIP_MAX_RATE_CORRECTION,
@@ -1432,6 +1565,7 @@ function stopSyncLoop() {{
 }}
 
 function scheduleSyncLoop() {{
+    // 使用实际视频呈现帧回调；不支持时以屏幕刷新回调兼容运行。
     if (!isPlaying || syncLoopId !== null) return;
     if ('requestVideoFrameCallback' in pv) {{
         syncLoopUsesVideoFrames = true;
@@ -1472,9 +1606,8 @@ function play() {{
     btnPlay.setAttribute('aria-label', '暂停');
     pv.muted = false;
     syncStripToVideo(pv.currentTime, true);
-    // Start the audible PV first. Different decoders have different startup
-    // latency; launching both promises together lets the strip run ahead.
-    // The `playing` handler starts the strip from the first active PV frame.
+    // 两个解码器的启动延迟不同：先启动有声 PV，再由 playing 事件启动
+    // 节奏条，避免无声音轨提前滚动。
     pv.play().then(() => {{
         if (!isPlaying) return;
         startSyncLoop();
@@ -1702,6 +1835,8 @@ renderStatus(0, true);
 </script>
 <script>
 // ===== 高性能分段 SVG 播放器 =====
+// 数据中的 time 与 VIDEO_OFFSET 使用秒，手动 delay 使用毫秒，beat 使用累计拍数；
+// SVG 几何使用源像素，由外层统一乘 SVG_DISPLAY_SCALE 变成屏幕像素。
 const PX_PER_BEAT_SVG = {PX_PER_BEAT};
 const PAD_X_SVG = {PAD_X};
 const SVG_DISPLAY_SCALE = {SVG_SCALE};
@@ -1767,6 +1902,8 @@ let seekRectSvg = null;
 let timingIndexSvg = 0;
 let lastStatusAtSvg = 0;
 let clockMediaSvg = 0;
+// clockMediaSvg/clockPerfSvg 构成媒体秒数与 performance.now() 毫秒数的锚点；
+// 两次视频帧回调之间按播放速度连续推算，实际呈现帧负责持续校准。
 let clockPerfSvg = 0;
 let clockActiveSvg = false;
 let renderedFramesSvg = 0;
@@ -1779,6 +1916,7 @@ let lastPresentedFrameAtSvg = null;
 let videoFrameCallbackSvg = null;
 let videoBufferingSvg = false;
 const mountedSegmentsSvg = new Map();
+// 源 Blob 缓存与已解码/挂载的图片分开：源文件可预取全曲，GPU 纹理只保留窗口附近。
 const segmentSourceBlobsSvg = new Map();
 const segmentSourcePromisesSvg = new Map();
 let requestedSegmentWindowKeySvg = null;
@@ -1807,6 +1945,7 @@ if (HAS_SEGMENTS_SVG) {{
 }}
 
 function findTimingSvg(chartTime) {{
+    // 缓存当前段用于顺序播放；任意 seek 跨段后用二分查找恢复正确区间。
     if (chartTime <= TIMINGS_SVG[0].time) {{
         timingIndexSvg = 0;
         return TIMINGS_SVG[0];
@@ -1830,6 +1969,7 @@ function findTimingSvg(chartTime) {{
 }}
 
 function videoStateSvg(videoTime) {{
+    // 同一音符的 videoTime = chartTime + 自动偏移 + 手动延迟；谱面开始前保持起始拍。
     const chartTime = videoTime - VIDEO_OFFSET_SVG - delaySvgMs / 1000;
     if (chartTime <= TIMINGS_SVG[0].time) {{
         return {{
@@ -1846,6 +1986,7 @@ function videoStateSvg(videoTime) {{
 }}
 
 function findMeasureNumberSvg(beat) {{
+    // 求不大于当前拍的边界数量，边界容差避免浮点误差导致小节编号晚一帧切换。
     let lo = 0;
     let hi = MEASURE_BOUNDARIES_SVG.length;
     while (lo < hi) {{
@@ -1857,6 +1998,7 @@ function findMeasureNumberSvg(beat) {{
 }}
 
 function findMeterSignatureSvg(beat) {{
+    // 拍号只在节区起点改变，使用最后一个不晚于当前拍的节区。
     let lo = 0;
     let hi = METER_SECTIONS_SVG.length;
     while (lo < hi) {{
@@ -1887,12 +2029,15 @@ function anchorClockSvg(
         && !pvSvg.paused
         && !pvSvg.ended
 ) {{
+    // 暂停、变速、跳转和实际呈现帧都重建锚点，禁止沿用失效的时间推算基准。
     clockMediaSvg = Number.isFinite(mediaTime) ? mediaTime : 0;
     clockPerfSvg = performance.now();
     clockActiveSvg = active;
 }}
 
 function playbackTimeSvg(timestamp = performance.now()) {{
+    // 缓冲时停在最后可见帧；正常播放用单调时钟补足媒体时钟的离散更新。
+    // 暂停或 seek 时直接取媒体时间，防止旧锚点把滚动条继续往前推。
     const actual = pvReadySvg && Number.isFinite(pvSvg.currentTime)
         ? pvSvg.currentTime
         : 0;
@@ -1919,6 +2064,7 @@ function playbackTimeSvg(timestamp = performance.now()) {{
 }}
 
 function scrollDistanceSvg(beat) {{
+    // 判定圆中心是屏幕像素，先除显示比例，再与源 SVG 中的拍位置相减。
     if (markerCenterSvg === null) {{
         const marker = playMarkerSvg.getBoundingClientRect();
         markerCenterSvg = marker.left + marker.width / 2;
@@ -1942,6 +2088,8 @@ function destroyStripAnimationSvg() {{
 }}
 
 function buildStripAnimationSvg() {{
+    // 将每个 BPM 拐点映射到视频时间，生成分段线性的 transform 关键帧。
+    // 浏览器合成线程可独立滚动，主线程只维护资源窗口和低频状态显示。
     destroyStripAnimationSvg();
     if (
         !HAS_SEGMENTS_SVG
@@ -1979,6 +2127,7 @@ function buildStripAnimationSvg() {{
             easing: 'linear',
         }};
         if (previous && Math.abs(previous.offset - offset) < 1e-9) {{
+            // 同一动画时刻只保留最后一个状态，避免零长区间产生冲突关键帧。
             keyframes[keyframes.length - 1] = keyframe;
         }} else {{
             keyframes.push(keyframe);
@@ -2003,6 +2152,7 @@ function buildStripAnimationSvg() {{
 }}
 
 function syncStripAnimationSvg(videoTime) {{
+    // Web Animations 的 currentTime 使用毫秒，PV 的 currentTime 使用秒。
     if (!compositorScrollSvg || stripAnimationSvg === null) return;
     const duration = Number.isFinite(pvSvg.duration) ? pvSvg.duration : 0;
     stripAnimationSvg.currentTime = Math.max(
@@ -2012,6 +2162,7 @@ function syncStripAnimationSvg(videoTime) {{
 }}
 
 function reanchorToVideoFrameSvg(videoTime, force = false) {{
+    // 每个呈现帧都校准推算时钟；合成动画只在漂移超过容差时重定位，以保持平滑。
     if (!Number.isFinite(videoTime)) return;
     presentedVideoTimeSvg = videoTime;
     anchorClockSvg(videoTime, playingSvg && !videoBufferingSvg);
@@ -2027,6 +2178,7 @@ function reanchorToVideoFrameSvg(videoTime, force = false) {{
 }}
 
 function observeVideoFrameSvg(timestamp, metadata) {{
+    // metadata.mediaTime 对应实际送上屏幕的帧，缓冲恢复时必须以它重新开始滚动。
     videoFrameCallbackSvg = null;
     if (!playingSvg) return;
     const recovering = videoBufferingSvg;
@@ -2060,6 +2212,7 @@ function stopVideoFramesSvg() {{
 }}
 
 function pauseForVideoBufferingSvg() {{
+    // 停住推算时钟和合成动画，避免网络/解码卡顿期间音符仍然穿过判定圆。
     videoBufferingSvg = true;
     const mediaTime = Number.isFinite(presentedVideoTimeSvg)
         ? presentedVideoTimeSvg
@@ -2083,6 +2236,7 @@ function pauseStripAnimationSvg(videoTime) {{
 }}
 
 function rebuildStripAnimationSvg(videoTime = playbackTimeSvg()) {{
+    // 调整延迟或窗口尺寸会改变关键帧几何；重建后恢复此前时间与播放状态。
     const shouldPlay = playingSvg && clockActiveSvg;
     buildStripAnimationSvg();
     syncStripAnimationSvg(videoTime);
@@ -2096,8 +2250,8 @@ function renderStripSvg(videoTime) {{
     const state = videoStateSvg(videoTime);
     const distance = scrollDistanceSvg(state.beat);
     if (compositorScrollSvg) {{
-        // The Web Animation runs on Chromium's compositor thread. The main
-        // thread only samples state for the low-frequency status UI.
+        // 合成线程负责持续滚动，主线程只记录状态供低频 UI 使用；
+        // 暂停/跳转期间才主动对齐动画位置。
         lastDistanceSvg = distance;
         if (!playingSvg || seekingSvg || !clockActiveSvg) {{
             syncStripAnimationSvg(videoTime);
@@ -2126,6 +2280,7 @@ function updateSeekFillSvg(progress) {{
 }}
 
 function updateStatusSvg(videoTime, state, force = false) {{
+    // 文本或进度确实变化时才写 DOM；拖动过程中保留用户选择，避免被播放进度覆盖。
     if (state.bpm !== lastBpmSvg) {{
         lastBpmSvg = state.bpm;
         bpmNumberSvg.textContent = formatBpmSvg(state.bpm);
@@ -2174,6 +2329,8 @@ function renderAllSvg(force = false) {{
 }}
 
 function frameSvg(timestamp) {{
+    // rAF 维护播放状态和诊断统计；若视频长时间没有呈现新帧，则冻结节奏条。
+    // 小节、BPM、进度和分段窗口以较低频率更新，减少主线程每帧工作量。
     rafSvg = null;
     if (!playingSvg) return;
     if (pvSvg.paused) {{
@@ -2231,6 +2388,7 @@ function waitForVideoReadyStateSvg(
     eventName,
     timeoutMs = 30000
 ) {{
+    // 同时覆盖已经就绪、事件完成、解码失败和超时，结束后统一移除监听器。
     if (pvSvg.readyState >= minimumReadyState) return Promise.resolve();
     return new Promise((resolve, reject) => {{
         let timeoutId = null;
@@ -2257,6 +2415,8 @@ function waitForVideoReadyStateSvg(
 }}
 
 async function prepareVideoSvg() {{
+    // 逐个尝试兼容新旧目录的视频源，只读取元数据即可开放按需流式播放。
+    // 本地 HTTP 服务提供 Range 支持；file: 页面无法按此路径正常加载资源。
     if (window.location.protocol === 'file:') {{
         throw new Error('请使用“打开分析页面.cmd”通过本地服务打开');
     }}
@@ -2287,6 +2447,7 @@ async function prepareVideoSvg() {{
 }}
 
 function refreshAvailabilitySvg() {{
+    // 必须同时具备视频元数据与初始 SVG 窗口，才允许用户启动播放和跳转。
     pvReadySvg = pvSvg.readyState >= 1 && Boolean(pvSvg.currentSrc);
     const ready = pvReadySvg && segmentsReadySvg;
     document.body.dataset.playerPreloadReady = String(ready);
@@ -2327,6 +2488,8 @@ function publishSegmentStatsSvg() {{
 }}
 
 function segmentWindowForTimeSvg(videoTime) {{
+    // 保留当前位置后方少量分段，前方按未来十秒内的最高 BPM 和播放速度预估。
+    // 预加载数量设置上下限，兼顾高 BPM/倍速播放与已解码图片的内存占用。
     const state = videoStateSvg(videoTime);
     const current = Math.max(0, Math.min(
         SEGMENTS_SVG.length - 1,
@@ -2361,6 +2524,7 @@ function segmentWindowForTimeSvg(videoTime) {{
 }}
 
 function segmentSourceBlobSvg(index) {{
+    // 复用已完成 Blob 或同一个在途 Promise，前台挂载和后台预热不会重复请求。
     if (segmentSourceBlobsSvg.has(index)) {{
         return Promise.resolve(segmentSourceBlobsSvg.get(index));
     }}
@@ -2391,6 +2555,7 @@ function segmentSourceBlobSvg(index) {{
 }}
 
 function waitForSegmentImageSvg(image) {{
+    // decode() 确认图片可绘制；旧浏览器退回 load/error 事件。
     if (typeof image.decode === 'function') return image.decode();
     return new Promise((resolve, reject) => {{
         image.addEventListener('load', resolve, {{ once: true }});
@@ -2399,6 +2564,7 @@ function waitForSegmentImageSvg(image) {{
 }}
 
 function insertSegmentImageSvg(index, image) {{
+    // 按分段编号插入 DOM，使出血重叠区的覆盖顺序与全曲坐标顺序一致。
     for (const mounted of virtualStripSvg.children) {{
         if (Number(mounted.dataset.segmentIndex) > index) {{
             virtualStripSvg.insertBefore(image, mounted);
@@ -2409,6 +2575,7 @@ function insertSegmentImageSvg(index, image) {{
 }}
 
 function releaseMountedSegmentSvg(record) {{
+    // 标记取消可拦住仍在等待解码的异步任务；移除图片并撤销 URL 释放挂载资源。
     record.cancelled = true;
     if (record.image !== null) {{
         record.image.remove();
@@ -2430,6 +2597,8 @@ function unmountSegmentSvg(index) {{
 }}
 
 function mountSegmentSvg(index, priority = 'auto') {{
+    // 每段共享一个挂载任务，先从 Blob 解码，失败时回退到原始 URL。
+    // 图片完全解码后才插入；用户跳转造成任务过期时，不能重新挂上旧窗口的图片。
     const existing = mountedSegmentsSvg.get(index);
     if (existing) return existing.promise;
     const segment = SEGMENTS_SVG[index];
@@ -2506,6 +2675,8 @@ function mountSegmentSvg(index, priority = 'auto') {{
 }}
 
 function updateSegmentWindowSvg(videoTime) {{
+    // 新窗口全部就绪后再淘汰旧图片，减少跳转时的空白；generation 阻止
+    // 较早的异步加载结果覆盖后一次跳转已经提交的窗口。
     if (!HAS_SEGMENTS_SVG) return Promise.resolve();
     const windowRange = segmentWindowForTimeSvg(videoTime);
     const key = windowRange.first + ':' + windowRange.last;
@@ -2516,6 +2687,7 @@ function updateSegmentWindowSvg(videoTime) {{
     const generation = ++segmentWindowGenerationSvg;
     const wanted = new Set();
     const ordered = [windowRange.current];
+    // 优先当前位置，再交替扩展前后邻居；最近的分段使用更高的加载优先级。
     for (let distance = 1; ; distance++) {{
         let added = false;
         const ahead = windowRange.current + distance;
@@ -2562,6 +2734,7 @@ function updateSegmentWindowSvg(videoTime) {{
 }}
 
 async function warmSegmentSourcesSvg() {{
+    // 有界并发只预热源 Blob，不创建图片或 GPU 纹理；失败留待实际挂载时重试。
     let cursor = 0;
     const worker = async () => {{
         while (cursor < SEGMENTS_SVG.length) {{
@@ -2586,8 +2759,7 @@ function prepareSegmentsSvg() {{
         return Promise.resolve();
     }}
     return updateSegmentWindowSvg(0).then(() => {{
-        // Give Chromium two paints to upload the initial high-resolution
-        // vector textures before enabling playback.
+        // 给浏览器两次绘制机会上传初始矢量图片纹理，再启用播放，减少首帧卡顿。
         return new Promise((resolve) => requestAnimationFrame(() => {{
             requestAnimationFrame(resolve);
         }}));
@@ -2602,6 +2774,7 @@ function prepareSegmentsSvg() {{
 }}
 
 function playSvg() {{
+    // 先记录播放意图，等 PV 的 playing/呈现帧事件再激活滚动时钟。
     if (playingSvg || btnPlaySvg.disabled) return;
     playingSvg = true;
     btnPlaySvg.textContent = 'Ⅱ';
@@ -2618,6 +2791,7 @@ function playSvg() {{
 }}
 
 function pauseSvg() {{
+    // 在改变播放状态前取得停止时间，并同时停掉 rAF、视频帧监听和合成动画。
     const pausedTime = playbackTimeSvg();
     playingSvg = false;
     btnPlaySvg.textContent = '▶';
@@ -2633,6 +2807,7 @@ function pauseSvg() {{
 }}
 
 function seekSvg(time) {{
+    // 将目标秒数限制在视频范围内；异步 seek 完成前保持动画暂停并更新资源窗口。
     if (!pvReadySvg || !Number.isFinite(time)) return;
     const duration = Number.isFinite(pvSvg.duration) ? pvSvg.duration : time;
     pvSvg.currentTime = Math.max(0, Math.min(duration, time));
@@ -2642,6 +2817,7 @@ function seekSvg(time) {{
 }}
 
 function setRateSvg(value) {{
+    // 变速前保存当前推算时间，再同步媒体与动画倍率，避免锚点时间发生跳变。
     const parsed = Number.parseFloat(value);
     if (!Number.isFinite(parsed)) return;
     const rate = Math.max(
@@ -2666,6 +2842,7 @@ function setRateSvg(value) {{
 }}
 
 function setDelaySvg(value) {{
+    // 手动微调限制在 ±1000 ms；偏移改变 BPM 关键帧在视频中的位置，必须重建动画。
     const parsed = Number.parseFloat(value);
     if (!Number.isFinite(parsed)) return;
     delaySvgMs = Math.max(-1000, Math.min(1000, Math.round(parsed)));
@@ -2691,6 +2868,7 @@ btnRewindSvg.addEventListener('click', () => {{
     seekSvg(0);
 }});
 
+// input 连续预览拖动位置，change 表示本次拖动提交并恢复正常的时钟推算。
 seekSliderSvg.addEventListener('input', (event) => {{
     seekingSvg = true;
     seekWrapSvg.classList.add('seeking');
@@ -2743,6 +2921,7 @@ delayInputSvg.addEventListener('change', () => {{
     setDelaySvg(delayInputSvg.value || 0);
 }});
 
+// 编辑输入框时不处理全局快捷键，避免空格/方向键影响文本输入。
 document.addEventListener('keydown', (event) => {{
     if (event.target instanceof HTMLInputElement) return;
     if (event.code === 'Space') {{
@@ -2810,6 +2989,7 @@ pvSvg.addEventListener('timeupdate', () => {{
     if (!playingSvg) renderAllSvg(true);
 }});
 
+// 视口变化使判定圆中心与进度条矩形缓存失效，需同步重建滚动动画的几何。
 window.addEventListener('resize', () => {{
     markerCenterSvg = null;
     seekRectSvg = null;
@@ -2850,6 +3030,7 @@ window.__RHYTHM_ANALYSIS__ = {{
     }}),
 }};
 
+// 视频元数据与首个分段窗口独立准备；统一的可用性检查在两者就绪后开放控件。
 setRateSvg(1);
 setDelaySvg(0);
 refreshAvailabilitySvg();
@@ -2873,6 +3054,7 @@ renderAllSvg(true);
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html_content)
     write_analysis_launcher(html_dir)
+    # 上面的分段补建可能改变输入集合，缓存必须记录最终指纹，避免下一次重复构建。
     final_fingerprint = _html_input_fingerprint(song_root, diff_id, offset)
     build_cache.update("analysis_html", final_fingerprint, [out_path])
     build_cache.save()
@@ -2881,6 +3063,11 @@ renderAllSvg(true);
 
 
 def available_chart_difficulties(song_dir):
+    """返回该曲要生成页面的难度 id 列表（未指定 -diff 时的默认处理范围）。
+
+    依据实际解析出的谱面选择（通常限 MASTER/Re:MASTER，见
+    default_target_difficulties）；maidata.txt 缺失时返回空列表。
+    """
     maidata = os.path.join(song_dir, 'maidata.txt')
     if not os.path.exists(maidata):
         return []
@@ -2890,6 +3077,11 @@ def available_chart_difficulties(song_dir):
 def output_needs_regeneration(
     song_dir, difficulty, out_path, force=False, offset=0.0,
 ):
+    """判断指定难度的 HTML 输出是否过期、需要重建。
+
+    force 为 True 恒判定需要重建；否则用当前输入指纹与 BuildCache 记录比对，
+    指纹不一致（或输出未记录于缓存、即产物缺失）都视为需要重建。
+    """
     if force:
         return True
     cache = BuildCache(song_dir, difficulty)
@@ -2898,6 +3090,7 @@ def output_needs_regeneration(
 
 
 def main():
+    """批量生成歌曲页面，跳过有效缓存并用退出码汇总缺失输入或生成异常。"""
     ap = argparse.ArgumentParser(description='maimai 节奏解析网页生成')
     ap.add_argument('-i', '--input', default=None, help='歌曲根目录')
     ap.add_argument('-d', '--dir', default=None, help='只处理指定曲目名')
@@ -2921,6 +3114,7 @@ def main():
                         if args.difficulty is not None else '默认 MASTER/Re:MASTER')
     print(f'发现 {len(songs)} 首歌曲, {difficulty_label}\n')
     failures = 0
+    # 逐曲、逐难度处理：未指定 -diff 时按各曲实际难度集合生成。
     for sd, sid in songs:
         difficulties = ([args.difficulty] if args.difficulty is not None
                         else available_chart_difficulties(sd))
@@ -2945,6 +3139,8 @@ def main():
                 print(f'  [{sid}] {DIFFICULTY_NAMES.get(difficulty, difficulty)} ✗ {e}')
                 traceback.print_exc()
                 failures += 1
+    # 汇总退出码：任一歌曲输入缺失或生成异常都记为失败，以退出码 1 结束便于
+    # 脚本/CI 感知；全部成功返回 0。
     return 1 if failures else 0
 
 

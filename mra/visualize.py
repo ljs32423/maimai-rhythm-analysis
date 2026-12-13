@@ -1,47 +1,53 @@
 #!/usr/bin/env python3
 """
-maimai 谱面节奏可视化 v2 — ArcaeaRhythmAnalysis 风格
-=====================================================
-核心: 节奏长条图 (rhythm strip)
-  - 横轴 = 拍数 (48px/拍), 一条超长水平条带 (SVG, 浏览器可滚动)
-  - 折叠版 PNG (每 64 拍一行) 便于直接查看
-  - 音符圆点 颜色 = 音符时值 (note value, 即节奏细分)
-      4=深蓝(四分) 8=红(八分) 16=蓝(十六分) 24=绿(六连) 32=青
-      12=橙(三连八分) 6=绿(三连四分) 3=绿(三连二分) 5=紫 7=紫 ...
-  - 圆点 形状/外环 = maimai 音符类型
-      TAP=实心圆  BREAK=黄外环  EX=紫虚线外环
-      HOLD=横条(持续)  SLIDE=横条+星  TOUCH=小红环  FIREWORK=金星
-  - EACH (同时押) = 同一 x 上下堆叠
-  - 拍/小节网格, 附点=菱形, 连音数写在圆内, 下方白底标注时值
-受 ArcaeaRhythmAnalysis (RydIShihara) 3.py 启发。
+把 maimai 谱面分析为节奏事件，并输出共享布局的 SVG、PNG 和绘图原语。
+
+处理流程：原始音符 → 5 毫秒同时押分组 → 拍间距拟合 → 扫键标记 →
+像素原语 → 不同渲染后端。原语也供原生播放器导出复用，样式集中在这里。
+
+当前长条图的横轴按四分音符拍位映射，缩放由 PX_PER_BEAT 统一决定；
+同时押合并成一个节奏点，填色表示临近音符间隔的时值，白底文字表示到
+下个事件的时值。附点画菱形，连音数写在中心，外环表示 Break、扫键首键
+和保护判定。长按/滑条参与时间分析，但当前图中不单独绘制持续横条。
+完整 SVG 可滚动，PNG 默认每 32 拍折行，分段 SVG 供前端按可见范围加载。
+布局风格受 ArcaeaRhythmAnalysis (RydIShihara) 3.py 启发。
+
+模块间关系：simai_parser 提供音符/谱面解析与时间-拍换算，difficulty、
+meter、song_library 分别提供路径/难度、拍号映射与歌曲发现服务，
+sweep_marks 负责人工扫键标记的生成与回填，build_cache 做增量产物复用。
+本模块产出 SVG/PNG 与“绘图原语”两类结果；原语同样可供 make_html 等
+模块按 (kind, *args) 约定复用，因此样式与几何尽量集中在本模块定义。
 """
 
 import sys, os, math, argparse, html, time
 from collections import Counter
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import warnings
+# 统一忽略 matplotlib 等第三方库的告警，保证批处理 CLI 输出干净。
 warnings.filterwarnings('ignore')
-import matplotlib
+import matplotlib  # noqa: E402
 matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from matplotlib.patches import Circle, Rectangle, Polygon
-from .simai_parser import (parse_maidata, NoteType, Note, Chart, SongData,
+# 以下导入必须位于 matplotlib.use('Agg') 之后（否则会用到 GUI 后端），故标记 noqa
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Circle, Rectangle, Polygon  # noqa: E402
+from .simai_parser import (parse_maidata, NoteType, Note, Chart, SongData,  # noqa: E402
                            time_to_beat)
-from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,
+from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,  # noqa: E402
                          difficulty_file_stem, legacy_difficulty_path,
                          meter_file_path,
                          rhythm_png_path, rhythm_svg_path, strip_segment_base_path,
                          strip_svg_path)
-from .meter import MeterMap, ensure_meter_file
-from .song_library import PROJECT_ROOT, find_song_dirs
-from .sweep_marks import apply_sweep_maidata, ensure_sweep_maidata
-from .build_cache import BuildCache, file_fingerprint, fingerprint_digest
+from .meter import MeterMap, ensure_meter_file  # noqa: E402
+from .song_library import PROJECT_ROOT, find_song_dirs  # noqa: E402
+from .sweep_marks import apply_sweep_maidata, ensure_sweep_maidata  # noqa: E402
+from .build_cache import BuildCache, file_fingerprint, fingerprint_digest  # noqa: E402
 
 # ============ 全局样式 ============
 # 尝试加载中文字体
@@ -51,6 +57,8 @@ try:
 except Exception:
     pass
 
+# SVG 用浏览器字体栈保证中文在各环境下的回退；matplotlib 后端不支持字体栈，
+# 只固定取 SimHei（字形与锚点语义在 _draw_prim_mpl 中映射）。
 SVG_TEXT_FONT_STACK = 'SimHei,Microsoft YaHei,Noto Sans CJK SC,DejaVu Sans'
 MPL_TEXT_FONT_FAMILY = 'SimHei'
 
@@ -65,6 +73,7 @@ NV_COLOR = {
     48: '#bbff77', 56: '#ae70ff', 64: '#bbff77', 72: '#33ff00', 96: '#bbff77',
     192: '#bbff77',
 }
+# 配色表未收录的时值（非整数或极端时值）统一回退为中性灰。
 NV_COLOR_DEFAULT = '#777777'
 
 
@@ -84,8 +93,8 @@ def nv_color(nv) -> str:
 
 def tuplet_judge(m) -> int:
     """
-    连音判断: 提取节拍分数的独本质数因子。
-    例: 3分的质因子=3, 6分=3, 12分=3, 5分=5, 7分=7...
+    连音判断：对时值去除全部因子 2，保留奇数部分作为中心连音标签。
+    例：3、6、12 均返回 3，5 返回 5，15 返回 15（不进一步分解质因数）。
     2的幂次 (2,4,8,16,32...) → 1 (非连音)
     """
     try:
@@ -105,8 +114,12 @@ def tuplet_judge(m) -> int:
 # 将原始音符列表转换为带有时值标注的"节奏事件"列表。
 # 每个节奏事件 = 一个时间点上的音符组 (5ms内的音符合并为同时押)。
 
-# 允许的节拍分数分母 (用于拟合最接近的节拍型)
+# 允许的四分拍间隔分母，用于把浮点秒数换算结果拟合成可读的音乐分数。
 ALLOWED_DENOMS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 20, 24, 28, 32, 48, 64, 96, 192]
+# 连续区段推断同时限制平均误差、单步偏差和累计相位漂移；五连音的细网格
+# 近似往往波动更大，因此使用独立容差。阈值只影响显示时值，不改原音符时间。
+# MAX/MIN_LEN 限定一次整体归一化的连续间隔数：少于 3 个无从判断等距，
+# 过长又会吞掉拍号变化处的真实节奏变化。其余阈值均以相对目标间隔的比例计。
 RUN_INFERENCE_MAX_LEN = 12
 RUN_INFERENCE_MIN_LEN = 3
 RUN_INFERENCE_MAX_REL_ERROR = 0.035
@@ -117,6 +130,8 @@ RUN_INFERENCE_TUPLET_MAX_PHASE_ERROR = 0.09
 RUN_INFERENCE_QUINTUPLET_MAX_REL_SPREAD = 0.26
 RUN_INFERENCE_QUINTUPLET_MAX_PHASE_ERROR = 0.22
 RUN_INFERENCE_MAX_NORMALIZED_BEATS = 1.0
+# 扫键判定参数：最短 3 个音符；SWEEP_INTERVAL_TOLERANCE 用于把“同拍
+# （间隔为 0）”与真正的紧密一步区分开，避免把双押当扫键步进。
 SWEEP_MIN_NOTES = 3
 SWEEP_MAX_INTERVAL_BEATS = 4 / 16  # 16分音符，或更密
 SWEEP_TWO_HAND_MAX_INTERVAL_BEATS = 4 / 16
@@ -135,7 +150,16 @@ def best_fraction_fit(decimal: float, allowed_denoms) -> tuple[Fraction, float, 
     """
     返回最接近的节拍分数拟合结果:
       (分数, 绝对误差, 相对误差)
+
+    decimal 以四分拍计。每个候选分母只检查最近的正整数分子，误差相同
+    时保留先遇到的候选。相对误差除以拟合值；没有有效候选则回退为 1。
     """
+    # 相邻连音窗口会反复计算相同间隔。以完整浮点值和分母顺序作为键，不量化节拍。
+    return _fit_cached(decimal, tuple(allowed_denoms))
+
+
+@lru_cache(maxsize=4096)
+def _fit_cached(decimal: float, allowed_denoms: tuple) -> tuple[Fraction, float, float]:
     best, bestd = None, float('inf')
     for d in allowed_denoms:
         num = int(round(decimal * d))
@@ -150,8 +174,13 @@ def best_fraction_fit(decimal: float, allowed_denoms) -> tuple[Fraction, float, 
     return best, bestd, rel
 
 
+@lru_cache(maxsize=1024)
 def _fraction_to_nv_label(frac: Fraction):
-    """节拍分数 → (note_value, 标注文本)。"""
+    """把四分拍间隔换成 (时值, 标签)，例如 1/2 拍对应八分音符 8。
+
+    先尝试 4/frac 的普通时值，再尝试 6/frac 的附点时值；仍无法得到
+    整数时保留 Fraction 和分数字符串，避免强行归类复杂节奏。
+    """
     four = Fraction(4) / frac
     six = Fraction(6) / frac
     if four.denominator == 1:
@@ -175,12 +204,11 @@ def _delta_to_nv(delta, frac: Fraction | None = None):
 
 def _can_normalize_as_tuplet(frac: Fraction, candidate_nv, tuplet_factor: int) -> bool:
     """
-    Return whether a run is allowed to be normalized as a tuplet approximation.
+    判断拟合结果是否允许按连音近似统一显示。
 
-    Normalization is only for short, fine-grid approximations such as 20/28 notes
-    that were authored with many commas on 48th/96th-or-finer grids. Coarse
-    rhythms with skipped commas (for example 3/2 or 2 beats in a {8} section)
-    should keep their literal spacing and label.
+    必须是带奇数因子的整数时值，且间隔不超过规定拍数。配合后续窗口
+    检查，主要处理在细逗号网格上近似写出的五连/七连音；较粗间隔仍按
+    原始时值显示，避免把有意留空的拍子误当作等分连音。
     """
     if tuplet_factor <= 1:
         return False
@@ -191,12 +219,11 @@ def _can_normalize_as_tuplet(frac: Fraction, candidate_nv, tuplet_factor: int) -
 
 def _window_has_only_clean_direct_meter(window: list[float]) -> bool:
     """
-    Return whether every interval in a window already has a clear direct label.
+    判断窗口各间隔是否已能直接拟合成明确时值。
 
-    A run like 16/12/12/12/16 is intentional coarse meter, not a hidden
-    quintuplet just because its average is close to 20. Tuplet normalization is
-    reserved for windows containing awkward direct labels such as 96/5 or
-    384/19 that usually come from fine-grid comma approximation.
+    每项都需在误差内且标签不是复杂分数。诸如 16、12、12、12、16 的
+    序列即使平均接近 20，也保留直接标签；96/5 一类复杂标签才为连续
+    区段的连音归一化提供依据，避免只按平均值抹掉真实节奏变化。
     """
     if not window:
         return False
@@ -211,6 +238,11 @@ def _window_has_only_clean_direct_meter(window: list[float]) -> bool:
 
 
 def _tuplet_window_candidate(window: list[float]):
+    """评估一个四分拍间隔窗口，返回连音分数及三类误差，无法成立则返回 None。
+
+    除平均间隔接近目标外，还要求每一步和累计位置都接近等距网格，
+    防止正负误差互相抵消后把不规则节奏误判为连音。
+    """
     if not window:
         return None
     mean_delta = sum(window) / len(window)
@@ -257,7 +289,9 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
     if not deltas:
         return []
 
+    # 第一遍：每个间隔单独拟合成最接近的分数（可能得到 96/5 类复杂分数）。
     direct = [best_fraction_fit(delta, ALLOWED_DENOMS)[0] for delta in deltas]
+    # chosen 保存最终采纳的显示间隔，初始等于直接拟合结果，随后被区段归一化覆盖。
     chosen = direct[:]
     n = len(deltas)
     idx = 0
@@ -278,6 +312,8 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
                 continue
             if likely_tuplet and _window_has_only_clean_direct_meter(window):
                 continue
+            # 单步相对偏差：窗口内任一步偏离等距目标的相对上限；相位漂移则
+            # 从窗口起点逐拍累计再归一，防止正负误差互相抵消造成假阳性。
             rel_spread = max(abs(delta - target) / target for delta in window)
             cumulative = 0.0
             phase_errors = []
@@ -313,6 +349,7 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
             if not should_promote:
                 continue
 
+            # 优先覆盖更长的可信区段，其次偏向连音和更小的相位/单步误差。
             score = (
                 length,
                 1 if likely_tuplet else 0,
@@ -333,10 +370,8 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
             chosen[pos] = frac
         idx += length
 
-    # Tuplet approximations are often written on very fine grids with overlapping
-    # 5-5-4-5-5 / similar comma patterns. A greedy run can recognize the first
-    # half and leave the tail as 96/5 or 24, so do an overlapping tuplet-only
-    # pass and let strong tuplet windows cover their full span.
+    # 细网格中的 5-5-4-5-5 等逗号模式会跨越贪心窗口边缘，可能只识别前半段。
+    # 第二轮允许连音候选窗口重叠，每个间隔采纳得分最高的窗口，补齐尾部标签。
     tuplet_votes: list[tuple[tuple, Fraction] | None] = [None] * n
     for start in range(n):
         max_len = min(RUN_INFERENCE_MAX_LEN, n - start)
@@ -349,6 +384,7 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
             for pos in range(start, start + length):
                 if tuplet_votes[pos] is None or score > tuplet_votes[pos][0]:
                     tuplet_votes[pos] = (score, frac)
+    # 逐间隔采纳得票最高的连音候选，补齐首轮贪心在窗口边缘遗留的尾部标签。
     for pos, vote in enumerate(tuplet_votes):
         if vote is not None:
             chosen[pos] = vote[1]
@@ -356,7 +392,7 @@ def _infer_delta_fractions(deltas: list[float]) -> list[Fraction]:
 
 
 def _event_outer_buttons(event) -> frozenset[int]:
-    """Return the pressed outer buttons, excluding synthetic slide objects."""
+    """返回事件内实际按下的外圈按钮集合，排除独立记录的 SLIDE 路径对象。"""
     return frozenset(
         note.button
         for note in event.get('notes', [])
@@ -365,24 +401,27 @@ def _event_outer_buttons(event) -> frozenset[int]:
 
 
 def _event_single_outer_button(event) -> int | None:
-    """Return the one pressed outer button in an event, or None for chords/touch."""
+    """仅含一个不同外圈按钮时返回编号；多按钮或纯触摸事件返回 None。"""
     buttons = _event_outer_buttons(event)
     return next(iter(buttons)) if len(buttons) == 1 else None
 
 
 def _is_dense_sweep_gap(events, left: int, right: int) -> bool:
+    """判断两个事件是否有正间隔且不大于扫键密度上限，单位为四分拍。"""
     gap = events[right]['beat'] - events[left]['beat']
     return (SWEEP_INTERVAL_TOLERANCE < gap <=
             SWEEP_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE)
 
 
 def _is_dense_two_hand_sweep_gap(events, left: int, right: int) -> bool:
+    """按双手扫键的独立密度阈值检查事件间隔，避免误把同时事件当作一步。"""
     gap = events[right]['beat'] - events[left]['beat']
     return (SWEEP_INTERVAL_TOLERANCE < gap <=
             SWEEP_TWO_HAND_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE)
 
 
 def _outer_button_direction(current: int, following: int) -> int:
+    """返回环形相邻按钮的方向：编号递增为 +1，递减为 -1，不相邻为 0。"""
     delta = (following - current) % 8
     if delta == 1:
         return 1
@@ -392,7 +431,7 @@ def _outer_button_direction(current: int, following: int) -> int:
 
 
 def _sweep_step(events, left: int, right: int) -> int:
-    """Return +1/-1 for one dense clockwise/counterclockwise outer-button step."""
+    """检查两个单按钮事件能否构成紧密的一步扫键，返回方向或 0。"""
     if not _is_dense_sweep_gap(events, left, right):
         return 0
     current = _event_single_outer_button(events[left])
@@ -403,7 +442,10 @@ def _sweep_step(events, left: int, right: int) -> int:
 
 
 def _sweep_start_direction(events, index: int) -> int:
-    """Return a sweep direction when the head is a single note or a two-note chord."""
+    """用连续三事件确认扫键方向；首事件可有一或两个按钮，后两项须单按钮。
+
+    先由后两键确定方向，再反推首键应在的位置，允许扫键头同拍附带一键。
+    """
     if index + 2 >= len(events) or not _is_dense_sweep_gap(events, index, index + 1):
         return 0
 
@@ -420,15 +462,16 @@ def _sweep_start_direction(events, index: int) -> int:
 
 
 def _advance_outer_button(button: int, direction: int) -> int:
+    """在 1 到 8 的环形按钮编号上按方向前进一步，自动处理 8/1 交界。"""
     return ((button + direction - 1) % 8) + 1
 
 
 def _two_hand_sweep_end(events, index: int) -> int | None:
-    """Return the last event of two simultaneous outer-key sweeps.
+    """追踪双手扫键并返回最后一个事件下标；不足最短长度时返回 None。
 
-    The two hands are tracked independently, so parallel sweeps,
-    converging/diverging sweeps, and a shared single-key start/end are
-    accepted.
+    状态保存两只手的当前位置和固定方向，枚举起始双押的两种手部配对。
+    支持平行、相向、背向扫动，以及共用一个起点/终点；中途必须持续满足
+    紧密间隔和预测键位，合流到单键时结束当前双手序列。
     """
     if index + 2 >= len(events):
         return None
@@ -442,8 +485,7 @@ def _two_hand_sweep_end(events, index: int) -> int | None:
 
     states: list[tuple[tuple[int, int], tuple[int, int]]] = []
     if len(head) == 1:
-        # One key can split into two simultaneous sweeps when the next chord
-        # presses its immediate clockwise and counter-clockwise neighbours.
+        # 同一首键可向两侧分叉，但下一组必须恰好是其两个相邻按钮。
         directions = tuple(
             _outer_button_direction(head[0], next_button)
             for next_button in following
@@ -451,9 +493,7 @@ def _two_hand_sweep_end(events, index: int) -> int | None:
         if set(directions) == {-1, 1}:
             states.append((following, directions))
     else:
-        # A two-hand sweep may start inside a three-note chord.  In that case
-        # select the two moving head buttons and treat the third as an
-        # incidental same-beat tap.
+        # 三押中可有两键开始移动；枚举这两键，把第三键视为同拍附加音符。
         for moving_head in combinations(head, 2):
             for assigned_following in (following, (following[1], following[0])):
                 directions = tuple(
@@ -501,11 +541,10 @@ def _two_hand_sweep_end(events, index: int) -> int | None:
 
 
 def _is_axis_interaction(events, start: int, end: int) -> bool:
-    """Return whether a three-key staircase is embedded in an axis pattern.
+    """识别嵌在轴键交互中的三键阶梯，避免把轴键节奏误报为扫键。
 
-    Example: 6,5,6,7,6.  The repeated 6 is the axis; 5,6,7 must not be
-    interpreted as a sweep merely because those middle three keys are
-    consecutive.
+    例如 6,5,6,7,6 中重复的 6 是轴；中间 5,6,7 虽连续相邻，前后关系
+    仍表明它属于轴键交互。仅对恰好最短长度且前后都有密集事件的段检查。
     """
     if end - start + 1 != SWEEP_MIN_NOTES:
         return False
@@ -525,10 +564,10 @@ def _is_axis_interaction(events, start: int, end: int) -> bool:
 
 def _single_hand_path_continues(events, start: int, target: int,
                                 direction: int) -> bool:
-    """Whether one moving hand reaches a later chord without stopping.
+    """判断单手扫键是否持续到后面的多押，用于去掉中段误识别的扫键头。
 
-    Chords may add one stationary-hand tap, but every event must still contain
-    the next outer key of the original sweep.
+    同拍可附带另一手按键，两步之间也容许一枚孤立附加键，但移动手必须
+    在密度阈值内到达下一个相邻按钮；真正开始双手扫键的位置不会被抑制。
     """
     if target <= start:
         return False
@@ -563,8 +602,8 @@ def _single_hand_path_continues(events, start: int, target: int,
             incidental_count = 0
             continue
 
-        # The other hand may add one isolated tap between two steps of the
-        # moving hand.  It must not itself form a second moving sequence.
+        # 两步之间允许另一手插入一次孤立单键；连续插入、到目标仍未移动，
+        # 或导致移动间隔过长时，都说明原来的连续单手路径已中断。
         incidental_count += 1
         if (index == target or len(buttons) != 1 or incidental_count > 1
                 or moving_gap >=
@@ -574,7 +613,7 @@ def _single_hand_path_continues(events, start: int, target: int,
 
 
 def _suppress_mid_sweep_chord_heads(events) -> None:
-    """Keep only the first head while one hand sweeps through extra taps."""
+    """原地移除同方向连续扫动中的重复首键标记，保留真正开始的位置。"""
     active_start = None
     active_direction = 0
     for index, event in enumerate(events):
@@ -595,6 +634,7 @@ def _suppress_mid_sweep_chord_heads(events) -> None:
 
 
 def _mark_two_hand_sweep_starts(events) -> None:
+    """原地标注双手序列首事件；已识别序列的尾键仍可作为下一段起点。"""
     index = 0
     while index + SWEEP_MIN_NOTES - 1 < len(events):
         end = _two_hand_sweep_end(events, index)
@@ -606,7 +646,10 @@ def _mark_two_hand_sweep_starts(events) -> None:
 
 
 def _mark_sweep_starts(events) -> None:
-    """Mark the first event of every dense, one-directional three-button staircase."""
+    """清空并原地重建机器扫键标记：单手连续段、轴键排除，再补双手序列。
+
+    此结果用于首次生成人工 /S 文件；正式构建后续会以人工文件覆盖它。
+    """
     for event in events:
         event['is_sweep_start'] = False
 
@@ -625,7 +668,7 @@ def _mark_sweep_starts(events) -> None:
                 and not _is_axis_interaction(events, index, end)):
             events[index]['is_sweep_start'] = True
 
-        # The last note can also be the turning point of a sweep in the other direction.
+        # 尾键也可能是反方向扫键的转折首键，因此继续从尾键而不是下一键扫描。
         index = end
     _suppress_mid_sweep_chord_heads(events)
     _mark_two_hand_sweep_starts(events)
@@ -638,6 +681,11 @@ def compute_rhythm_events(chart: Chart):
     每组标注:
       nv_label  = "到下一个事件的节拍间隔" 的文本表示 (标注用)
       nv        = "到最近事件(前/后)的节拍间隔" 的 note_value (配色用)
+
+    返回按时间排序的字典列表：time 为秒，beat 为真实四分拍位，notes
+    保留原 Note 引用；display_beat 累加拟合后的间隔，用于视觉等距排布，
+    可能与真实拍位略有差异。style_label 控制附点外形，is_sweep_start
+    是待人工覆盖的机器判断。5 毫秒分组始终相对组内首音，而非逐项传递。
     """
     notes = chart.notes
     if not notes:
@@ -658,8 +706,11 @@ def compute_rhythm_events(chart: Chart):
     # 转换所有事件时间为拍数
     result = []
     beats = [time_to_beat(t, tl) for t, _ in events]
+    # 相邻事件的真实拍距（可能不均匀）；是否等距、按什么分数等距由
+    # _infer_delta_fractions 决定，结果只用于显示排布（display_beat）。
     deltas = [beats[i + 1] - beats[i] for i in range(len(beats) - 1)]
     delta_fracs = _infer_delta_fractions(deltas)
+    # 拟合只调整显示位置；实际 time/beat 保留原谱，用于媒体对齐与 /S 匹配。
     display_beats = [beats[0]]
     for frac in delta_fracs:
         display_beats.append(display_beats[-1] + float(frac))
@@ -721,11 +772,12 @@ SEGMENT_BEATS = 8         # 控制 GPU 纹理宽度；在高 DPI 屏上也避免
 STRIP_SEGMENT_BLEED_PX = 4
 # 分段 SVG 格式标记：前端据此识别旧格式分段并自动重建。
 STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v3 -->"
-VISUAL_BUILD_REVISION = 1
+VISUAL_BUILD_REVISION = 2
 NOTE_R = 11.5             # 节奏点填充半径；外环与填充之间保留 1px 黑色间隔
 NOTE_RING_GAP = 1.0       # 节奏点填充与外环之间的黑色间隔
 NOTE_RING_W = 1.0         # 节奏点外环宽度（不影响终点空心圆）
 NOTE_RING_R = NOTE_R + NOTE_RING_GAP + NOTE_RING_W / 2
+# 含外环描边的完整外缘直径；make_html 等按外缘尺寸做标记/裁切时会用到。
 NOTE_OUTER_DIAMETER = 2 * (NOTE_RING_R + NOTE_RING_W / 2)
 NOTE_RING_DASH = '3 2'    # 保护套 TAP / TOUCH 的虚线外环
 BREAK_RING_COLOR = '#ff5a36'
@@ -740,6 +792,7 @@ LABEL_CY = NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H / 2  # 标注区中心 Y
 ROW_BEATS_DEFAULT = 32    # 默认每行拍数 (8小节=32拍，便于折叠查看)
 BEATS_PER_MEASURE = 4     # 兼容常量；实际小节长度由 MeterMap 决定
 LONG_IMAGE_EXTRA_MEASURES = 12  # 长条图额外留白的小节数
+# 小节/拍号与 BPM 变化标签的排版参数：字号较小且贴音符区顶部绘制。
 METER_CHANGE_LABEL_Y = 7
 BPM_CHANGE_LABEL_Y = 8
 CHANGE_LABEL_FONT_SIZE = 5.2
@@ -754,19 +807,22 @@ TYPE_PRIORITY = {
 
 
 def row_width_px(row_beats: int) -> int:
+    """返回一行的逻辑像素宽度，包含左右两侧各 PAD_X 的留白。"""
     return PAD_X * 2 + row_beats * PX_PER_BEAT
 
 
 def beat_to_x_in_row(beat_in_row: float) -> float:
+    """将行内四分拍位映射到像素 x 坐标；负拍位可用于绘制左侧预留网格。"""
     return PAD_X + beat_in_row * PX_PER_BEAT
 
 
 def _change_label_width(text: str) -> float:
-    """Conservative width estimate for short bold meter/BPM labels."""
+    """保守估算短拍号/BPM 粗体标签宽度，用于错开同拍出现的文字。"""
     return len(text) * CHANGE_LABEL_FONT_SIZE * 0.7
 
 
 def star_path(cx, cy, r):
+    """生成五角星十个交替内外顶点，中心与半径均使用逻辑像素。"""
     pts = []
     for k in range(10):
         ang = -math.pi / 2 + k * math.pi / 5
@@ -776,10 +832,12 @@ def star_path(cx, cy, r):
 
 
 def diamond_path(cx, cy, r):
+    """返回菱形四个顶点，供 SVG 和 matplotlib 使用相同几何形状。"""
     return [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
 
 
 def _note_has_protected_judgement(note):
+    """判断该输入是否按 EX 或 TOUCH 保护判定样式显示虚线外环。"""
     return (
         note.is_ex
         or note.note_type in (NoteType.EX, NoteType.TOUCH, NoteType.TOUCH_HOLD)
@@ -787,11 +845,15 @@ def _note_has_protected_judgement(note):
 
 
 def _note_requires_press(note):
-    """Return whether this note is a simultaneously pressed input for chord coloring."""
+    """判断音符是否参与同时输入样式；滑条路径不额外计作一个按键输入。"""
     return note.note_type != NoteType.SLIDE
 
 
 def _event_ring_style(notes, is_sweep_start=False):
+    """返回 (外环颜色, 虚线样式)，颜色优先级为 Break、扫键首键、普通。
+
+    同时押中的实际输入全部具有保护判定时才画虚线；空输入集合不适用。
+    """
     has_break = any(note.is_break for note in notes)
     pressable_notes = [note for note in notes if _note_requires_press(note)]
     all_protected = bool(pressable_notes) and all(
@@ -808,7 +870,7 @@ def _event_ring_style(notes, is_sweep_start=False):
 
 
 def _meter_weak_groups(measure) -> tuple[int, ...] | None:
-    """Only quarter-note meters receive internal weak lines."""
+    """仅为分母 4 的拍号提供逐拍短线分组，其他拍号返回 None。"""
     signature = measure.signature
     if signature.denominator == 4:
         return (1,) * signature.numerator
@@ -817,7 +879,11 @@ def _meter_weak_groups(measure) -> tuple[int, ...] | None:
 
 def _meter_grid_positions(meter_map: MeterMap, start: float,
                           end: float) -> tuple[list[float], list[float], list[float]]:
-    """Build measure, metric-group and subdivision positions from meter data."""
+    """返回区间内的小节线、拍内短线和细分参考点，坐标均为绝对四分拍。
+
+    扫描区间向两侧扩展一小节，确保边缘也有完整锚点。相同位置优先画
+    小节线；分母拍位会排除细分圆点，而 /4 的拍位另画为短线。
+    """
     if end < start:
         start, end = end, start
     max_measure_beats = max(
@@ -858,9 +924,8 @@ def _meter_grid_positions(meter_map: MeterMap, start: float,
                         key not in boundary_keys):
                     beat_positions.add(key)
 
-        # Keep the existing sixteenth-note reference density, but anchor it to
-        # each meter measure. For /8 and /16 signatures, denominator beats take
-        # precedence over dots.
+        # 细分点保持十六分音符的参考密度，并从每个实际小节重新起算；
+        # 更细拍号沿用其分母单位，分母拍位本身优先于圆点。
         subdivision = min(0.25, denominator_beat)
         step = 1
         while left + step * subdivision < right - 1e-6:
@@ -880,17 +945,27 @@ def _meter_grid_positions(meter_map: MeterMap, start: float,
 
 
 # ============ 原语构造 (SVG 与 matplotlib 共用) ============
-# 原语: (kind, *args)
+# 原语统一使用 (kind, *args) 元组，坐标均为逻辑像素，原点在左上角。
+# 列表顺序也是覆盖顺序：背景 → 网格/变速标签 → 节奏点与时值文字。
+# SVG、matplotlib 和原生播放器导出都按同一参数约定读取这些元组。
 
 def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None):
-    """生成原语列表. 每行 row_beats 拍, 自动折叠. 多押合并为单个圆点.
-    左右各留 PAD_X 留白, 避免边缘音符被截断."""
+    """生成 (原语列表, 行数)，每行 row_beats 个四分拍，按 total_beats 折叠。
+
+    events 为已分析的节奏事件，chart 提供真实 BPM 时间线，meter_map
+    提供小节锚点。节奏点用 display_beat 排布，网格和变速线使用真实拍位。
+    同时押合并为一个点；边界事件可在相邻两行各画一次，左右留白防止裁切。
+    调用方应传入正的 row_beats，并确保总拍数覆盖所需内容及尾部留白。
+    """
     n_rows = max(1, int(math.ceil(total_beats / row_beats)))
     prims = []
     meter_map = meter_map or MeterMap(default="4/4")
     W_row = row_width_px(row_beats)
     right_edge = PAD_X + row_beats * PX_PER_BEAT  # 网格右边界
+    # 先统一估算每个事件的标签字号，使同一事件在多处绘制（如行边界重复画）
+    # 时字号一致，也与真实测量解耦以便各后端共享同一结果。
     label_sizes = _fit_label_font_sizes(events)
+    # 汇总拍号变化点：保留开头与“与上一小节拍号不同”的起始拍，供逐行标注。
     meter_change_labels = [
         (measure.start_beat, measure.signature.label)
         for index, measure in enumerate(meter_map.measures)
@@ -1044,7 +1119,11 @@ def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None)
 
 @dataclass
 class AnalysisContext:
-    """Immutable analysis inputs plus memoized layout results for one chart."""
+    """集中保存单难度分析结果、人工扫键状态、耗时及可复用的布局缓存。
+
+    对象并未冻结；使用期间应将 song/chart/events 视为稳定输入，否则已
+    缓存的原语不会自动随事件变化更新。timings 持续累加实际执行的步骤耗时。
+    """
 
     song_dir: Path
     difficulty: int
@@ -1063,6 +1142,11 @@ class AnalysisContext:
         total_beats: float,
         meter_map: MeterMap,
     ) -> tuple[list[tuple], int]:
+        """按行宽、总拍数、BPM 和拍号变化缓存布局；返回同一份原语对象。
+
+        拍号来源和置信度不影响几何，因此不进入缓存键。命中时不增加
+        primitive_layout 耗时；调用方应避免原地修改返回的原语列表。
+        """
         meter_key = tuple(
             (round(float(section["start_beat"]), 9), section["signature"])
             for section in meter_map.signature_sections()
@@ -1099,7 +1183,11 @@ def prepare_analysis_context(
     *,
     song: SongData | None = None,
 ) -> AnalysisContext:
-    """Parse and classify a chart once for all consumers in one job."""
+    """为一次构建建立共享分析上下文，避免多个输出重复解析和识别节奏。
+
+    可传入已经解析的 SongData；始终应用当前难度人工扫键文件，并记录
+    各步骤秒数。人工文件缺失时可能创建初始化文件，难度不存在则报错。
+    """
     song_root = Path(song_dir).resolve()
     timings: dict[str, float] = {}
     if song is None:
@@ -1127,6 +1215,9 @@ def prepare_analysis_context(
 
 
 def _label_style(lbl, nv):
+    """按附点、复杂分数、连音因子返回文字的颜色、字重和字形。"""
+    # 白底标注文字配色：附点红色优先，其次复杂分数/占位用灰，
+    # 再按连音因子 3/5/7/9 分色，普通拍为黑色。
     if lbl.endswith('.'):
         return ('#dd1313', 'bold', 'normal')
     if '/' in lbl:
@@ -1148,7 +1239,13 @@ def _label_style(lbl, nv):
 
 
 def _fit_label_font_sizes(events):
-    """Fit adjacent label pairs while leaving common values at the larger size."""
+    """按相邻显示拍位估算标签冲突，迭代缩小两侧字号后限制在可读范围。
+
+    以字符数估算宽度而非实际字体测量，因此能在所有渲染后端共享结果。
+    三轮调整让一个标签缩小后，其两侧邻居也能获得较稳定的排布。
+    """
+    # 经验参数：初值 13.2px；估宽系数 0.64、间隙上限系数 1.65、
+    # 三轮迭代使缩小标签带动其两侧邻居收敛。
     sizes = [13.2 for _ in events]
     for _ in range(3):
         for index in range(len(events) - 1):
@@ -1167,6 +1264,7 @@ def _fit_label_font_sizes(events):
                 factor = allowed_sum / estimated_sum
                 sizes[index] *= factor
                 sizes[index + 1] *= factor
+    # 最终把字号裁剪到 [7.0, 13.2] 的可读区间。
     return [max(7.0, min(13.2, size)) for size in sizes]
 
 
@@ -1175,6 +1273,11 @@ def _fit_label_font_sizes(events):
 def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
                      row_beats=None, compact=False, meter_map=None,
                      primitives=None, n_rows=None):
+    """写入 UTF-8 SVG；默认全谱一行，compact 模式裁为音符和标签区域。
+
+    可传入与布局参数一致的 primitives/n_rows 来复用已构造原语。普通
+    模式额外绘制标题，紧凑模式通常用于单行播放器，不预留标题高度。
+    """
     if row_beats is None:
         row_beats = int(math.ceil(total_beats))  # 不折叠, 单条超长
     if primitives is None:
@@ -1198,6 +1301,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
                 parts.append(_prim_to_svg(p, 0))
         parts.append('</svg>')
     else:
+        # 完整（可滚动）模式：顶部 26px 标题带，正文原语整体下移 22px。
         H = n_rows * ROW_H + 26
         parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
                  f'viewBox="0 0 {W} {H}" font-family="{SVG_TEXT_FONT_STACK}">']
@@ -1212,6 +1316,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
 
 
 def strip_segment_paths(base_path, total_beats, segment_beats=SEGMENT_BEATS):
+    """按总拍数计算完整分段文件清单，至少保留一段，供缓存验证使用。"""
     segment_count = max(1, int(math.ceil(total_beats / segment_beats)))
     return [
         f'{base_path}_seg_{index:03d}.svg'
@@ -1220,6 +1325,7 @@ def strip_segment_paths(base_path, total_beats, segment_beats=SEGMENT_BEATS):
 
 
 def _move_legacy_output(legacy_path, new_path, force=False):
+    """在目标缺失且不强制重建时迁移旧产物，返回是否发生了移动。"""
     legacy_path = Path(legacy_path)
     new_path = Path(new_path)
     if force or new_path.exists() or not legacy_path.exists():
@@ -1230,7 +1336,7 @@ def _move_legacy_output(legacy_path, new_path, force=False):
 
 
 def migrate_legacy_visual_outputs(song_dir, difficulty_id, force=False):
-    """Move old flat visualization outputs into outputs/<difficulty>/ categories."""
+    """将歌曲根目录旧版产物迁入当前难度目录，已存在的新产物优先保留。"""
     _move_legacy_output(
         legacy_difficulty_path(song_dir, difficulty_id, '_rhythm.svg'),
         rhythm_svg_path(song_dir, difficulty_id),
@@ -1259,11 +1365,11 @@ def migrate_legacy_visual_outputs(song_dir, difficulty_id, force=False):
 def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
                               segment_beats=SEGMENT_BEATS, meter_map=None,
                               primitives=None, primitive_index=None):
-    """Render compact long-strip SVG segments for frontend virtualization.
+    """写入供前端按可见范围加载的紧凑 SVG 分段，分段大小以四分拍计。
 
-    The full compact strip SVG is still generated as a fallback/debug artifact.
-    Each segment keeps global SVG coordinates via viewBox so the frontend can
-    position it at its natural x offset without losing vector clarity.
+    每段 viewBox 保持整条图的全局像素坐标，内容不重新布局。可复用整条
+    原语及空间索引；重建前清除同名前缀的旧段，防止曲目缩短后残留多余文件。
+    两侧出血重叠覆盖用于消除浏览器小数缩放时的接缝。
     """
     row_beats = int(math.ceil(total_beats))
     if primitives is None:
@@ -1281,6 +1387,7 @@ def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
 
     directory = os.path.dirname(base_path) or '.'
     prefix = os.path.basename(base_path) + '_seg_'
+    # 重建前先清除同前缀旧分段，避免曲目缩短或拍号变化后残留多余文件。
     for name in os.listdir(directory):
         if name.startswith(prefix) and name.endswith('.svg'):
             try:
@@ -1289,6 +1396,7 @@ def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
                 pass
 
     for segment_index in range(segment_count):
+        # 首段从 0 开始，把左侧 PAD_X 留白区一并纳入；其余段以内容起点对齐。
         if segment_index == 0:
             nominal_x0 = 0
             nominal_x1 = min(full_width, content_start + segment_width)
@@ -1312,9 +1420,8 @@ def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
             f'viewBox="{x0} 0 {width} {height}" font-family="{SVG_TEXT_FONT_STACK}">',
             STRIP_SEGMENT_MARKER,
         ]
-        # Extend the opaque bands past the clipped viewBox.  This avoids a
-        # half-transparent raster edge even when the image lands on a fractional
-        # device pixel after the player's 1.8x scale.
+        # 不透明背景超出 viewBox 一点，避免播放器缩放到小数设备像素后，
+        # 光栅边缘出现半透明细缝；逻辑可见范围仍由 viewBox 裁切。
         parts.append(
             f'<rect x="{x0 - 1:.2f}" y="-1" width="{width + 2:.2f}" '
             f'height="{NOTE_AREA_H + LABEL_GAP + 2:.2f}" fill="#0a0a14"/>'
@@ -1334,6 +1441,11 @@ def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
 
 
 def _prim_x_bounds(p):
+    """估算原语横向包围范围，包含描边余量；未知类型返回 None。
+
+    文字按字符数估算宽度，调用方通常再留裁剪余量。此结果用于快速选取
+    可能可见的元素，不替代渲染后端对精确边界的裁切。
+    """
     k = p[0]
     if k == 'rect':
         _, x, _y, w, _h, _fill, _alpha = p
@@ -1367,9 +1479,10 @@ def _prim_x_bounds(p):
 
 
 class _PrimitiveSpatialIndex:
-    """Bucket primitives by x while preserving the original painter order."""
+    """按横坐标分桶索引原语，减少逐分段遍历整谱的成本，同时保留绘制顺序。"""
 
     def __init__(self, primitives, bucket_width):
+        """把有范围的原语登记到所有相交桶；无法估算范围的原语每次都返回。"""
         self.primitives = primitives
         self.bucket_width = max(1.0, float(bucket_width))
         self.buckets: dict[int, list[int]] = {}
@@ -1385,6 +1498,10 @@ class _PrimitiveSpatialIndex:
                 self.buckets.setdefault(bucket, []).append(order)
 
     def query(self, x0, x1, *, padding=0.0):
+        """返回覆盖查询窗口及像素余量的候选原语，去重后按原始覆盖顺序排列。
+
+        桶查询允许少量假阳性，最终精确范围仍由调用方或 SVG 裁剪处理。
+        """
         first = math.floor((x0 - padding) / self.bucket_width)
         last = math.floor((x1 + padding) / self.bucket_width)
         orders = set(self.unbounded)
@@ -1394,6 +1511,11 @@ class _PrimitiveSpatialIndex:
 
 
 def _prim_to_svg(p, yoff):
+    """将单个原语转换为 SVG 元素，并整体平移 yoff 像素。
+
+    文本内容进行 HTML 转义以保留歌曲名或标签中的特殊字符；未知类型
+    返回空字符串。几何、样式参数来自受控的共享原语构造器。
+    """
     k = p[0]
     if k == 'rect':
         _, x, y, w, h, fill, alpha = p
@@ -1447,6 +1569,11 @@ def _prim_to_svg(p, yoff):
 def render_strip_png(events, total_beats, bpm, chart, out_path, title,
                      row_beats=ROW_BEATS_DEFAULT, dpi=150, meter_map=None,
                      primitives=None, n_rows=None):
+    """用 matplotlib 的无界面后端写入含标题的折叠 PNG，绘制后关闭 figure。
+
+    row_beats 是四分拍数；共享原语使用左上角像素坐标，因此 y 轴反转。
+    图像英寸尺寸以 100 个逻辑像素/英寸确定，再由 dpi 控制实际输出分辨率。
+    """
     if primitives is None:
         prims, computed_rows = build_primitives(
             events, row_beats, total_beats, bpm, chart, meter_map,
@@ -1457,6 +1584,7 @@ def render_strip_png(events, total_beats, bpm, chart, out_path, title,
         if n_rows is None:
             n_rows = max(1, int(math.ceil(total_beats / row_beats)))
     W = row_width_px(row_beats)
+    # H = 全部行高 + 顶部 26px 标题带；英寸尺寸按“100 逻辑像素 = 1 英寸”换算。
     H = n_rows * ROW_H + 26
     fig_w = W / 100.0
     fig_h = H / 100.0
@@ -1467,6 +1595,7 @@ def render_strip_png(events, total_beats, bpm, chart, out_path, title,
     ax.axis('off')
     fig.patch.set_facecolor('#06060c')
 
+    # 标题画在顶部标题带内；正文原语下移 22px，与完整 SVG 模式排布一致。
     ax.text(W / 2, 13, title, color='#aaa', fontsize=11, ha='center', va='center')
     for p in prims:
         _draw_prim_mpl(ax, p, 22)
@@ -1476,6 +1605,7 @@ def render_strip_png(events, total_beats, bpm, chart, out_path, title,
 
 
 def _draw_prim_mpl(ax, p, yoff):
+    """把共享原语绘制到 matplotlib 坐标轴，映射 SVG 锚点、虚线和字形。"""
     k = p[0]
     if k == 'rect':
         _, x, y, w, h, fill, alpha = p
@@ -1529,8 +1659,9 @@ def render_compact_strip_png(events, total_beats, bpm, chart, out_path,
                              meter_map=None, dpi=100, raster_scale=1.0):
     """将紧凑 strip 渲染为单行 PNG，供预录制 strip 视频使用。
 
-    与 render_strip_svg(compact=True) 输出完全一致的视觉效果，
-    直接通过 matplotlib 绘制，不依赖 cairosvg。
+    与 render_strip_svg(compact=True) 共享布局和样式，通过 matplotlib
+    绘制。raster_scale 只放大最终像素尺寸，不改变逻辑拍位或布局；必须
+    为正数。创建输出目录并返回保存路径，适合供预渲染视频读取。
     """
     row_beats = int(math.ceil(total_beats))
     prims, _n_rows = build_primitives(events, row_beats, total_beats, bpm, chart, meter_map)
@@ -1569,7 +1700,11 @@ def render_compact_strip_png(events, total_beats, bpm, chart, out_path,
 
 def visual_output_needs_regeneration(output: str | Path,
                                      dependencies=(), force=False) -> bool:
-    """已有可视化产物在输入文件更新后也必须重建。"""
+    """按存在性和纳秒修改时间判断是否重建；读取状态失败时保守返回 True。
+
+    仅检查仍存在的依赖，内容指纹缓存则由 process_song 中的 BuildCache
+    负责。force 会直接跳过全部状态比较。
+    """
     if force:
         return True
     output_path = Path(output)
@@ -1596,6 +1731,8 @@ def process_song(
 ):
     """
     处理单首歌曲: 读取 maidata.txt → 解析谱面 → 输出 SVG/PNG。
+    可复用 song 和按难度保存的 contexts；返回元信息、各难度统计、耗时
+    及错误列表。单个渲染产物失败时继续尝试其他产物，成功后才更新缓存。
     输出四类文件:
       outputs/{难度}/rhythm/rhythm.svg — 完整节奏长条图 (含标题, 不折叠)
       outputs/{难度}/strip/strip.svg — 紧凑版长条图 (仅音符区, 用于网页嵌入)
@@ -1639,6 +1776,8 @@ def process_song(
         last_note_beat = time_to_beat(max(n.time_sec for n in ch.notes), ch.bpm_timeline)
         meter_path = meter_file_path(song_dir, did)
         meter_map = ensure_meter_file(song_dir, did, last_note_beat)
+        # 折叠 PNG 在末拍后先补 1 小节作为底部留白；长条图再以折叠终点为基准
+        # 追加 LONG_IMAGE_EXTRA_MEASURES 个小节（数值含义见常量处注释）。
         folded_total_beats = meter_map.add_measures(last_note_beat, 1)
         long_total_beats = meter_map.add_measures(
             folded_total_beats, LONG_IMAGE_EXTRA_MEASURES,
@@ -1655,6 +1794,7 @@ def process_song(
         }
 
         def artifact_fingerprint(name: str) -> str:
+            """在共同输入指纹中加入产物类别，隔离不同渲染输出的缓存记录。"""
             return fingerprint_digest({**common_fingerprint, 'artifact': name})
 
         # BPM 摘要文本
@@ -1769,6 +1909,7 @@ def process_song(
 
 
 def print_summary(results):
+    """打印逐曲难度音符数与总量；缺失谱面或解析失败的条目单独显示错误。"""
     print(f"\n{'=' * 72}")
     print(f"{'ID':<10} {'Title':<30} {'BSC':<6} {'ADV':<6} {'EXP':<6} {'MST':<6}")
     print(f"{'=' * 72}")
@@ -1804,11 +1945,13 @@ def main():
 
     base_dir = os.path.abspath(args.input) if args.input else str(PROJECT_ROOT)
     if not os.path.isdir(base_dir):
-        print(f'错误: {base_dir} 不存在'); sys.exit(1)
+        print(f'错误: {base_dir} 不存在')
+        sys.exit(1)
 
     songs = find_song_dirs(base_dir, args.dir)
     if not songs:
-        print(f'在 {base_dir} 下未找到含 maidata.txt 的目录'); return
+        print(f'在 {base_dir} 下未找到含 maidata.txt 的目录')
+        return
 
     difficulty_label = (DIFFICULTY_NAMES.get(args.difficulty, args.difficulty)
                         if args.difficulty is not None else '默认 MASTER/Re:MASTER')
@@ -1829,7 +1972,8 @@ def main():
             dl = ', '.join(DIFFICULTY_NAMES.get(d, str(d)) for d in sorted(r['difficulties']))
             print(f'✓ {r["title"]} ({dl})')
         except Exception as e:
-            print(f'✗ {e}'); results.append({'song_id': sid, 'error': str(e)})
+            print(f'✗ {e}')
+            results.append({'song_id': sid, 'error': str(e)})
             failures += 1
     if results:
         print_summary(results)

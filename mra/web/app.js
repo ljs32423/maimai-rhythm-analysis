@@ -1,13 +1,23 @@
+/*
+ * 本地分析工作区的浏览器端控制器：管理歌曲卡片、当前难度的两个编辑器、
+ * 后台任务进度以及录制设置。页面不使用组件框架，统一通过 state 保存状态，
+ * 再由小范围的渲染函数更新 index.html 中具有固定 ID 的节点。
+ */
 const state = {
+  // 列表只含卡片摘要；打开歌曲后另取含产物状态的完整 activeSong。
   songs: [],
   activeSong: null,
   difficulty: null,
+  // 页面只跟踪一个任务；EventSource 正常推送，jobTimer 用于断线后的重连。
   jobId: null,
   jobTimer: null,
   jobStream: null,
   jobRunning: false,
   settings: null,
+  // 在客户端分批展示，避免一次创建整个歌曲库的 DOM；并非服务端分页。
   visibleSongs: 120,
+  // songRequest 选择最新歌曲请求；editorEpoch 区分编辑器所属歌曲/难度会话；
+  // editorRevision 在输入时递增，用于发现等待网络期间产生的新修改。
   songRequest: 0,
   editorEpoch: 0,
   editorRevision: 0,
@@ -16,6 +26,7 @@ const state = {
   dirty: {meter: false, sweep: false},
 };
 
+// 所有固定页面节点统一按 ID 访问；动态卡片和难度按钮另用选择器定位。
 const $ = id => document.getElementById(id);
 
 // 统一错误兜底：任何异步操作失败都给出 toast，而不是静默的 unhandled rejection
@@ -41,15 +52,18 @@ async function withBusy(button, fn) {
 }
 
 function updateDirty(key) {
+  // 每次都与已保存文本比较，用户手动撤回修改后 dirty 也会自动恢复为 false。
   const editor = key === "meter" ? $("meterEditor") : $("sweepEditor");
   state.dirty[key] = editor.value !== state.saved[key];
 }
 
 function markSaved(key, content) {
+  // 调用方确认本地文本与加载/保存结果一致时，才同时替换基准并清除脏标记。
   state.saved[key] = content;
   state.dirty[key] = false;
 }
 
+/** 保存响应必须仍属于同一歌曲、难度和编辑会话，才能更新当前页面。 */
 function ownsEditor(songId, difficulty, epoch) {
   return (
     state.editorEpoch === epoch
@@ -58,6 +72,11 @@ function ownsEditor(songId, difficulty, epoch) {
   );
 }
 
+/**
+ * 对单行谱面做小节号所需的轻量扫描，不承担完整的 simai 语法校验。
+ * 跳过 BPM、分拍和时值括号内容，避免其中的数字被当作按钮；区分 E 区
+ * 触摸音符与独立的结束符 E，并记录结束符前是否已有逗号表示的网格。
+ */
 function scanSweepLine(line) {
   let hasPlayable = false;
   let hasTerminalE = false;
@@ -106,6 +125,11 @@ function scanSweepLine(line) {
   return {hasPlayable, hasTerminalE, hasCommaBeforeTerminal};
 }
 
+/**
+ * 为每个文本行返回对应的小节号或空行，以保持侧栏与编辑器逐行对齐。
+ * 输入通常已经由服务端按拍号分行；只给 &inote 段编号，包含无音符的网格行，
+ * 跳过头字段、空行和纯结束符。遇到新的 &inote 字段时重新从第 1 小节计数。
+ */
 function sweepMeasureNumbers(content) {
   let inote = false;
   let measure = 0;
@@ -139,20 +163,24 @@ function sweepMeasureNumbers(content) {
 }
 
 function syncSweepMeasureGutter() {
+  // 侧栏本身不滚动，通过平移编号内容跟随 textarea 的垂直滚动距离。
   const editor = $("sweepEditor");
   $("sweepMeasureNumbers").style.transform = `translateY(${-editor.scrollTop}px)`;
 }
 
 function updateSweepMeasureGutter() {
+  // 内容修改与程序赋值后都重算编号；滚动事件只需调用上面的平移函数。
   $("sweepMeasureNumbers").textContent = sweepMeasureNumbers($("sweepEditor").value);
   syncSweepMeasureGutter();
 }
 
 function setSweepEditorContent(content) {
+  // 集中处理程序写入，确保设置 textarea.value 时也刷新不会自动触发的行号。
   $("sweepEditor").value = content;
   updateSweepMeasureGutter();
 }
 
+/** 返回是否允许替换编辑内容；仅在存在脏编辑器时询问，并列明受影响文件。 */
 function confirmDiscardChanges() {
   const names = [
     state.dirty.meter && "拍号文件",
@@ -162,6 +190,10 @@ function confirmDiscardChanges() {
   return window.confirm(`${names.join("、")}有未保存的修改，确定要放弃吗？`);
 }
 
+/**
+ * 发送 JSON API 请求并返回解析结果；把 HTTP 失败统一转换成可展示的 Error。
+ * options 沿用 fetch 参数约定；提交正文时默认声明 JSON，正文序列化由调用方完成。
+ */
 async function api(path, options = {}) {
   const response = await fetch(path, {
     headers: options.body ? {"Content-Type": "application/json"} : {},
@@ -172,6 +204,7 @@ async function api(path, options = {}) {
   return data;
 }
 
+/** 复用单个通知节点；新通知覆盖旧计时器，错误提示保留时间更长。 */
 function toast(message, type = "info") {
   const el = $("toast");
   el.textContent = message;
@@ -181,6 +214,7 @@ function toast(message, type = "info") {
   toast.timer = setTimeout(() => el.classList.add("hidden"), type === "error" ? 6000 : 3500);
 }
 
+/** 按标题/艺术家过滤缓存的摘要，并仅渲染 visibleSongs 限定的前一批卡片。 */
 function renderSongs() {
   const query = $("searchInput").value.trim().toLowerCase();
   const songs = state.songs.filter(song =>
@@ -214,6 +248,7 @@ function renderSongs() {
   `).join("");
 }
 
+/** 加载期间保持歌曲网格的占位结构；骨架卡片不会响应点击或键盘激活。 */
 function renderSongSkeletons() {
   $("songCount").textContent = "正在加载歌曲…";
   $("loadMoreButton").classList.add("hidden");
@@ -222,6 +257,7 @@ function renderSongSkeletons() {
   ).join("");
 }
 
+/** 以可重试的错误面板替换网格，新建的重试按钮需要在此重新绑定事件。 */
 function renderSongError(message) {
   $("songCount").textContent = "加载失败";
   $("songGrid").innerHTML = `<div class="empty-state panel">
@@ -231,12 +267,14 @@ function renderSongError(message) {
   $("retryLoadButton").addEventListener("click", guard(() => loadSongs(true)));
 }
 
+/** 转义插入 HTML 模板的文本；用户歌曲标题等内容不能被解释为 HTML 标签。 */
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
   }[c]));
 }
 
+/** 加载卡片专用摘要；refresh=true 要求后端跳过目录缓存重新扫描歌曲库。 */
 async function loadSongs(refresh = false) {
   renderSongSkeletons();
   try {
@@ -249,6 +287,7 @@ async function loadSongs(refresh = false) {
   }
 }
 
+/** 只改变选中样式，不触发请求，也不修改当前编辑器所属难度。 */
 function highlightTab(difficulty) {
   document.querySelectorAll("#difficultyTabs button").forEach(button => {
     button.classList.toggle("active", Number(button.dataset.difficulty) === difficulty);
@@ -261,6 +300,8 @@ function updateAnalysisLink() {
   const diff = state.activeSong.difficulties.find(item => item.id === state.difficulty);
   const songId = encodeURIComponent(state.activeSong.id);
   if (diff && diff.outputs.analysis) {
+    // 产物目录使用文件名安全前缀：难度 6 的显示名 Re:MASTER 含冒号，不能作 Windows
+    // 目录名，后端固定写作 ReMASTER，因此 URL 对 6 单独映射，其余难度直接用显示名。
     $("analysisLink").href = `/library/${songId}/outputs/${state.difficulty === 6 ? "ReMASTER" :
       diff.name}/html/analysis.html`;
     $("analysisLink").classList.remove("disabled");
@@ -270,6 +311,11 @@ function updateAnalysisLink() {
   }
 }
 
+/**
+ * 获取歌曲详情并打开工作区。preferredDifficulty 表示优先选中的难度；
+ * forceReload 用于任务完成后的产物刷新，即便仍是同一首歌也重载编辑器。
+ * 请求编号和编辑会话编号共同阻止迟到响应覆盖用户后来选中的歌曲或难度。
+ */
 async function openSong(songId, preferredDifficulty = null, forceReload = false) {
   const previousSongId = state.activeSong?.id || null;
   const songChanged = previousSongId !== songId;
@@ -325,6 +371,10 @@ async function openSong(songId, preferredDifficulty = null, forceReload = false)
   $("workspace").scrollIntoView({behavior: reduceMotion ? "auto" : "smooth", block: "start"});
 }
 
+/**
+ * 并发加载指定难度的拍号与扫键文本，两个响应都成功后才切换编辑器状态。
+ * 等待期间若用户继续输入，则再确认一次是否丢弃修改；切换失败保留原内容。
+ */
 async function selectDifficulty(difficulty) {
   if (!state.activeSong) return;
   if (state.difficulty === difficulty) {
@@ -364,6 +414,10 @@ async function selectDifficulty(difficulty) {
   }
 }
 
+/**
+ * 保存点击时捕获的拍号文本；成功后重新计算 dirty，以保留请求期间的新输入。
+ * 拍号会影响扫键分行，因此仅在扫键编辑器没有未保存修改时加载新的排版。
+ */
 async function saveMeter() {
   if (!state.activeSong || !state.difficulty) return;
   const activeSongId = state.activeSong.id;
@@ -387,6 +441,7 @@ async function saveMeter() {
     }
     const sweep = await api(`/api/songs/${songId}/sweep/${difficulty}`);
     if (!ownsEditor(activeSongId, difficulty, epoch)) return;
+    // 获取重排结果期间仍可能输入扫键文本，所以响应回来后必须再次检查 dirty。
     if (state.dirty.sweep) {
       toast("拍号文件已保存；扫键谱面有未保存修改，将在保存时按新拍号分行", "success");
       return;
@@ -397,6 +452,10 @@ async function saveMeter() {
   });
 }
 
+/**
+ * 保存当前扫键文本，服务端校验只增删 /S 并返回最终按拍号分行的版本。
+ * 若等待保存时用户又输入了内容，只更新保存基准，不用服务器响应覆盖新输入。
+ */
 async function saveSweep() {
   if (!state.activeSong || !state.difficulty) return;
   const activeSongId = state.activeSong.id;
@@ -423,6 +482,7 @@ async function saveSweep() {
   });
 }
 
+/** 将当前编辑内容保存后提交完整处理任务，并开始跟踪返回的任务 ID。 */
 async function startJob() {
   if (!state.activeSong || !state.difficulty) return;
   if (state.jobRunning) {
@@ -456,6 +516,7 @@ async function startJob() {
   });
 }
 
+/** 将任务快照映射为进度百分比、步骤耗时和日志，并把日志视图滚动到底部。 */
 function renderJob(job) {
   $("progressBar").style.width = `${Math.round(job.progress * 100)}%`;
   $("jobStatus").textContent = `${job.status} · ${job.step || "等待"}`;
@@ -469,6 +530,10 @@ function renderJob(job) {
   $("jobLog").scrollTop = $("jobLog").scrollHeight;
 }
 
+/**
+ * 幂等地处理当前任务的终态，清除重连计时器和运行标记。
+ * 成功后刷新产物状态；仅在用户仍查看该歌曲时重载工作区，且保留脏内容确认。
+ */
 async function handleTerminalJob(job) {
   if (job.id !== state.jobId || !state.jobRunning) return;
   state.jobRunning = false;
@@ -489,6 +554,10 @@ async function handleTerminalJob(job) {
   }
 }
 
+/**
+ * 优先用 SSE 监听任务。断线后主动查询一次快照，已结束则收尾，否则一秒后重连。
+ * 每个回调捕获自己的 watchedJobId，旧连接不得更改后来创建任务的界面。
+ */
 function watchJob() {
   if (!state.jobId) return;
   if (state.jobStream) state.jobStream.close();
@@ -517,6 +586,8 @@ function watchJob() {
       if (["completed", "failed", "cancelled"].includes(job.status)) {
         await handleTerminalJob(job);
       } else {
+        // SSE 断线后浏览器自动重连的时机不可控；这里先主动查询一次快照，若任务
+        // 仍在运行，则固定一秒后由 watchJob 重建 SSE 连接继续跟进进度。
         state.jobTimer = setTimeout(watchJob, 1000);
       }
     } catch (error) {
@@ -526,12 +597,14 @@ function watchJob() {
   };
 }
 
+/** 只提交取消意图；实际终态继续由 SSE/状态查询确认，不立即假设进程已退出。 */
 async function cancelJob() {
   if (!state.jobId) return;
   await api(`/api/jobs/${state.jobId}/cancel`, {method: "POST"});
   toast("已请求停止任务");
 }
 
+/** 缓存完整配置并填入当前表单可编辑的录制/编码选项。 */
 async function loadSettings() {
   state.settings = await api("/api/settings");
   $("encoderInput").value = state.settings.encoder;
@@ -541,6 +614,7 @@ async function loadSettings() {
   $("qualityInput").value = state.settings.recording.quality;
 }
 
+/** 在完整配置的副本上修改表单字段，以保留界面未展示的其他配置项。 */
 async function saveSettings() {
   if (!state.settings) return;
   const data = structuredClone(state.settings);
@@ -558,6 +632,7 @@ async function saveSettings() {
   });
 }
 
+/** 查询环境摘要和各编码器可用原因；手动重检测时传 refresh=true 绕过探测缓存。 */
 async function loadSystem(refresh = false) {
   const data = await api(`/api/system${refresh ? "?refresh=true" : ""}`);
   const caps = data.capabilities;
@@ -569,8 +644,13 @@ async function loadSystem(refresh = false) {
   ).join("") : escapeHtml(data.capability_error || "未找到 FFmpeg");
 }
 
+/**
+ * 启动时集中绑定一次事件：列表用委托，固定控件直接绑定；编辑输入维护版本号，
+ * 页面关闭和工作区切换共用未保存状态，防止不经确认丢失人工编辑。
+ */
 function bind() {
   let searchTimer = null;
+  // 输入停止 150 毫秒后再过滤，连续键入不会为每个字符重建整个卡片网格。
   $("searchInput").addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -638,6 +718,7 @@ function bind() {
   });
 }
 
+/** DOM 已由文末 script 前的 HTML 建立；绑定交互后并行加载三个独立数据源。 */
 async function boot() {
   bind();
   try {

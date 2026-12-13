@@ -1,0 +1,347 @@
+"""曲库、异步切谱与后台导出。桌面进程不启动 HTTP 服务。"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import math
+from pathlib import Path
+from time import monotonic
+from urllib.parse import quote
+
+from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property,
+                            QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import QDesktopServices, QImage
+
+from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video
+from ..simai_parser import parse_maidata
+from ..song_library import PROJECT_ROOT
+from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
+from ..web_jobs import JobManager
+from .live import LiveViewer
+from .playfield import Preview
+
+
+def file_url(path: Path | None) -> str:
+    return QUrl.fromLocalFile(str(path)).toString(QUrl.FullyEncoded) if path else ""
+
+
+def load_chart(root: Path, key: str, requested: int):
+    """先在工作线程一次性建好两张图，返回给 Qt 的只有只读数据和本地媒体地址。"""
+    from ..export_player import _read_offset, player_scene
+
+    folder = _safe_song(root, quote(key, safe=""))
+    song = parse_maidata(str(folder / "maidata.txt"))
+    charts = {n: c for n, c in song.charts.items() if c.notes}
+    if not charts:
+        raise ValueError("这首歌没有可显示的谱面")
+    difficulty = requested if requested in charts else default_target_difficulties(charts)[0]
+    chart = charts[difficulty]
+    tempos = [value for _, value in chart.bpm_timeline] or [song.bpm]
+    low, high = min(tempos), max(tempos)
+    duration = int(max(n.time_sec + n.duration_sec for n in chart.notes))
+    track = folder / "track.mp3"
+    video = find_preview_video(str(folder), difficulty)
+    cover = _cover_path(folder)
+    video_offset, _ = _read_offset(folder, difficulty)
+    info = {
+        "key": key, "title": song.title or key, "artist": song.artist,
+        "cover": file_url(cover), "designer": chart.designer,
+        "difficulty": difficulty, "level": chart.level, "bpm": song.bpm,
+        "difficultyName": difficulty_name(difficulty),
+        "bpmRange": f"{low:g}" if math.isclose(low, high) else f"{low:g} – {high:g}",
+        "chartDuration": f"{duration // 60}:{duration % 60:02d}",
+        "genre": song.genre, "version": song.version,
+        "charts": [{"number": n, "name": difficulty_name(n), "level": c.level}
+                   for n, c in sorted(charts.items())],
+        "track": file_url(track) if track.is_file() else "",
+        "video": file_url(folder / video) if video else "",
+        "firstMs": song.first_offset * 1000, "videoMs": video_offset * 1000,
+        "notes": len(chart.notes),
+    }
+    preview = Preview.prepare(chart.notes)
+    if cover:
+        image = QImage(str(cover))
+        if not image.isNull():
+            side = min(image.width(), image.height())
+            preview.cover = image.copy((image.width()-side)//2, (image.height()-side)//2, side, side)
+    try:
+        manifest, scene = player_scene(folder, song, difficulty, live=True)
+        info["measureCount"] = len(manifest["timing"]["measure_boundaries"])
+    except (ValueError, TypeError, LookupError, OSError, ArithmeticError) as exc:
+        # 允许用户打开编辑器修复拍号/扫键文件，圆形谱面与原曲仍然可用。
+        info["stripError"] = str(exc)
+        manifest, scene = {}, {}
+    return info, preview, manifest, scene
+
+
+class Library(QAbstractListModel):
+    """只为 GridView 已实例化的卡片获取封面路径。"""
+    roles = {257: b"songKey", 258: b"songName", 259: b"artistName", 260: b"artwork",
+             261: b"songBpm", 262: b"badges"}
+
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+        self.rows, self.all_rows, self.covers = [], [], {}
+        self.query = ""
+
+    def roleNames(self):
+        return self.roles
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        song = self.rows[index.row()]
+        key = song["id"]
+        if role == 257:
+            return key
+        if role == 258:
+            return song.get("title") or key
+        if role == 259:
+            return song.get("artist", "")
+        if role == 260:
+            if key not in self.covers:
+                try:
+                    self.covers[key] = file_url(_cover_path(self.root / key))
+                except OSError:
+                    self.covers[key] = ""
+            return self.covers[key]
+        if role == 261:
+            value = song.get("bpm") or "—"
+            return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+        if role == 262:
+            return song.get("difficulties", [])
+
+    def replace(self, rows):
+        self.all_rows = rows
+        self.search(self.query)
+
+    @Slot(str)
+    def search(self, text):
+        query = text.strip().casefold()
+        rows = [r for r in self.all_rows if not query or any(
+            query in str(r.get(k, "")).casefold() for k in ("id", "title", "artist")
+        )]
+        n = len(self.rows)
+        if query == self.query and n < len(rows) and rows[:n] == self.rows:
+            self.beginInsertRows(QModelIndex(), n, len(rows) - 1)
+            self.rows = rows
+            self.endInsertRows()
+        else:
+            self.beginResetModel()
+            self.rows = rows
+            self.query = query
+            self.endResetModel()
+
+    @Slot(str, result=int)
+    def indexOf(self, key):
+        return next((i for i, r in enumerate(self.rows) if r["id"] == key), -1)
+
+    @Slot(int, result=str)
+    def keyAt(self, index):
+        return self.rows[index]["id"] if 0 <= index < len(self.rows) else ""
+
+
+class Workspace(QObject):
+    stateChanged = Signal()
+    songChanged = Signal()
+    jobChanged = Signal()
+    notice = Signal(str)
+    _catalogReady = Signal(object, bool, str)
+    _chartReady = Signal(int, object, str)
+    previewReady = Signal(object)
+    sceneReady = Signal(object, object)
+
+    def __init__(self, root: Path, parent=None):
+        super().__init__(parent)
+        self.root = root.resolve()
+        self.library = Library(self.root, self)
+        self.live = LiveViewer(self.root, self)
+        self.catalog = _SongCatalogIndex(self.root)
+        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="desktop")
+        self._jobs = JobManager(PROJECT_ROOT)
+        self._job = self._pending = self._handoff = None
+        self._snapshot, self._song = {}, {}
+        self._key = self._error = ""
+        self._scanning = self._loading = self._closed = False
+        self._revision = 0
+        self._timer = QTimer(self, interval=240)
+        self._timer.timeout.connect(self._poll)
+        self._catalogReady.connect(self._catalog)
+        self._chartReady.connect(self._chart)
+
+    scanning = Property(bool, lambda self: self._scanning, notify=stateChanged)
+    loading = Property(bool, lambda self: self._loading, notify=stateChanged)
+    errorText = Property(str, lambda self: self._error, notify=stateChanged)
+    selected = Property(str, lambda self: self._key, notify=stateChanged)
+    song = Property("QVariantMap", lambda self: self._song, notify=songChanged)
+    job = Property("QVariantMap", lambda self: self._snapshot, notify=jobChanged)
+    exporting = Property(bool, lambda self: self._snapshot.get("status") in ("queued", "running"),
+                         notify=jobChanged)
+
+    @Slot(bool)
+    def scan(self, refresh=False):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.library.covers.clear()
+        self.stateChanged.emit()
+
+        def batch(rows):
+            if self._closed:
+                raise InterruptedError()
+            self._catalogReady.emit(rows, False, "")
+
+        def scan():
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                rows = self.catalog.get(refresh=refresh, on_batch=batch if not refresh else None)
+                self._catalogReady.emit(rows, True, "")
+            except Exception as exc:
+                self._catalogReady.emit([], True, str(exc))
+        self._pool.submit(scan)
+
+    @Slot(object, bool, str)
+    def _catalog(self, rows, done, error):
+        if self._closed:
+            return
+        self._scanning = not done
+        if error:
+            self._error = error
+            self.notice.emit(error)
+        else:
+            self.library.replace(rows)
+            # 曲库首页不预选歌曲，用户打开卡片后才加载音轨、启动预览。
+            if done and (not rows or self._key and not any(r["id"] == self._key for r in rows)):
+                self._revision += 1
+                self._key = self._error = ""
+                self._loading = False
+                self._set_song({}, None, {}, {})
+            elif done and self._key and not self._loading and self._error:
+                self.select(self._key, 0)
+        self.stateChanged.emit()
+
+    @Slot(str, int)
+    def select(self, key, difficulty):
+        if not key:
+            return
+        if self._pending:
+            self._pending.cancel()
+        self._revision += 1
+        revision = self._revision
+        self._key, self._loading, self._error = key, True, ""
+        self.stateChanged.emit()
+
+        def load():
+            try:
+                result = load_chart(self.root, key, difficulty)
+                self._chartReady.emit(revision, result, "")
+            except Exception as exc:
+                self._chartReady.emit(revision, None, str(getattr(exc, "detail", exc)))
+        self._pending = self._pool.submit(load)
+
+    @Slot(int, object, str)
+    def _chart(self, revision, result, error):
+        if self._closed or revision != self._revision:
+            return
+        self._loading, self._error = False, error
+        self._set_song(*(result or ({}, None, {}, {})))
+        self.stateChanged.emit()
+
+    def _set_song(self, info, preview, manifest, scene):
+        self._song = info
+        self.previewReady.emit(preview)
+        self.sceneReady.emit(manifest, scene)
+        self.songChanged.emit()
+
+    @Slot()
+    def reload(self):
+        if self._song:
+            self.select(self._song["key"], self._song["difficulty"])
+
+    @Slot()
+    def export(self):
+        if self._closed or self.exporting or self._loading or not self._song:
+            return
+        # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
+        self._job = None
+        self._started = monotonic()
+        self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName")}
+        self._snapshot.update(song=self._song["key"], status="queued", step="正在关闭实时预览")
+        self.jobChanged.emit()
+        self._handoff = self.live.before_recording()
+        self._timer.start()
+        self._poll()
+
+    def _poll(self):
+        if self._job is None:
+            if not self._handoff.done():
+                return
+            try:
+                self._handoff.result()
+                folder = _safe_song(self.root, quote(self._snapshot["song"], safe=""))
+                self._job = self._jobs.submit(folder, self._snapshot["difficulty"], movie=True)
+            except Exception as exc:
+                self._timer.stop()
+                self._snapshot.update(status="failed", error=str(exc))
+                self.jobChanged.emit()
+                return
+        snapshot = self._job.to_dict()
+        for key in ("title", "cover", "difficultyName"):
+            snapshot[key] = self._snapshot[key]
+        snapshot["elapsed"] = int(monotonic() - self._started)
+        snapshot["stopping"] = self._snapshot.get("stopping", False)
+        snapshot["logs"] = snapshot["logs"][-80:]
+        if snapshot == self._snapshot:
+            return
+        self._snapshot = snapshot
+        if not self.exporting:
+            self._timer.stop()
+        self.jobChanged.emit()
+        if snapshot["status"] == "completed":
+            self.notice.emit(f'{snapshot["title"]} · 节奏解析视频已导出')
+        elif snapshot["status"] == "failed":
+            self.notice.emit("视频导出失败，请查看详情")
+
+    @Slot()
+    def cancel(self):
+        if not self.exporting or self._snapshot.get("stopping"):
+            return
+        if self._job is None:
+            self._timer.stop()
+            self._snapshot.update(status="cancelled")
+        else:
+            self._snapshot.update(stopping=True)
+            self._pool.submit(self._jobs.cancel, self._job.id)
+        self.jobChanged.emit()
+
+    @Slot()
+    def openMovie(self):
+        if self._snapshot.get("status") != "completed":
+            return
+        path = Path(self._snapshot.get("moviePath") or "")
+        if not path.is_file() or path.suffix.lower() != ".mp4":
+            self.notice.emit("未找到导出的视频，请重新导出")
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.notice.emit("无法播放视频，请打开输出目录")
+
+    @Slot(str)
+    def openFolder(self, which):
+        path = self.root
+        if which == "output" and self._snapshot.get("moviePath"):
+            path = Path(self._snapshot["moviePath"]).parent
+        elif which == "song" and self._song:
+            path = self.root / self._song["key"]
+        if not path.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.notice.emit("无法打开目录")
+
+    @Slot()
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self._timer.stop()
+            self.live.close()
+            self._jobs.shutdown()
+            self._pool.shutdown(wait=True, cancel_futures=True)

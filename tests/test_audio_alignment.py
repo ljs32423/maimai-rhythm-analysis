@@ -1,3 +1,9 @@
+"""验证音频相关性对齐的偏移方向、数值精度，以及默认处理难度的选择。
+
+被测对象为 mra.align_audio：对齐精度用例用固定随机种子合成非平稳包络音频，
+保证可复现且无需真实歌曲素材；默认难度用例通过 mock 替换文件发现与对齐流程，
+只检查 CLI 传入的难度编号。"""
+
 import unittest
 from unittest import mock
 import sys
@@ -9,16 +15,24 @@ from mra.align_audio import estimate_track_offset
 
 
 class AudioAlignmentTests(unittest.TestCase):
+    """用固定随机种子的合成音频提供可重复的对齐基准，无需真实歌曲素材。
+
+    覆盖 estimate_track_offset 的偏移方向与数值精度，以及 align_audio.main 在
+    未指定难度时对 MASTER / Re:MASTER 的默认选择行为。"""
+
     def test_full_track_correlation_finds_preview_lead_in(self):
+        """预览音轨前插 1.37 秒静音后，相关性对齐应恢复同方向的正偏移且置信度足够高。"""
         sr = 1000
         rng = np.random.default_rng(42)
         seconds = 35
         time = np.arange(sr * seconds) / sr
         envelope = 0.25 + 0.55 * (np.sin(time * 0.71) ** 2)
         envelope += 0.2 * (np.sin(time * 0.137 + 0.4) ** 2)
+        # 非平稳包络让不同时间位置可区分，避免均匀噪声的响度曲线缺少对齐特征。
         track = (rng.normal(size=len(time)) * envelope).astype(np.float32)
 
         expected_offset = 1.37
+        # 视频音轨前插入静音：预览比原曲晚 1.37 秒开始，应得到同方向的正偏移。
         lead = np.zeros(int(sr * expected_offset), dtype=np.float32)
         video = np.concatenate([lead, track, np.zeros(sr, dtype=np.float32)])
         video += rng.normal(scale=0.02, size=len(video)).astype(np.float32)
@@ -28,6 +42,7 @@ class AudioAlignmentTests(unittest.TestCase):
         self.assertGreater(confidence, 0.5)
 
     def test_default_cli_prefers_master_and_remaster_when_available(self):
+        """CLI 未给 -diff 时只对可用的 MASTER(5) 与 Re:MASTER(6) 调用 align_song，成功退出码为 0。"""
         with mock.patch.object(sys, "argv", ["align_audio.py"]), \
              mock.patch.object(align_audio, "find_song_dirs", return_value=[("song", "song")]), \
              mock.patch.object(

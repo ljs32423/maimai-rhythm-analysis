@@ -1,3 +1,16 @@
+<#
+.SYNOPSIS
+组装用于完整发行包的 Windows x64 嵌入式 Python 运行时。
+.DESCRIPTION
+校验固定版本下载包的 SHA-256，安装固定版本二进制依赖，再检查关键模块能否导入。
+构建机需有同一主次版本的 Python；运行时目标必须位于项目 .tools/python 下。
+.PARAMETER PythonVersion
+要下载的 Python 完整版本号，需与 PythonSha256 对应。
+.PARAMETER PythonSha256
+嵌入式 ZIP 的预期摘要，缓存文件与新下载文件都必须通过校验。
+.PARAMETER Destination
+运行时目标目录，默认为 .tools/python/<版本>；已有目录将被重新构建。
+#>
 [CmdletBinding()]
 param(
     [string]$PythonVersion = "3.12.10",
@@ -13,6 +26,7 @@ if (-not $Destination) {
     $Destination = Join-Path $pythonRoot $PythonVersion
 }
 $runtimeRoot = [System.IO.Path]::GetFullPath($Destination)
+# 先规范化绝对路径并检查目录边界，防止重建时清理到其他位置。
 if (-not $runtimeRoot.StartsWith(
         $pythonRoot + [System.IO.Path]::DirectorySeparatorChar,
         [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -25,6 +39,7 @@ if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) {
 }
 
 $buildPython = (Get-Command python -ErrorAction Stop).Source
+# 依赖由构建机 pip 安装到目标目录，主次版本一致才能使用匹配的二进制轮子。
 $buildVersion = & $buildPython -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
 $expectedSeries = ($PythonVersion -split '\.')[0..1] -join '.'
 if ($buildVersion.Trim() -ne $expectedSeries) {
@@ -38,6 +53,7 @@ $archive = Join-Path $cacheRoot $archiveName
 $download = "$archive.download"
 $downloadUrl = "https://www.python.org/ftp/python/$PythonVersion/$archiveName"
 
+# .download 后缀隔离未完成下载，只有摘要匹配后才升级为可复用缓存。
 if (Test-Path -LiteralPath $archive -PathType Leaf) {
     $cachedHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     if ($cachedHash -ne $PythonSha256) {
@@ -73,11 +89,13 @@ if (Test-Path -LiteralPath $runtimeRoot) {
 New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
 Expand-Archive -LiteralPath $archive -DestinationPath $runtimeRoot -Force
 
+# 嵌入式 Python 默认隔离搜索路径；显式加入依赖目录并启用 sitecustomize。
 $pth = Get-ChildItem -LiteralPath $runtimeRoot -Filter "python*._pth" |
     Select-Object -First 1
 if (-not $pth) {
     throw "嵌入式 Python 中没有找到 ._pth 文件"
 }
+# 先剔除旧 _pth 里已有的路径与 site 行（含注释形式），再统一追加，避免重复。
 $pthLines = Get-Content -LiteralPath $pth.FullName |
     Where-Object { $_ -notin @("#import site", "# import site", "import site", ".", "Lib", "Lib\site-packages") }
 $pthLines += "."
@@ -86,6 +104,7 @@ $pthLines += "Lib\site-packages"
 $pthLines += "import site"
 Set-Content -LiteralPath $pth.FullName -Value $pthLines -Encoding ASCII
 
+# 只接受预编译二进制包，避免在发布构建中引入额外的本地编译工具链。
 $sitePackages = Join-Path $runtimeRoot "Lib\site-packages"
 New-Item -ItemType Directory -Path $sitePackages -Force | Out-Null
 & $buildPython -m pip install `
@@ -102,8 +121,9 @@ $siteCustomizeSource = Join-Path $project "tools\runtime_sitecustomize.py"
 Copy-Item -LiteralPath $siteCustomizeSource `
     -Destination (Join-Path $sitePackages "sitecustomize.py") -Force
 
+# 使用刚组装的解释器验证，而非构建机的解释器，才能发现打包时遗漏的依赖。
 $runtimePython = Join-Path $runtimeRoot "python.exe"
-& $runtimePython -c "import fastapi, matplotlib, numpy, scipy, uvicorn; print('runtime imports ok')"
+& $runtimePython -c "import fastapi, matplotlib, numpy, scipy, uvicorn; from PySide6 import QtCore, QtGui, QtQuick, QtQml, QtQuickControls2, QtMultimedia; print('runtime imports ok')"
 if ($LASTEXITCODE -ne 0) {
     throw "嵌入式 Python 导入验证失败，退出码 $LASTEXITCODE"
 }
