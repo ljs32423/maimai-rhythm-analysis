@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Dialogs as Dialogs
 
 ApplicationWindow {
     id: win
@@ -17,7 +18,8 @@ ApplicationWindow {
     property bool forceExit: false
     property bool wasMax: false
     readonly property var song: desk.song
-    readonly property bool blocked: editorDialog.visible || settingsDialog.visible || exports.visible || confirmQuit.visible
+    readonly property bool blocked: editorDialog.visible || settingsDialog.visible || exports.visible
+                                    || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
     function openSong(key) {
@@ -69,6 +71,11 @@ ApplicationWindow {
     Connections {
         target: desk
         function onNotice(text) { win.tell(text) }
+        function onOverwriteRequested(folder, path) {
+            confirmOverwrite.folder = folder
+            confirmOverwrite.path = path
+            confirmOverwrite.open()
+        }
     }
 
     LibraryPage {
@@ -92,7 +99,10 @@ ApplicationWindow {
         onHome: win.home(false)
         onSkip: step => win.skip(step)
         onEdit: tab => editorDialog.show(win.song.key,win.song.difficulty,win.song.title,tab)
-        onShowExport: exports.open()
+        onShowExport: chooseFolder => {
+            if (chooseFolder) exportFolder.active = true
+            else exports.open()
+        }
         onMessage: text => win.tell(text)
     }
     Rectangle {
@@ -120,7 +130,57 @@ ApplicationWindow {
     }
     EditorDialog { id: editorDialog; objectName: "editorDialog"; onSaved: desk.reload() }
     SettingsDialog { id: settingsDialog; objectName: "settingsDialog" }
-    ExportDialog { id: exports; sameChart: stage.sameChart }
+    ExportDialog {
+        id: exports
+        sameChart: stage.sameChart
+        onChooseFolder: exportFolder.active = true
+    }
+    // 每次新建选择框，让 Qt 用上次的导出目录初始化，而非上次浏览后取消的目录。
+    Loader {
+        id: exportFolder
+        active: false
+        onLoaded: item.open()
+        sourceComponent: Dialogs.FolderDialog {
+            objectName: "exportFolderDialog"
+            title: "选择视频导出目录"
+            currentFolder: desk.exportFolder()
+            acceptLabel: "导出到此目录"
+            rejectLabel: "取消"
+            onRejected: exportFolder.active = false
+            onAccepted: {
+                if (desk.export(selectedFolder, false)) exports.open()
+                exportFolder.active = false
+            }
+        }
+    }
+    Popup {
+        id: confirmOverwrite
+        objectName: "confirmOverwrite"
+        property url folder
+        property string path
+        anchors.centerIn: parent; padding: 22; width: 480; modal: true; focus: true
+        background: Rectangle { color: "#19202c"; radius: 12; border.color: "#364052" }
+        contentItem: ColumnLayout {
+            spacing: 16
+            Ink { text: "已有同名视频，要覆盖吗？"; font.pixelSize: 16; font.bold: true }
+            Ink {
+                Layout.fillWidth: true
+                text: confirmOverwrite.path; color: "#c6d4e5"
+                wrapMode: Text.WrapAnywhere; elide: Text.ElideNone
+            }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                ActionButton { text: "取消"; onClicked: confirmOverwrite.close() }
+                ActionButton {
+                    text: "覆盖并导出"; highlighted: true
+                    onClicked: {
+                        confirmOverwrite.close()
+                        if (desk.export(confirmOverwrite.folder, true)) exports.open()
+                    }
+                }
+            }
+        }
+    }
     Popup {
         id: confirmQuit
         anchors.centerIn: parent; padding: 22; modal: true; focus: true

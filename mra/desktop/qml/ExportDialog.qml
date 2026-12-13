@@ -10,6 +10,7 @@ Popup {
     width: 520; padding: 24
     modal: true; focus: true
     required property bool sameChart
+    signal chooseFolder()
     readonly property var job: desk.job
     readonly property bool running: desk.exporting
     readonly property bool completed: job.status === "completed"
@@ -78,7 +79,11 @@ Popup {
                     height: parent.height; color: "#65e6cc"; radius: 3
                 }
             }
-            Ink { text: "后台录制整首曲目，只保存最终 MP4。"; color: "#a3afc2" }
+            Ink {
+                Layout.fillWidth: true
+                text: "导出到 " + panel.job.outputDir
+                color: "#a3afc2"; elide: Text.ElideMiddle
+            }
         }
         ScrollView {
             visible: panel.completed || panel.failed
@@ -107,7 +112,7 @@ Popup {
                 enabled: !desk.loading
                 text: panel.failed ? "重试" : "重新导出"
                 highlighted: !panel.completed
-                onClicked: desk.export()
+                onClicked: panel.chooseFolder()
             }
             Item { Layout.fillWidth: true }
             ActionButton {

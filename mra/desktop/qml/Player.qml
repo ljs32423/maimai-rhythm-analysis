@@ -192,7 +192,7 @@ Item {
     readonly property var stripModel: strip
     readonly property var clockSource: media
     signal home()
-    signal showExport()
+    signal showExport(bool chooseFolder)
 
     // 分析页只显示正方形谱面。窗口大小变化时只调整 DWM 目标区域。
     Item {
@@ -290,10 +290,7 @@ Item {
                     readonly property bool failed: player.sameChart && desk.job.status === "failed"
                     text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
                     flat: true; glyph: "download"; font.pixelSize: 12
-                    onClicked: {
-                        if (!player.exporting && !ready && !failed) desk.export()
-                        player.showExport()
-                    }
+                    onClicked: player.showExport(!player.exporting && !ready && !failed)
                 }
                 ActionButton {
                     objectName: "sourceButton"

@@ -5,14 +5,13 @@ from contextlib import closing
 import json
 import math
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 from fractions import Fraction
 
 import numpy as np
 
-from .difficulty import difficulty_file_stem, difficulty_output_dir
+from .difficulty import movie_path
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
 from .movie_audio import prepare_audio
 from .movie_capture import live_frames
@@ -40,14 +39,6 @@ def probe_video(path: Path) -> dict:
     if result.returncode:
         raise ValueError(f"无法读取视频 {path.name}，{result.stderr.strip()[-300:]}")
     return json.loads(result.stdout)
-
-
-def movie_path(song_dir: Path, difficulty: int, title: str) -> Path:
-    """保留原有的成片目录和文件名。标题中允许有日文、空格及全角符号。"""
-    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title or song_dir.name)
-    title = " ".join(title.split())[:70].strip(" .") or "未命名"
-    name = f"【maimai节奏解析】{title} {difficulty_file_stem(difficulty)}.mp4"
-    return difficulty_output_dir(song_dir, difficulty) / "movie" / name
 
 
 def _command(ffmpeg, codec, audio, output, duration):
@@ -125,7 +116,7 @@ def _verify(path, frames):
         raise _EncodingError("成片音轨缺失或音画时长不一致")
 
 
-def export_movie(song_dir: Path, difficulty: int, progress) -> Path:
+def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None) -> Path:
     """仅写入待校验的成片，校验成功后原子替换旧文件。"""
     from PySide6.QtGui import QGuiApplication
     from .export_player import player_scene
@@ -149,7 +140,7 @@ def export_movie(song_dir: Path, difficulty: int, progress) -> Path:
     manifest, scene = player_scene(song_dir, song, difficulty, live=True)
     strip = MovieStrip(manifest, scene, WIDTH, STRIP_HEIGHT)
     measures = len(manifest["timing"]["measure_boundaries"])
-    target = movie_path(song_dir, difficulty, song.title)
+    target = movie_path(song_dir, difficulty, song.title, output_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.gettempdir())
     if tmp.stat().st_dev != target.parent.stat().st_dev:

@@ -13,6 +13,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="导出完整节奏解析视频")
     parser.add_argument("--song-dir", type=Path, required=True)
     parser.add_argument("--difficulty", type=int, required=True)
+    parser.add_argument("--output-dir", type=Path, help="直接保存解析视频的文件夹")
     parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # 兼容旧命令，每次均直录
     args = parser.parse_args(argv)
     song_dir = args.song_dir.resolve()
@@ -21,7 +22,7 @@ def main(argv=None) -> int:
         emit("progress", value=value, step=message)
 
     try:
-        result = export_movie(song_dir, args.difficulty, progress)
+        result = export_movie(song_dir, args.difficulty, progress, output_dir=args.output_dir)
         emit("completed", moviePath=str(result.resolve()))
         return 0
     except Exception as exc:

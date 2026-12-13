@@ -18,6 +18,7 @@
 """
 
 from pathlib import Path
+import re
 
 # --- 难度编号 → 显示名称 ---
 # 编号来自 simai 格式的 &lv_N= 字段，N 的取值范围 1-7
@@ -72,6 +73,17 @@ def analysis_html_path(song_dir: str | Path, difficulty_id: int) -> Path:
 def preview_video_path(song_dir: str | Path, difficulty_id: int, extension: str = ".mp4") -> Path:
     """构造新结构下的预览视频路径；extension 需包含开头的点。"""
     return difficulty_output_path(song_dir, difficulty_id, "video", f"preview{extension}")
+
+
+def movie_path(song_dir: str | Path, difficulty: int, title: str,
+               output_dir: str | Path | None = None) -> Path:
+    """直接保存到选定目录，未指定时沿用曲库中的默认位置。仅构造路径。"""
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title or Path(song_dir).name)
+    title = " ".join(title.split())[:70].strip(" .") or "未命名"
+    name = f"【maimai节奏解析】{title} {difficulty_file_stem(difficulty)}.mp4"
+    if output_dir is not None:
+        return Path(output_dir) / name
+    return difficulty_output_path(song_dir, difficulty, "movie", name)
 
 
 def offset_file_path(song_dir: str | Path, difficulty_id: int) -> Path:

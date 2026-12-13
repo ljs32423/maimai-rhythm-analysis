@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -15,6 +15,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
+from mra.difficulty import movie_path
 from mra.web_jobs import AnalysisJob
 
 
@@ -31,6 +32,8 @@ class MovieDesktopTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.folder = self.root / "歌曲 %20 #1"
         self.folder.mkdir()
+        self.output = self.root / "解析视频 %20 #2"
+        self.output.mkdir()
         (self.folder / "maidata.txt").write_text(
             "&title=录制测试\n&wholebpm=120\n&lv_5=13+\n&inote_5=(120){4}1,2,3,E\n"
             "&lv_4=11\n&inote_4=(120){4}4,5,6,E\n", encoding="utf-8")
@@ -58,6 +61,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.wait_for(lambda: self.ws.live.ready)
         self.export = self.win.findChild(QQuickItem, "export")
         self.dialog = self.win.findChild(QObject, "exportDialog")
+        self.confirm = self.win.findChild(QObject, "confirmOverwrite")
 
     def dispose_window(self):
         self.win.close()
@@ -76,31 +80,58 @@ class MovieDesktopTests(unittest.TestCase):
             loop.exec()
         self.assertTrue(predicate(), f"等待操作超时 {self.ws.errorText} {self.ws.job}")
 
-    def click(self, name):
-        for item in self.dialog.findChildren(QQuickItem):
+    def click(self, name, dialog=None):
+        for item in (dialog or self.dialog).findChildren(QQuickItem):
             if item.isVisible() and item.isEnabled() and item.property("text") == name and hasattr(item, "clicked"):
                 item.clicked.emit()
                 return
         self.fail(f"找不到可用按钮 {name}")
 
-    def test_one_click_movie_can_be_left_in_background_and_opened(self):
+    @property
+    def picker(self):
+        return next((dialog for dialog in self.win.findChildren(QObject, "exportFolderDialog")
+                     if dialog.property("visible")), None)
+
+    def choose(self, output):
+        picker = self.picker
+        self.assertIsNotNone(picker)
+        picker.setProperty("selectedFolder", QUrl.fromLocalFile(str(output)))
+        picker.accept()
+
+    def test_dismiss_or_invalid_directory_keeps_preview(self):
+        self.export.clicked.emit()
+        self.assertIsNotNone(self.picker)
+        self.assertTrue(self.win.property("blocked"))
+        self.assertFalse(self.dialog.property("visible"))
+        self.picker.reject()
+        self.assertFalse(self.win.property("blocked"))
+        self.assertFalse(self.ws.export(QUrl(), False))
+        self.assertFalse(self.ws.export(QUrl.fromLocalFile(str(self.output / "missing")), False))
+        self.assertEqual(self.ws.job, {})
+        self.assertTrue(self.ws.live.ready)
+        self.viewer.close.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_movie_in_selected_directory_can_be_left_in_background_and_opened(self):
         player = self.win.findChild(QQuickItem, "player")
         self.wait_for(lambda: self.win.findChild(QObject, "media").property("seekable"))
         player.jump(1200)
         player.setProperty("rate", .75)
         self.wait_for(lambda: not self.ws.live.busy)
         self.export.clicked.emit()
+        self.choose(self.output)
         self.wait_for(lambda: self.ws.job.get("step") == self.job.step)
         self.assertTrue(self.viewer.close.called)
         self.assertFalse(self.ws.live.ready)
         self.assertTrue(self.dialog.property("running"))
         self.assertEqual(self.ws.job["progress"], .65)
+        self.assertEqual(self.ws.job["outputDir"], str(self.output))
         self.click("在后台继续")
         self.assertFalse(self.dialog.property("visible"))
         self.export.clicked.emit()
-        self.submit.assert_called_once_with(self.folder, 5, movie=True)
-        video = self.folder / "outputs" / "MASTER" / "解析 #1.mp4"
-        video.parent.mkdir(parents=True)
+        self.assertIsNone(self.picker)
+        self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output)
+        video = movie_path(self.folder, 5, self.ws.song["title"], output_dir=self.output)
         video.write_bytes(b"mp4")
         self.job.movie_path = str(video)
         self.job.status = "completed"
@@ -108,6 +139,14 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertEqual(self.viewer.play.call_args.args[2:4], (1200, .75))
         self.assertEqual(self.export.property("text"), "查看成片")
         self.assertEqual(self.dialog.findChild(QObject, "exportDetails").property("text"), str(video))
+        self.click("重新导出")
+        self.assertEqual(Path(self.picker.property("currentFolder").toLocalFile()), self.output)
+        self.choose(self.output)
+        self.assertTrue(self.confirm.property("visible"))
+        self.assertEqual(self.confirm.property("path"), str(video))
+        self.click("取消", self.confirm)
+        self.assertEqual(self.ws.job["status"], "completed")
+        self.assertTrue(self.dialog.property("visible"))
         with patch("mra.desktop.workspace.QDesktopServices.openUrl") as launch:
             self.click("播放视频")
             self.export.clicked.emit()
@@ -116,11 +155,25 @@ class MovieDesktopTests(unittest.TestCase):
                              [video, video.parent])
         self.submit.assert_called_once()
 
+    def test_existing_file_requires_confirmation_before_handoff(self):
+        video = movie_path(self.folder, 5, self.ws.song["title"], output_dir=self.output)
+        video.write_bytes(b"old")
+        self.export.clicked.emit()
+        self.choose(self.output)
+        self.assertTrue(self.confirm.property("visible"))
+        self.viewer.close.assert_not_called()
+        self.submit.assert_not_called()
+        self.click("覆盖并导出", self.confirm)
+        self.wait_for(lambda: self.submit.called)
+        self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output)
+        self.assertEqual(video.read_bytes(), b"old")
+
     def test_release_is_nonblocking_and_can_be_cancelled_before_submit(self):
         allow = Event()
         self.addCleanup(allow.set)
         self.viewer.close.side_effect = lambda: allow.wait(5)
         self.export.clicked.emit()
+        self.choose(self.output)
         self.assertTrue(self.ws.exporting)
         self.click("停止导出")
         self.assertEqual(self.ws.job["status"], "cancelled")
@@ -131,11 +184,16 @@ class MovieDesktopTests(unittest.TestCase):
     def test_submit_failure_retry_and_cancel_restore_viewer(self):
         self.submit.side_effect = [RuntimeError("无法启动录制"), self.job]
         self.export.clicked.emit()
+        self.choose(self.output)
         self.wait_for(lambda: self.ws.live.ready)
         self.assertEqual(self.ws.job["status"], "failed")
         self.assertEqual(self.dialog.findChild(QObject, "exportDetails").property("text"), "无法启动录制")
         self.click("重试")
+        other = self.root / "其他目录"
+        other.mkdir()
+        self.choose(other)
         self.wait_for(lambda: self.ws.job["status"] == "running")
+        self.submit.assert_called_with(self.folder, 5, movie=True, output_dir=other)
         self.click("停止导出")
         self.wait_for(lambda: self.cancel.called)
         self.cancel.assert_called_once_with(self.job.id)
@@ -145,12 +203,13 @@ class MovieDesktopTests(unittest.TestCase):
 
     def test_changing_difficulty_does_not_redirect_movie_or_restart_viewer(self):
         self.export.clicked.emit()
+        self.choose(self.output)
         self.click("在后台继续")
         self.ws.select(self.folder.name, 4)
         self.wait_for(lambda: not self.ws.loading and self.ws.job["status"] == "running")
         self.assertEqual(self.ws.job["difficultyName"], "MASTER")
         self.assertFalse(self.ws.live.ready)
-        self.submit.assert_called_once_with(self.folder, 5, movie=True)
+        self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output)
         self.job.status = "failed"
         self.job.error = "录制失败"
         self.wait_for(lambda: self.ws.live.ready)

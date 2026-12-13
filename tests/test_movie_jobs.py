@@ -18,6 +18,7 @@ class MovieQueueTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.song = Path(temp.name).resolve() / "歌曲 #1"
         self.song.mkdir()
+        self.output = self.song.parent / "视频 投稿 #2"
         self.manager = JobManager(Path.cwd())
         self.addCleanup(self.manager.shutdown)
 
@@ -38,6 +39,7 @@ class MovieQueueTests(unittest.TestCase):
         self.assertIn("mra.movie_job", cmd)
         self.assertEqual(cmd[cmd.index("--song-dir") + 1], str(self.song))
         self.assertEqual(cmd[cmd.index("--difficulty") + 1], "6")
+        self.assertNotIn("--output-dir", cmd)
         self.assertNotIn("--charts-only", cmd)
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.progress, 1)
@@ -46,6 +48,23 @@ class MovieQueueTests(unittest.TestCase):
         self.assertEqual(job.to_dict()["moviePath"], str(target))
         self.assertIsNone(job.manifest)
         self.assertFalse(Path(popen.call_args.kwargs["env"]["TMPDIR"]).exists())
+
+    def test_selected_directory_is_passed_to_worker_and_used_for_temporary_files(self):
+        self.output.mkdir()
+        target = self.output / "解析视频.mp4"
+        target.write_bytes(b"movie")
+        with patch("mra.web_jobs.subprocess.Popen") as popen:
+            popen.return_value.stdout = [json.dumps({"event": "completed", "moviePath": str(target)})]
+            popen.return_value.wait.return_value = 0
+            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output)
+            job.future.result(timeout=5)
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--output-dir") + 1], str(self.output))
+        work = Path(popen.call_args.kwargs["env"]["TMPDIR"])
+        self.assertEqual(work.parent, self.output)
+        self.assertEqual(job.to_dict()["moviePath"], str(target))
+        self.assertEqual(list(self.output.iterdir()), [target])
+        self.assertFalse((self.song / "outputs").exists())
 
     def test_missing_result_is_not_reported_as_completed(self):
         with patch("mra.web_jobs.subprocess.Popen") as popen:
@@ -71,7 +90,7 @@ class MovieQueueTests(unittest.TestCase):
         process.stdout = logs()
         with patch("mra.web_jobs.subprocess.Popen", return_value=process) as popen, \
              patch.object(self.manager, "_stop_process_tree", side_effect=lambda p: stopped.set()) as stop:
-            job = self.manager.submit(self.song, 5, movie=True)
+            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output)
             self.assertTrue(entered.wait(timeout=5))
             work = Path(popen.call_args.kwargs["env"]["TMPDIR"])
             (work / "partial.mp4").write_bytes(b"partial")
@@ -83,6 +102,8 @@ class MovieQueueTests(unittest.TestCase):
         self.assertEqual(job.status, "cancelled")
         self.assertIsNone(job.to_dict()["moviePath"])
         self.assertFalse(work.exists())
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertFalse((self.song / "outputs").exists())
 
     def test_legacy_pipeline_is_unchanged(self):
         with patch("mra.web_jobs.subprocess.Popen") as popen:
@@ -97,6 +118,8 @@ class MovieQueueTests(unittest.TestCase):
         self.assertNotIn("moviePath", job.to_dict())
         with self.assertRaises(ValueError):
             self.manager.submit(self.song, 5, charts_only=True, movie=True)
+        with self.assertRaises(ValueError):
+            self.manager.submit(self.song, 5, output_dir=self.output)
 
 
 class MovieSourceTests(unittest.TestCase):
@@ -116,8 +139,9 @@ class MovieSourceTests(unittest.TestCase):
         cached.write_bytes(b"old")
         movie = self.song / "成片.mp4"
 
-        def direct(folder, difficulty, progress):
+        def direct(folder, difficulty, progress, output_dir):
             self.assertEqual((folder, difficulty), (self.song, 5))
+            self.assertIsNone(output_dir)
             progress(.5, "正在录制解析界面")
             movie.write_bytes(b"mp4")
             return movie
@@ -131,6 +155,17 @@ class MovieSourceTests(unittest.TestCase):
         self.assertEqual(cached.read_bytes(), b"old")
         emit.assert_any_call("progress", value=.5, step="正在录制解析界面")
         emit.assert_called_with("completed", moviePath=str(movie))
+
+    def test_backend_passes_selected_directory_to_exporter(self):
+        output = self.song / "投稿 #2"
+        movie = output / "成片.mp4"
+        with patch.object(movie_job, "export_movie", return_value=movie) as export, \
+             patch.object(movie_job, "emit") as emit:
+            code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5",
+                                   "--output-dir", str(output)])
+        self.assertEqual(code, 0)
+        self.assertEqual(export.call_args.kwargs["output_dir"], output)
+        emit.assert_called_once_with("completed", moviePath=str(movie))
 
     def test_nearest_source_frame_uses_audio_time_and_rejects_stalls(self):
         frames = iter([(0., 0), (.015, 1), (.024, 2), (.051, 3), (.067, 4)])

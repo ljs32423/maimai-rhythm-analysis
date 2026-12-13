@@ -56,6 +56,7 @@ class AnalysisJob:
     charts_only: bool = False
     movie: bool = False
     movie_path: str | None = None
+    output_dir: Path | None = None
 
     def to_dict(self) -> dict:
         """生成 HTTP/SSE 数据；复制可变容器，并仅返回最近 500 条日志。"""
@@ -97,10 +98,13 @@ class JobManager:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mra-job")
 
     def submit(self, song_dir: Path, difficulty: int, force: bool = False,
-               *, charts_only: bool = False, movie: bool = False) -> AnalysisJob:
+               *, charts_only: bool = False, movie: bool = False,
+               output_dir: Path | None = None) -> AnalysisJob:
         """立即返回新任务；后台按提交顺序处理指定歌曲、难度和强制重建选项。"""
         if charts_only and movie:
             raise ValueError("不能同时请求仅节奏图和视频成片")
+        if output_dir is not None and not movie:
+            raise ValueError("只有视频导出可以指定保存目录")
         job = AnalysisJob(
             id=uuid.uuid4().hex,
             song_dir=song_dir.resolve(),
@@ -108,6 +112,7 @@ class JobManager:
             force=bool(force),
             charts_only=charts_only,
             movie=movie,
+            output_dir=Path(output_dir).resolve() if output_dir is not None else None,
         )
         with self._lock:
             if self._shutdown:
@@ -245,6 +250,8 @@ class JobManager:
         ]
         if not job.movie:
             command.append("--json-progress")
+        elif job.output_dir is not None:
+            command += ["--output-dir", str(job.output_dir)]
         if job.force:
             command.append("--force")
         if job.charts_only:
@@ -256,7 +263,7 @@ class JobManager:
                 # 取消会直接终止进程树。由父进程持有临时目录，保证录制中途取消也能回收文件。
                 if not job.song_dir.is_dir():
                     raise FileNotFoundError(f"找不到歌曲目录 {job.song_dir}")
-                output = difficulty_output_dir(job.song_dir, job.difficulty)
+                output = job.output_dir or difficulty_output_dir(job.song_dir, job.difficulty)
                 output.mkdir(parents=True, exist_ok=True)
                 work = tempfile.TemporaryDirectory(dir=output, prefix=".movie-", ignore_cleanup_errors=True)
                 env.update(TMP=work.name, TEMP=work.name, TMPDIR=work.name)
@@ -303,6 +310,7 @@ class JobManager:
             if job.movie and not job.cancel_requested and return_code == 0:
                 path = Path(job.movie_path or "")
                 if (not path.is_absolute() or path.suffix.lower() != ".mp4"
+                        or (job.output_dir is not None and path.parent != job.output_dir)
                         or not path.is_file() or not path.stat().st_size):
                     raise RuntimeError("未找到已导出的解析视频")
             with self._lock:

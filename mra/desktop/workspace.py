@@ -8,10 +8,10 @@ from time import monotonic
 from urllib.parse import quote
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property,
-                            QTimer, QUrl, Signal, Slot)
+                            QStandardPaths, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices, QImage
 
-from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video
+from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video, movie_path
 from ..simai_parser import parse_maidata
 from ..song_library import PROJECT_ROOT
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
@@ -150,6 +150,7 @@ class Workspace(QObject):
     songChanged = Signal()
     jobChanged = Signal()
     notice = Signal(str)
+    overwriteRequested = Signal(QUrl, str)
     _catalogReady = Signal(object, bool, str)
     _chartReady = Signal(int, object, str)
     previewReady = Signal(object)
@@ -262,19 +263,42 @@ class Workspace(QObject):
         if self._song:
             self.select(self._song["key"], self._song["difficulty"])
 
-    @Slot()
-    def export(self):
+    @Slot(result=QUrl)
+    def exportFolder(self):
+        previous = self._snapshot.get("outputDir")
+        movies = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
+        for directory in (previous, movies):
+            if directory and Path(directory).is_dir():
+                return QUrl.fromLocalFile(directory)
+        return QUrl.fromLocalFile(str(Path.home()))
+
+    @Slot(QUrl, bool, result=bool)
+    def export(self, folder: QUrl, overwrite: bool):
         if self._closed or self.exporting or self._loading or not self._song:
-            return
+            return False
+        directory = Path(folder.toLocalFile())
+        if not directory.is_absolute() or not directory.is_dir():
+            self.notice.emit("导出目录不可用，请重新选择")
+            return False
+        target = movie_path(self.root / self._song["key"], self._song["difficulty"],
+                            self._song["title"], output_dir=directory)
+        if target.is_dir():
+            self.notice.emit("目录中已有同名文件夹，请选择其他导出目录")
+            return False
+        if target.exists() and not overwrite:
+            self.overwriteRequested.emit(folder, str(target))
+            return False
         # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
         self._job = None
         self._started = monotonic()
         self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName")}
-        self._snapshot.update(song=self._song["key"], status="queued", step="正在准备录制解析界面")
+        self._snapshot.update(song=self._song["key"], outputDir=str(directory),
+                              status="queued", step="正在准备录制解析界面")
         self.jobChanged.emit()
         self._handoff = self.live.before_recording()
         self._timer.start()
         self._poll()
+        return True
 
     def _poll(self):
         if self._job is None:
@@ -283,14 +307,15 @@ class Workspace(QObject):
             try:
                 self._handoff.result()
                 folder = _safe_song(self.root, quote(self._snapshot["song"], safe=""))
-                self._job = self._jobs.submit(folder, self._snapshot["difficulty"], movie=True)
+                self._job = self._jobs.submit(folder, self._snapshot["difficulty"], movie=True,
+                                              output_dir=Path(self._snapshot["outputDir"]))
             except Exception as exc:
                 self._timer.stop()
                 self._snapshot.update(status="failed", error=str(exc))
                 self.jobChanged.emit()
                 return
         snapshot = self._job.to_dict()
-        for key in ("title", "cover", "difficultyName"):
+        for key in ("title", "cover", "difficultyName", "outputDir"):
             snapshot[key] = self._snapshot[key]
         snapshot["elapsed"] = int(monotonic() - self._started)
         snapshot["stopping"] = self._snapshot.get("stopping", False)

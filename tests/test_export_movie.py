@@ -41,6 +41,31 @@ class ExportMovieTests(unittest.TestCase):
     def export(self):
         return movie.export_movie(self.root, 6, self.notify)
 
+    def test_custom_directory_replaces_previous_movie_only_after_verification(self):
+        folder = self.root.parent / "投稿 成片 #2"
+        target = movie.movie_path(self.root, 6, "Test:Song / 01?", output_dir=folder)
+        self.assertEqual(target, folder / self.target.name)
+        folder.mkdir()
+        target.write_bytes(b"previous")
+        cap = SimpleNamespace(ffmpeg="ffmpeg", selected="libx264")
+
+        def verify(temp_path, frames):
+            self.assertEqual(target.read_bytes(), b"previous")
+            self.assertEqual(temp_path.read_bytes(), b"new")
+
+        def encode(command, *args):
+            Path(command[-1]).write_bytes(b"new")
+
+        with patch.object(movie, "detect_capabilities", return_value=cap), \
+                patch.object(movie, "_verify", side_effect=verify) as check, \
+                patch.object(movie, "_encode", side_effect=encode):
+            path = movie.export_movie(self.root, 6, self.notify, output_dir=folder)
+        check.assert_called_once()
+        self.assertEqual(path, target)
+        self.assertEqual(path.read_bytes(), b"new")
+        self.assertEqual(list(folder.iterdir()), [target])
+        self.assertFalse((self.root / "outputs").exists())
+
     def test_incomplete_output_keeps_previous_movie_and_checks_fallback(self):
         self.target.parent.mkdir(parents=True)
         self.target.write_bytes(b"previous")
