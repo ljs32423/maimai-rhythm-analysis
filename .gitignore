@@ -27,6 +27,16 @@ config.json
 *_offset.txt
 *_preview.mp4
 
-# 本地图标资源（不同步到 git）
-icons/
-*.ico
+# 仅忽略本地参考图和旧试稿，正式图标随 Git 同步
+/icons/maimai-buddies.*
+/icons/maimai-dx-*.*
+/icons/maimai-festival-plus.*
+/icons/maimai-universe.*
+/icons/preview.png
+/icons/maimai-rhythm-analysis-original.*
+/icons/maimai-rhythm-analysis-gameplay-v[23].*
+/icons/maimai-rhythm-analysis-chart-preview-v4.*
+/icons/maimai-rhythm-analysis-chart-snapshot.*
+/icons/maimai-rhythm-analysis-chart-snapshot-transparent.*
+/icons/maimai-rhythm-analysis-chart-cover.*
+/icons/maimai-rhythm-analysis-chart-cover-native.*
