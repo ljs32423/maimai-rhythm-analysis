@@ -6,7 +6,6 @@ Popup {
     id: panel
     objectName: "playbackOptions"
     required property var player
-    required property var media
     required property var audio
     readonly property alias volume: level.value
     padding: 15
@@ -95,17 +94,6 @@ Popup {
             StepButton { glyph: "plus"; enabled: player.zoom < 1.99; hint: "放大节奏条"; onClicked: player.zoom += .1 }
         }
         RowLayout {
-            Choice {
-                glyph: "loop"
-                checked: player.loopA >= 0
-                text: player.loopB >= 0 ? "取消循环" : player.loopA >= 0 ? "标记 B" : "A–B 循环"
-                enabled: media.seekable
-                onClicked: player.mark()
-            }
-            StepButton {
-                visible: player.loopA >= 0 && player.loopB < 0
-                glyph: "close"; hint: "清除起点"; onClicked: player.loopA = -1
-            }
             Choice { glyph: "back"; text: "上一首"; onClicked: { panel.close(); player.skip(-1) } }
             Choice { glyph: "next"; text: "下一首"; onClicked: { panel.close(); player.skip(1) } }
         }

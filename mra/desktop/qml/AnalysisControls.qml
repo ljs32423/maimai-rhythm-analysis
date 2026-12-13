@@ -201,16 +201,6 @@ Rectangle {
                 if (pressed) keySounds.reset()
                 else if (enabled) controls.player.jump(value)
             }
-            Repeater {
-                model: [controls.player.loopA, controls.player.loopB]
-                Rectangle {
-                    required property real modelData
-                    visible: modelData >= 0
-                    x: 5 + modelData / seek.to * (seek.width - 12)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 2; height: 13; color: "#ffbf80"
-                }
-            }
             HoverHandler { id: seekHover }
             Rectangle {
                 readonly property real progress: seek.pressed ? seek.position

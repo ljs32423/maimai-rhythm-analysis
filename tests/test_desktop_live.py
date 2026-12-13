@@ -116,8 +116,8 @@ class DesktopLiveTests(unittest.TestCase):
         self.load()
         items = self.open_options()
         labels = {item.property("text") for item in items}
-        self.assertTrue({"MajdataViewX", "键音", "音符流速", "节奏条缩放"} <= labels)
-        self.assertTrue({"实时简图", "已录视频", "重试 MajdataViewX"}.isdisjoint(labels))
+        self.assertTrue({"MajdataViewX", "键音", "音符流速", "节奏条缩放", "上一首", "下一首"} <= labels)
+        self.assertTrue({"实时简图", "已录视频", "重试 MajdataViewX", "A–B 循环"}.isdisjoint(labels))
         self.assertFalse(any(item.property("text") == "MajdataViewX" and hasattr(item, "clicked")
                              for item in items))
 

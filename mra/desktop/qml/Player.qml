@@ -19,8 +19,6 @@ Item {
     property real clockMs: 0
     property real speed: 7.5
     property real zoom: 1
-    property real loopA: -1
-    property real loopB: -1
     property real rate: 1
     property bool keys: false
     property bool viewerKeys: true
@@ -63,7 +61,7 @@ Item {
         }
         if (playing) media.pause()
         else {
-            if (media.mediaStatus === MediaPlayer.EndOfMedia) jump(loopA >= 0 ? loopA : 0)
+            if (media.mediaStatus === MediaPlayer.EndOfMedia) jump(0)
             media.play()
         }
     }
@@ -78,28 +76,15 @@ Item {
         }
         media.position = Math.round(clockMs)
     }
-    function mark() {
-        if (loopA < 0) loopA = position
-        else if (loopB < 0) {
-            if (position - loopA < 200) {
-                message("请在 A 点之后至少 0.2 秒设置 B 点")
-                return
-            }
-            loopB = position
-            jump(loopA)
-        } else loopA = loopB = -1
-    }
     function reset() {
         media.stop()
         clockMs = shift = 0
-        loopA = loopB = -1
     }
     function setViewerEnabled(enabled) {
         const target = position
         if (nativeView) liveView.release()
         media.stop()
         keySounds.reset()
-        loopA = loopB = -1
         useViewer = enabled
         clockMs = target
         if (nativeView) prepareViewer()
@@ -167,8 +152,7 @@ Item {
             if (player.nativeView) {
                 if (liveView.busy) return
                 const now = liveView.position()
-                if (player.loopB >= 0 && now >= player.loopB && !controls.seeking) player.jump(player.loopA)
-                else if (media.duration > 0 && now >= media.duration) {
+                if (media.duration > 0 && now >= media.duration) {
                     player.clockMs = 0
                     player.prepareViewer()
                 } else player.clockMs = now
@@ -179,8 +163,7 @@ Item {
             const adjust = Math.max(-advance * .12, Math.min(advance * .12, player.correction * .18))
             player.correction -= adjust
             const next = player.clockMs + advance + adjust
-            if (player.loopB >= 0 && next >= player.loopB && !controls.seeking) player.jump(player.loopA)
-            else player.clockMs = Math.min(media.duration, media.position + 90 * player.rate, next)
+            player.clockMs = Math.min(media.duration, media.position + 90 * player.rate, next)
             if (player.keys && !player.recorded && !controls.seeking)
                 keySounds.advance(player.clockMs - (player.song.offsetMs || 0), player.level)
         }
@@ -412,7 +395,6 @@ Item {
                 y: 50
                 width: details.width
                 player: transport
-                media: clockSource
                 audio: sound
             }
         }
