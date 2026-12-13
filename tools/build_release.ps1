@@ -83,7 +83,7 @@ Remove-Item -LiteralPath $archive, $checksum -Force -ErrorAction SilentlyContinu
 New-Item -ItemType Directory -Path $appRoot, $runtimeRoot, (Join-Path $appRoot "songs") -Force | Out-Null
 
 Copy-DirectoryContent (Join-Path $project "mra") (Join-Path $appRoot "mra")
-Copy-DirectoryContent (Join-Path $project "docs") (Join-Path $appRoot "docs")
+# 面向用户的说明由下方的 README 提供，开发文档留在仓库。
 & (Join-Path $PSScriptRoot "build_desktop_launcher.ps1") -OutputDirectory $appRoot
 $icon = Join-Path $project "maimai-rhythm-analysis.ico"
 if (Test-Path -LiteralPath $icon -PathType Leaf) {
@@ -150,9 +150,9 @@ $songsReadme = @'
 每首歌至少需要 maidata.txt 和 track.mp3，bg.png、pv.mp4 为可选文件。
 '@
 
-# run_all.bat 内容为纯英文用 ASCII 写出；两个含中文的启动/说明文件改用 UTF-8。
-Set-Content -LiteralPath (Join-Path $appRoot "run_all.bat") -Value $runAll -Encoding ASCII
-Set-Content -LiteralPath (Join-Path $appRoot "启动节奏分析.cmd") -Value $startWeb -Encoding UTF8
+# 批处理内容使用 ASCII 和 Windows 换行，中文曲库说明使用 UTF-8。
+Set-Content -LiteralPath (Join-Path $appRoot "run_all.bat") -Value ($runAll -replace "\r*\n", "`r`n") -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $appRoot "启动节奏分析.cmd") -Value ($startWeb -replace "\r*\n", "`r`n") -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $appRoot "songs\把歌曲放到这里.txt") -Value $songsReadme -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $packageRoot "VERSION") -Value $Version -Encoding ASCII
 
