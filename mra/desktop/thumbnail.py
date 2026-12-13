@@ -9,6 +9,10 @@ import ctypes as ct
 from ctypes import wintypes as wt
 import os
 
+from PySide6.QtGui import QImage
+
+from .viewer_clock import STAMP_HEIGHT, STAMP_TOP, STAMP_WIDTH
+
 
 class _Properties(ct.Structure):
     # Windows SDK dwmapi.h 用 pshpack1.h 包裹该结构，opacity 后没有填充字节。
@@ -32,6 +36,20 @@ if os.name == "nt":
     _user.EnumWindows.restype = wt.BOOL
     _user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
     _user.GetWindowThreadProcessId.restype = wt.DWORD
+    _user.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+    _user.GetDC.argtypes = [wt.HWND]
+    _user.GetDC.restype = wt.HDC
+    _user.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    _user.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+    _gdi = ct.WinDLL("gdi32")
+    _gdi.CreateCompatibleDC.argtypes = [wt.HDC]
+    _gdi.CreateCompatibleDC.restype = wt.HDC
+    _gdi.CreateCompatibleBitmap.argtypes = [wt.HDC, ct.c_int, ct.c_int]
+    _gdi.CreateCompatibleBitmap.restype = wt.HBITMAP
+    _gdi.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
+    _gdi.SelectObject.restype = wt.HANDLE
+    _gdi.DeleteObject.argtypes = [wt.HANDLE]
+    _gdi.DeleteDC.argtypes = [wt.HDC]
     _user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
     _user.GetClassNameW.restype = ct.c_int
     _user.GetSystemMetrics.argtypes = [ct.c_int]
@@ -123,6 +141,43 @@ def locate_viewer(pid: int) -> int:
     finally:
         if previous:
             set_dpi(previous)
+
+
+def paused_timestamp(hwnd: int, pid: int) -> QImage:
+    """只在后台读取本次启动的预览窗口。取不到时间时仍可用本地时钟。"""
+    owner, rect = wt.DWORD(), wt.RECT()
+    if not _user or not hwnd or not pid:
+        return QImage()
+    _user.GetWindowThreadProcessId(hwnd, ct.byref(owner))
+    if (owner.value != pid or not _user.GetClientRect(hwnd, ct.byref(rect))
+            or (rect.right, rect.bottom) != (1080, 1080)):
+        return QImage()
+
+    # Unity 在虚拟桌面外，普通 BitBlt 读不到画面。PrintWindow 从窗口原点绘制，
+    # 限制目标位图宽度，只保留左下角时码所在的 27 行。
+    source = _user.GetDC(hwnd)
+    if not source:
+        return QImage()
+    dc = _gdi.CreateCompatibleDC(source)
+    bitmap = _gdi.CreateCompatibleBitmap(source, STAMP_WIDTH, 1080)
+    try:
+        if not dc or not bitmap:
+            return QImage()
+        old = _gdi.SelectObject(dc, bitmap)
+        if not old:
+            return QImage()
+        try:
+            if not _user.PrintWindow(hwnd, dc, 0x03):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                return QImage()
+        finally:
+            _gdi.SelectObject(dc, old)
+        return QImage.fromHBITMAP(bitmap).copy(0, STAMP_TOP, STAMP_WIDTH, STAMP_HEIGHT)
+    finally:
+        if bitmap:
+            _gdi.DeleteObject(bitmap)
+        if dc:
+            _gdi.DeleteDC(dc)
+        _user.ReleaseDC(hwnd, source)
 
 
 def _square(x: int, y: int, width: int, height: int) -> wt.RECT:

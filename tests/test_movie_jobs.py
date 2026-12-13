@@ -1,16 +1,14 @@
 """桌面成片任务的排队、进度、取消及自动录制。测试不启动 MajdataViewX。"""
 import json
-import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import numpy as np
-
 from mra import movie_job
-from mra.difficulty import find_preview_video, preview_video_path
+from mra import export_movie as composer
+from mra.movie_capture import _resample, live_frames
 from mra.web_jobs import JobManager
 
 
@@ -111,119 +109,55 @@ class MovieSourceTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.song / "track.mp3").write_bytes(b"original")
-        (self.song / "bg.png").write_bytes(b"cover")
-        self.existing = preview_video_path(self.song, 5)
-        self.existing.parent.mkdir(parents=True)
-        self.existing.write_bytes(b"external")
-        self.progress = Mock()
-        self.record = self.enterContext(patch.object(movie_job.recorder, "record_preview"))
-        self.record.side_effect = self.fake_recording
-        self.enterContext(patch.object(movie_job.recorder, "require_majdata_view", return_value=self.song))
-        self.enterContext(patch.multiple(movie_job.recorder, RECORD_WIDTH=1280,
-                                         RECORD_HEIGHT=720, RECORD_FPS=30))
-        self.probe = self.enterContext(patch.object(movie_job.composer, "probe_video",
-                                                    return_value=self.info()))
-        self.audio = self.enterContext(patch.object(movie_job, "extract_audio_mono"))
-        self.samples = np.random.default_rng(10).standard_normal(4000).astype(np.float32)
-        self.audio.side_effect = self.decode_audio
 
-    @staticmethod
-    def info(fps="60000/1001", height=1080, duration=5):
-        return {"streams": [{"codec_type": "video", "width": 1080, "height": height,
-                             "avg_frame_rate": fps}, {"codec_type": "audio"}],
-                "format": {"duration": str(duration)}}
-
-    def decode_audio(self, path, sr):
-        samples = self.samples if path.name == "track.mp3" else np.pad(self.samples, (1000, 0))
-        return samples, 1000
-
-    def fake_recording(self, home, folder, difficulty, *, keep_original, on_frame):
-        self.assertTrue(keep_original)
-        on_frame(60)
-        self.assertIn("已录制 1 秒", self.progress.call_args.args[1])
-        self.assertNotEqual(folder, self.song)
-        self.assertEqual((folder / "track.mp3").read_bytes(), b"original")
-        self.assertEqual((folder / "bg.png").read_bytes(), b"cover")
-        self.assertEqual(movie_job.recorder.RECORD_FPS, 60)
-        self.assertEqual(movie_job.recorder.RECORD_HEIGHT, 1080)
-        target = preview_video_path(folder, difficulty)
-        target.parent.mkdir(parents=True)
-        target.write_bytes(b"fresh")
-        return target
-
-    def prepare(self, force=False):
-        return movie_job.prepare_preview(self.song, 5, force, self.progress)
-
-    def test_matching_external_preview_needs_no_recording_and_includes_first_offset(self):
-        self.assertEqual(self.prepare(), (self.existing, 1.25))
-        self.record.assert_not_called()
-
-    def test_backend_sends_preview_and_offset_to_composer_and_publishes_path(self):
+    def test_backend_always_uses_live_export_even_if_a_cache_exists(self):
+        cached = self.song / "outputs/MASTER/.movie-cache/preview.mp4"
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(b"old")
         movie = self.song / "成片.mp4"
 
-        def compose(folder, difficulty, progress, *, preview_path, offset_sec):
-            self.assertEqual(folder, self.song)
-            self.assertEqual(difficulty, 5)
-            self.assertEqual(preview_path, self.existing)
-            self.assertEqual(offset_sec, 1.25)
-            progress(.5, "绘制画面")
+        def direct(folder, difficulty, progress):
+            self.assertEqual((folder, difficulty), (self.song, 5))
+            progress(.5, "正在录制解析界面")
             movie.write_bytes(b"mp4")
             return movie
 
-        with patch.object(movie_job.composer, "export_movie", side_effect=compose), \
-             patch.object(movie_job, "emit") as emit, patch.dict(os.environ), \
-             patch.object(movie_job, "require_binary", return_value="ffmpeg"):
+        with patch.object(movie_job, "export_movie", side_effect=direct), \
+             patch.object(movie_job, "emit") as emit, \
+             patch("mra.render_preview.record_preview") as record:
             code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5"])
         self.assertEqual(code, 0)
-        emit.assert_any_call("progress", value=.745, step="绘制画面")
+        record.assert_not_called()
+        self.assertEqual(cached.read_bytes(), b"old")
+        emit.assert_any_call("progress", value=.5, step="正在录制解析界面")
         emit.assert_called_with("completed", moviePath=str(movie))
 
-    def test_old_low_rate_short_or_silent_previews_are_rerecorded_without_overwriting(self):
-        for info in (self.info(fps="30/1"), self.info(height=720), self.info(duration=2),
-                     {"streams": [{"codec_type": "video"}]}):
-            with self.subTest(info=info):
-                self.probe.side_effect = [info, self.info()]
-                path, offset = self.prepare()
-                self.assertEqual(offset, 1.25)
-                self.assertEqual(path.read_bytes(), b"fresh")
-                self.assertEqual(self.existing.read_bytes(), b"external")
-                self.assertEqual(find_preview_video(str(self.song), 5),
-                                 self.existing.relative_to(self.song).as_posix())
-                path.unlink()
-        self.assertEqual(self.record.call_count, 4)
+    def test_nearest_source_frame_uses_audio_time_and_rejects_stalls(self):
+        frames = iter([(0., 0), (.015, 1), (.024, 2), (.051, 3), (.067, 4)])
+        self.assertEqual(list(_resample(frames, 5, 60)), [0, 1, 2, 3, 4])
+        with self.assertRaisesRegex(RuntimeError, "缺少连续画面"):
+            list(_resample(iter([(0., 1), (1., 2)]), 50, 60))
 
-    def test_missing_preview_creates_only_private_cache_and_reuses_it_until_inputs_change(self):
-        self.existing.unlink()
-        path, offset = self.prepare()
-        self.assertIsNone(find_preview_video(str(self.song), 5))
-        self.assertEqual(self.prepare(), (path, offset))
-        self.assertEqual(self.record.call_count, 1)
-        score = self.song / "maidata.txt"
-        score.write_text(score.read_text(encoding="utf-8").replace("1,2", "5,6"), encoding="utf-8")
-        self.prepare()
-        self.assertEqual(self.record.call_count, 2)
-
-    def test_failed_forced_recording_preserves_both_external_video_and_last_good_cache(self):
-        os.utime(self.existing, (1, 1))
-        path, _ = self.prepare()
-        self.record.side_effect = RuntimeError("录制中断")
-        with self.assertRaisesRegex(RuntimeError, "录制中断"):
-            self.prepare(force=True)
-        self.assertEqual(path.read_bytes(), b"fresh")
-        self.assertEqual(self.existing.read_bytes(), b"external")
-
-    def test_mismatched_audio_is_never_published(self):
-        self.audio.side_effect = lambda *a, **kw: (np.zeros(4000), 1000)
-        with self.assertRaisesRegex(ValueError, "原曲无法匹配"):
-            self.prepare()
-        self.assertEqual(self.record.call_count, 1)
-        self.assertEqual(self.existing.read_bytes(), b"external")
-        self.assertEqual(list(self.song.rglob("*.mp4")), [self.existing])
+    def test_early_stop_closes_only_the_muted_preview(self):
+        with patch("mra.movie_capture.ViewerSession") as factory, \
+             patch("mra.movie_capture._samples") as samples:
+            viewer = factory.return_value
+            viewer.start.return_value = 123
+            samples.return_value = (item for item in [(0., "start"), (1., "end")])
+            frames = live_frames(self.song, 5, 60, 60, 936)
+            self.assertEqual(next(frames), "start")
+            frames.close()
+            samples.assert_called_once_with(viewer, 123, 936)
+            self.assertEqual(viewer.play.call_args.args[:4], (self.song, 5, 0., 1.))
+            self.assertEqual(viewer.play.call_args.args[-2:], (0., False))
+            viewer.close.assert_called_once()
+        self.assertFalse(list(self.song.rglob("*.mp4")))
 
     def test_input_errors_stop_before_recording(self):
-        with self.assertRaisesRegex(ValueError, "难度"):
-            movie_job.prepare_preview(self.song, 6, False, self.progress)
-        (self.song / "track.mp3").unlink()
-        with self.assertRaisesRegex(FileNotFoundError, "track.mp3"):
-            self.prepare()
-        self.record.assert_not_called()
+        with patch.object(composer, "live_frames") as capture:
+            with self.assertRaisesRegex(ValueError, "难度"):
+                composer.export_movie(self.song, 6, Mock())
+            (self.song / "track.mp3").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "track.mp3"):
+                composer.export_movie(self.song, 5, Mock())
+            capture.assert_not_called()

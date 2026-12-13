@@ -28,3 +28,5 @@ PySide6==6.11.1
 PySide6-Addons==6.11.1
 PySide6-Essentials==6.11.1
 shiboken6==6.11.1
+windows-capture==2.0.1
+opencv-python==4.12.0.88

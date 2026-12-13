@@ -25,7 +25,7 @@
 - `mra/desktop/`：PySide6 原生界面，`qml/Main.qml` 管理卡片曲库和分析页面之间的导航
 - `qml/LibraryPage.qml` 提供封面卡片、搜索与分页，`Player.qml`、`AnalysisControls.qml` 按网页分析页的布局组织谱面、曲目信息和播放控件，`PreviewMenu.qml` 提供附加播放选项
 - `mra/desktop/workspace.py`：后台扫描、谱面加载、曲目选择及导出任务
-- `mra/movie_job.py` 负责桌面导出任务的录制、素材复用和原曲对齐。`mra/export_movie.py` 通过 FFmpeg 将录像、`movie_strip.py` 的逐帧节奏条和 `movie_panel.py` 的曲目信息合成 1080p60 的 MP4
+- 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的实时圆盘，按音轨时码选帧。`movie_audio.py` 混合原曲和键音。`export_movie.py` 将圆盘、`movie_strip.py` 的节奏条和 `movie_panel.py` 的曲目信息逐帧送入 FFmpeg，直接编码为 1080p60 的 MP4。
 - `mra/desktop/live.py`、`viewer_session.py`、`thumbnail.py`：桌面实时播放控制、MajdataViewX 普通播放会话和 Windows DWM 窗口合成
 - `mra/desktop/strip.py` 将节奏条按视口分段缓存，播放时平移整层，BPM 和判定圈独立绘制。`playfield.py`、`sounds.py` 提供可选的 Qt 简图与键音
 - `mra/desktop_backend.py`、`mra/export_player.py`：分析子进程、共享内存场景和 JSON 导出

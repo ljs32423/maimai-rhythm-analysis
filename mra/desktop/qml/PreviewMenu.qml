@@ -46,7 +46,7 @@ Popup {
             StepButton {
                 visible: !player.nativeView && liveView.supported && !!player.song.track
                 text: "重试 MajdataViewX"
-                onClicked: player.switchSource("viewer")
+                onClicked: player.setViewerEnabled(true)
             }
             StepButton { glyph: "close"; hint: "关闭"; onClicked: panel.close() }
         }

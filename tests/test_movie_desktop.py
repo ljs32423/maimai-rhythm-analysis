@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-import time
 import unittest
 from unittest.mock import patch
 import wave
@@ -14,6 +13,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from mra.desktop.__main__ import create_window
+from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
 from mra.web_jobs import AnalysisJob
 
@@ -43,7 +43,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.viewer = self.enterContext(patch("mra.desktop.live.ViewerSession")).return_value
         self.viewer.start.return_value = 123
         self.viewer.alive.return_value = True
-        self.viewer.play.side_effect = lambda *args: time.perf_counter()
+        self.viewer.play.side_effect = lambda *args: ViewerClock(args[2])
         self.ws = Workspace(self.root)
         self.addCleanup(self.ws.close)
         self.ws._timer.setInterval(10)

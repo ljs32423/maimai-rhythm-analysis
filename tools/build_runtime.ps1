@@ -123,7 +123,7 @@ Copy-Item -LiteralPath $siteCustomizeSource `
 
 # 使用刚组装的解释器验证，而非构建机的解释器，才能发现打包时遗漏的依赖。
 $runtimePython = Join-Path $runtimeRoot "python.exe"
-& $runtimePython -c "import fastapi, matplotlib, numpy, scipy, uvicorn; from PySide6 import QtCore, QtGui, QtQuick, QtQml, QtQuickControls2, QtMultimedia; print('runtime imports ok')"
+& $runtimePython -c "import fastapi, matplotlib, numpy, scipy, uvicorn, windows_capture, cv2; from PySide6 import QtCore, QtGui, QtQuick, QtQml, QtQuickControls2, QtMultimedia; print('runtime imports ok')"
 if ($LASTEXITCODE -ne 0) {
     throw "嵌入式 Python 导入验证失败，退出码 $LASTEXITCODE"
 }

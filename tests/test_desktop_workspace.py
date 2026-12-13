@@ -14,7 +14,8 @@ from mra.desktop.__main__ import create_window
 from mra.desktop.playfield import Playfield
 from mra.desktop.sounds import key_events
 from mra.desktop.strip import RhythmStrip
-from mra.desktop.workspace import Workspace
+from mra.desktop.workspace import Workspace, load_chart
+from mra.difficulty import offset_file_path, preview_video_path
 from mra.simai_parser import parse_inote
 
 
@@ -104,6 +105,26 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse((self.folder / "outputs").exists())
         win.close()
         del win, engine
+
+    def test_only_missing_tracks_use_existing_preview_and_video_offset(self):
+        video = preview_video_path(self.folder, 5)
+        offset = offset_file_path(self.folder, 5)
+        video.parent.mkdir(parents=True)
+        offset.parent.mkdir(parents=True)
+        video.touch()
+        offset.write_text("5.25", encoding="utf-8")
+        info = load_chart(self.root, self.folder.name, 5)[0]
+        self.assertFalse(info["track"])
+        self.assertTrue(info["video"])
+        self.assertEqual(info["offsetMs"], 5250.)
+
+        (self.folder / "track.mp3").touch()
+        with patch("mra.desktop.workspace.find_preview_video") as lookup:
+            info = load_chart(self.root, self.folder.name, 5)[0]
+            lookup.assert_not_called()
+        self.assertTrue(info["track"])
+        self.assertFalse(info["video"])
+        self.assertEqual(info["offsetMs"], 250.)
 
     def test_charts_only_skips_recording_alignment_and_html(self):
         with patch.object(desktop_backend, "visualize_song", return_value={}) as rhythm, \

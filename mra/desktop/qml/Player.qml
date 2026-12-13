@@ -9,12 +9,12 @@ Item {
     property bool immersive: false
     property bool obscured: false
     property var song: desk.song
-    property bool recorded: false
+    readonly property bool recorded: !!song.video
     property bool useViewer: liveView.supported
-    readonly property bool nativeView: useViewer && !recorded && !!song.track
+    readonly property bool nativeView: useViewer && !!song.track
     readonly property bool exporting: desk.exporting
     readonly property bool sameChart: desk.job.song === song.key && desk.job.difficulty === song.difficulty
-    readonly property bool hasMedia: !!(recorded ? song.video : song.track)
+    readonly property bool hasMedia: !!song.track || recorded
     property real shift: 0
     property real clockMs: 0
     property real speed: 7.5
@@ -27,9 +27,8 @@ Item {
     readonly property real level: sound.muted ? 0 : options.volume
     property bool awaitingAudio: false
     property real correction: 0
-    property real resumeAt: -1
     readonly property real position: controls.seeking ? controls.seekValue : clockMs
-    readonly property real chartMs: position - (recorded ? (song.videoMs || 0) : (song.firstMs || 0)) - shift
+    readonly property real chartMs: position - (song.offsetMs || 0) - shift
     readonly property bool playing: nativeView ? liveView.playing : media.playbackState === MediaPlayer.PlayingState
     readonly property bool active: !!song.key && !desk.loading
     signal expand()
@@ -95,20 +94,16 @@ Item {
         clockMs = shift = 0
         loopA = loopB = -1
     }
-    function switchSource(mode) {
-        const toVideo = mode === "video"
-        const target = Math.max(0, chartMs + shift + ((toVideo ? song.videoMs : song.firstMs) || 0))
-        const sameTrack = !recorded && !toVideo
+    function setViewerEnabled(enabled) {
+        const target = position
         if (nativeView) liveView.release()
         media.stop()
         keySounds.reset()
-        resumeAt = toVideo || (!sameTrack && mode === "simple") ? target : -1
         loopA = loopB = -1
-        if (!toVideo) useViewer = mode === "viewer"
-        recorded = toVideo
+        useViewer = enabled
         clockMs = target
         if (nativeView) prepareViewer()
-        else if (sameTrack) jump(target)
+        else jump(target)
     }
     Connections {
         target: liveView
@@ -128,8 +123,6 @@ Item {
             let previous = player.song
             if (incoming.key !== previous.key || incoming.difficulty !== previous.difficulty) {
                 player.reset()
-                player.recorded = !incoming.track && !!incoming.video
-                player.resumeAt = -1
             }
             player.song = incoming
             if (player.nativeView) player.prepareViewer()
@@ -144,18 +137,11 @@ Item {
     MediaPlayer {
         id: media
         objectName: "media"
-        source: (player.recorded ? player.song.video : player.song.track) || ""
+        source: player.song.track || player.song.video || ""
         audioOutput: AudioOutput { id: sound; volume: options.volume }
         videoOutput: video
         playbackRate: player.rate
         onErrorOccurred: (error, reason) => player.message("无法播放媒体：" + reason)
-        onMediaStatusChanged: {
-            if ((mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia)
-                    && player.resumeAt >= 0 && seekable) {
-                player.jump(player.resumeAt)
-                player.resumeAt = -1
-            }
-        }
         onPositionChanged: {
             if (player.nativeView) return
             // Qt 后端间歇发布音频位置。两次通知之间由帧时钟插值，两张图使用同一时间。
@@ -196,7 +182,7 @@ Item {
             if (player.loopB >= 0 && next >= player.loopB && !controls.seeking) player.jump(player.loopA)
             else player.clockMs = Math.min(media.duration, media.position + 90 * player.rate, next)
             if (player.keys && !player.recorded && !controls.seeking)
-                keySounds.advance(player.clockMs - (player.song.firstMs || 0), sound.muted ? 0 : sound.volume)
+                keySounds.advance(player.clockMs - (player.song.offsetMs || 0), player.level)
         }
     }
 
@@ -210,17 +196,14 @@ Item {
 
     // 分析页只显示正方形谱面。窗口大小变化时只调整 DWM 目标区域。
     Item {
-        id: upper
         width: parent.width
         height: parent.height - strip.height
         Item {
-            id: pane
             anchors.left: parent.left
             anchors.leftMargin: Math.max(4, Math.min(8, player.width * .005))
             anchors.right: info.left
             height: parent.height
             Item {
-                id: square
                 anchors.centerIn: parent
                 width: Math.min(parent.width, parent.height)
                 height: width
@@ -274,7 +257,7 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 10
                         ActionButton { text: "重试"; highlighted: true; onClicked: player.prepareViewer() }
-                        ActionButton { text: "使用简图"; onClicked: player.switchSource("simple") }
+                        ActionButton { text: "使用简图"; onClicked: player.setViewerEnabled(false) }
                     }
                 }
             }

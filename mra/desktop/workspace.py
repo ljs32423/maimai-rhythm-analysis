@@ -38,24 +38,25 @@ def load_chart(root: Path, key: str, requested: int):
     tempos = [value for _, value in chart.bpm_timeline] or [song.bpm]
     low, high = min(tempos), max(tempos)
     duration = int(max(n.time_sec + n.duration_sec for n in chart.notes))
+    # 只有缺少原曲的旧曲包才回退到预览视频及其时间偏移。
     track = folder / "track.mp3"
-    video = find_preview_video(str(folder), difficulty)
+    has_track = track.is_file()
+    video = None if has_track else find_preview_video(str(folder), difficulty)
+    offset = _read_offset(folder, difficulty)[0] if video else song.first_offset
     cover = _cover_path(folder)
-    video_offset, _ = _read_offset(folder, difficulty)
     info = {
         "key": key, "title": song.title or key, "artist": song.artist,
         "cover": file_url(cover), "designer": chart.designer,
-        "difficulty": difficulty, "level": chart.level, "bpm": song.bpm,
+        "difficulty": difficulty, "level": chart.level,
         "difficultyName": difficulty_name(difficulty),
         "bpmRange": f"{low:g}" if math.isclose(low, high) else f"{low:g} – {high:g}",
         "chartDuration": f"{duration // 60}:{duration % 60:02d}",
         "genre": song.genre, "version": song.version,
         "charts": [{"number": n, "name": difficulty_name(n), "level": c.level}
                    for n, c in sorted(charts.items())],
-        "track": file_url(track) if track.is_file() else "",
+        "track": file_url(track) if has_track else "",
         "video": file_url(folder / video) if video else "",
-        "firstMs": song.first_offset * 1000, "videoMs": video_offset * 1000,
-        "notes": len(chart.notes),
+        "offsetMs": offset * 1000,
     }
     preview = Preview.prepare(chart.notes)
     if cover:
@@ -269,7 +270,7 @@ class Workspace(QObject):
         self._job = None
         self._started = monotonic()
         self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName")}
-        self._snapshot.update(song=self._song["key"], status="queued", step="正在关闭实时预览")
+        self._snapshot.update(song=self._song["key"], status="queued", step="正在准备录制解析界面")
         self.jobChanged.emit()
         self._handoff = self.live.before_recording()
         self._timer.start()

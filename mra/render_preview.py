@@ -3,16 +3,8 @@
 MajdataViewX 谱面预览视频录制
 ==============================
 通过 MajdataViewX 的 WebSocket 接口自动录制谱面预览视频，并兼容旧版 HTTP 接口。
-流程: 定位 Release 随附工具 → 准备素材 → 启动并探测接口 → 录制 → 验证并裁切。
-旧 HTTP 接口先经官方桥接器转换谱面并混入键音；WebSocket 接口直接传递谱面文本。
-录制完成后生成 outputs/{难度}/video/preview.mp4。
-
-编码器与回退：所有 FFmpeg 调用都经由 ffmpeg_capabilities —— 先做真实试编码探测，
-按配置偏好选择硬件编码器，运行失败自动回退到 CPU 版 libx264；本模块只负责组装
-参数并调用，具体回退发生在 run_with_fallback()/encoder_args() 内部。
-临时文件生命周期：录制素材、命名管道接收端与原始输出都放在系统临时目录，由
-TemporaryDirectory 统一回收；预览与裁切成品先写 .cropping 临时名，成功后才替换
-到最终路径，保证任何失败都不会留下半成品视频。
+供网页分析及独立预览命令生成 outputs/{难度}/video/preview.mp4。
+桌面成片直录使用 movie_capture.py，仅复用这里的实时播放协议。
 """
 
 import argparse
@@ -58,9 +50,7 @@ FFPROBE_VERSION = "6.1.1"
 LOCAL_TOOLS_ROOT = ROOT / ".tools"
 SIBLING_TOOLS_ROOT = ROOT.parent / "required-programs" / ".tools"
 BRIDGE_PROJECT = ROOT / "tools" / "src" / "majdata_bridge" / "MajdataBridge.csproj"
-# 两代录制控制接口并存：旧 MajdataView 只监听本机 HTTP（见 post_record），
-# 新版 MajdataViewX 改用 127.0.0.1:8083/majdata 的 WebSocket 控制通道
-# （见 SimpleWebSocket / post_record_majdatax）。启动后按此顺序轮询探测。
+# 旧 MajdataView 监听本机 HTTP，新版 MajdataViewX 使用 WebSocket。
 HTTP_URL = "http://localhost:8013/"
 MAJDATA_X_WS_HOST = "127.0.0.1"
 MAJDATA_X_WS_PORT = 8083
@@ -97,6 +87,9 @@ KEY_SOUND_VOLUME = 0.7
 RECORDING_LEAD_IN_SECONDS = 5.0
 # 裁切产物的音频码率：纯伴奏场景 256k 在体积与听感间取平衡。
 PREVIEW_AUDIO_BITRATE = "256k"
+MAJDATA_X_VOLUME = {
+    "Answer": 0.8, "Break": 0.7, "Slide": 0.3, "Tap": 0.45, "Touch": 0.7, "Track": 0.9,
+}
 
 def recorder_ffmpeg_arguments(codec: str = "libx264",
                               quality: str = RECORD_QUALITY) -> str:
@@ -123,10 +116,6 @@ def recorder_ffmpeg_arguments(codec: str = "libx264",
         f'-pix_fmt yuv420p -r {RECORD_FPS} -fps_mode cfr -t "{{4:0.0000}}" '
         f'-b:a 320k -c:a aac -movflags +faststart "{{3}}"'
     )
-
-
-# 保留公开常量供旧调用方读取；实际录制会在 configure_recorder() 中按机器能力生成。
-RECORDER_FFMPEG_ARGUMENTS = recorder_ffmpeg_arguments()
 
 
 def tools_roots() -> list[Path]:
@@ -609,10 +598,12 @@ class SimpleWebSocket:
 
     def send_text(self, text: str) -> None:
         """发送 UTF-8 文本帧，按负载长度选择长度字段，并添加客户端随机掩码。"""
-        payload = text.encode("utf-8")
-        # 帧首字节 0x81 = FIN(0x80) | 文本 opcode(0x1)；客户端帧必须置掩码位
+        self._send_frame(0x1, text.encode("utf-8"))
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        # 帧首字节 = FIN(0x80) | opcode；客户端帧必须置掩码位
         # 0x80，负载超过 125/65535 字节时改用 16/64 位扩展长度字段。
-        header = bytearray([0x81])
+        header = bytearray([0x80 | opcode])
         if len(payload) < 126:
             header.append(0x80 | len(payload))
         elif len(payload) < 65536:
@@ -644,21 +635,20 @@ class SimpleWebSocket:
                 payload = self._recv_exact(length) if length else b""
                 if masked:
                     payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-                # opcode 0x1=文本、0x8=关闭、0x9=Ping；Ping 用空 Pong(0xA) 应答，
-                # 其余 opcode（二进制/续帧等）一律跳过，符合单帧文本协议假定。
+                # 客户端 Pong 也必须加掩码并原样回送 Ping 的数据。
                 if opcode == 0x1:
                     return payload.decode("utf-8", errors="replace")
                 if opcode == 0x8:
                     raise RuntimeError("MajdataViewX WebSocket 已关闭")
                 if opcode == 0x9:
-                    self.sock.sendall(b"\x8a\x00")
+                    self._send_frame(0xA, payload)
         finally:
             self.sock.settimeout(old_timeout)
 
     def close(self) -> None:
         """尝试发出关闭帧后释放 socket，已断开的连接忽略发送错误。"""
         try:
-            self.sock.sendall(b"\x88\x00")
+            self._send_frame(0x8, b"")
         except OSError:
             pass
         self.sock.close()
@@ -794,14 +784,7 @@ def majdatax_record_payload(song_dir: Path, difficulty: int, work_dir: Path,
             "GlobalAudioOffset": 0,
             "LegacySlideLayer": False,
         },
-        "VolumeSetting": {
-            "Answer": 0.8,
-            "Break": 0.7,
-            "Slide": 0.3,
-            "Tap": 0.45,
-            "Touch": 0.7,
-            "Track": 0.9,
-        },
+        "VolumeSetting": dict(MAJDATA_X_VOLUME),
     }
     # 素材加载体：封面缺失时给空串、PV 未启用或转码失败时为 None，录制端按
     # 空值降级回默认背景。
@@ -975,25 +958,12 @@ def stop_process_tree(process: subprocess.Popen):
     )
 
 
-def _recorded_frames(work_dir: Path) -> int:
-    """读取本次录制的 FFmpeg 报告尾部。部分版本不写报告，此时只显示阶段。"""
-    try:
-        report = next(work_dir.glob("ffmpeg-*.log"))
-        with report.open("rb") as stream:
-            stream.seek(max(0, stream.seek(0, os.SEEK_END) - 32768))
-            counts = re.findall(rb"\bframe=\s*(\d+)\s", stream.read())
-            return int(counts[-1]) if counts else 0
-    except (OSError, StopIteration):
-        return 0
-
-
 def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
-                   force: bool = False, timeout: int = 900, *,
-                   keep_original: bool = False, on_frame=None) -> Path:
+                   force: bool = False, timeout: int = 900) -> Path:
     """完成单个难度的录制、画面验证和裁切，返回最终预览路径。
 
     非强制模式复用当前文件或迁移旧版文件。控制服务最多等待 90 秒；timeout
-    单位为秒，只计提交录制之后的输出等待阶段。合成器可保留原画以免二次转码。
+    单位为秒，只计提交录制之后的输出等待阶段。
     """
     output = preview_video_path(song_dir, difficulty)
     legacy_output = legacy_difficulty_path(song_dir, difficulty, "_preview.mp4")
@@ -1014,7 +984,6 @@ def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
     if not ffmpeg:
         raise RuntimeError("未找到 FFmpeg，无法检查录制画面")
 
-    configure_recorder(majdata_home)
     # 录制成功后 MajdataViewX 会打开输出文件夹；使用系统临时目录可让资源管理器
     # 正常访问及关闭，并避免临时目录清理干扰正在浏览的歌曲库。
     with tempfile.TemporaryDirectory(prefix="mra-majdata-record-") as temp_dir:
@@ -1031,7 +1000,10 @@ def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
             and not (majdata_home / "MajdataEdit-Neo.dll").is_file()
         )
         # 素材准备可能耗时，在启动前检查，避免把其他窗口的实时预览当作本次录制进程。
-        if not legacy_http_only and majdatax_ws_ready():
+        if legacy_http_only:
+            # 只有旧版读取 ffarguments.txt，MajdataViewX 自行设置录制器参数。
+            configure_recorder(majdata_home)
+        elif majdatax_ws_ready():
             raise RuntimeError(
                 f"MajdataViewX 控制端口 {MAJDATA_X_WS_PORT} 已被占用。"
                 "请关闭其他窗口的实时预览或退出占用端口的程序后重试。"
@@ -1046,28 +1018,16 @@ def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
         )
         try:
             deadline = time.monotonic() + 90
-            protocol: str | None = None
-            # 兼容两代接口：每轮先试旧 HTTP，再试新版 WebSocket 端口。
+            ready = http_ready if legacy_http_only else majdatax_ws_ready
             while time.monotonic() < deadline:
                 move_windows_offscreen(process.pid)
                 if process.poll() is not None:
                     raise RuntimeError(f"MajdataView 提前退出，退出码 {process.returncode}")
-                if http_ready():
-                    protocol = "http"
-                    break
-                if not legacy_http_only and majdatax_ws_ready():
-                    protocol = "websocket"
+                if ready():
                     break
                 time.sleep(1)
-            if protocol is None:
+            else:
                 raise TimeoutError("MajdataView 控制服务在 90 秒内未就绪")
-
-            protocol_label = (
-                "MajdataView HTTP (localhost:8013)"
-                if protocol == "http"
-                else "MajdataViewX WebSocket (127.0.0.1:8083/majdata)"
-            )
-            print(f"  [{song_dir.name}] 控制接口: {protocol_label}")
 
             print(
                 f"  [{song_dir.name}] 正在以 {window_width}x{window_height} "
@@ -1076,7 +1036,7 @@ def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
             # 旧接口分支：桥接器把谱面转 JSON、prepare_audio 混键音出 out.wav，
             # 再以 HTTP 提交；新接口分支：谱面文本随 WebSocket 请求直接下发，
             # 键音由录制端自行混入，只需等素材加载完成即可启动播放。
-            if protocol == "http":
+            if legacy_http_only:
                 json_path = convert_maidata(
                     majdata_home, song_dir, difficulty, output_path=work_dir / "majdata.json"
                 )
@@ -1090,20 +1050,9 @@ def record_preview(majdata_home: Path, song_dir: Path, difficulty: int,
                     if not video_has_picture(ffmpeg, raw_output):
                         raise RuntimeError("录制结果为纯黑画面")
                     close_explorer_window_for_path(work_dir)
-                    if keep_original:
-                        # 成片导出在任务私有目录中接收录像。跨卷时仅复制原片。
-                        if raw_output.stat().st_dev == output.parent.stat().st_dev:
-                            raw_output.replace(output)
-                        else:
-                            shutil.copyfile(raw_output, output)
-                    else:
-                        crop_recorded_preview(ffmpeg, raw_output, output)
+                    crop_recorded_preview(ffmpeg, raw_output, output)
                     print(f"  [{song_dir.name}] 已生成 {output.relative_to(song_dir)}")
                     return output
-                if on_frame is not None:
-                    frame = _recorded_frames(work_dir)
-                    if frame:
-                        on_frame(frame)
                 if process.poll() is not None:
                     raise RuntimeError(f"MajdataView 录制中退出，退出码 {process.returncode}")
                 time.sleep(2)

@@ -7,7 +7,6 @@ import QtQml.Models
 Item {
     id: page
     property bool canReturn: false
-    readonly property bool searching: grid.headerItem ? grid.headerItem.searching : false
     signal choose(string key)
     signal settings()
     signal browse()
@@ -210,7 +209,6 @@ Item {
             width: grid.width - 16
             height: heading.y + heading.height + 16
             onHeightChanged: if (grid.contentY < 0) Qt.callLater(grid.positionViewAtBeginning)
-            readonly property bool searching: search.activeFocus
             function focusSearch() { search.forceActiveFocus(); search.selectAll() }
             Column {
                 id: titleBlock

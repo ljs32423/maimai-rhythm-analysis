@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-import time
 import unittest
 from unittest.mock import patch
 import wave
@@ -15,6 +14,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 
 from mra.desktop.__main__ import create_window
+from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
 
 
@@ -53,10 +53,10 @@ class DesktopLiveTests(unittest.TestCase):
         self.session = self.factory.return_value
         self.session.start.return_value = 123
         self.session.alive.return_value = True
-        self.session.play.side_effect = lambda *args: time.perf_counter()
-        self.session.resume.side_effect = time.perf_counter
-        self.session.pause.side_effect = time.perf_counter
-        self.session.audio.return_value = 0.0
+        self.session.play.side_effect = lambda *args: ViewerClock(args[2])
+        self.session.resume.return_value = ViewerClock(0)
+        self.session.pause.return_value = ViewerClock(0)
+        self.session.audio.return_value = None
 
         self.ws = Workspace(root)
         self.ws.catalog.cache_path = root / "cache.json"
@@ -137,7 +137,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(self.player.property("chartMs"), 1250)
         # 隐藏简图不能继续订阅时钟，否则每一帧仍会上传整张圆盘。
         self.assertEqual(self.circle.property("positionMs"), 0)
-        self.player.switchSource("simple")
+        self.player.setViewerEnabled(False)
         self.wait_for(lambda: self.session.close.called)
         self.assertFalse(self.live.ready)
         self.assertTrue(self.circle.isVisible())
@@ -177,6 +177,31 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(self.player.property("clockMs"), 1500)
         self.factory.assert_called_once()
 
+    def test_paused_audio_clock_applies_first_and_manual_delay_once(self):
+        self.load()
+        self.player.setProperty("shift", 73.)
+        self.session.pause.return_value = ViewerClock(2254.9)
+        self.player.toggle()
+        self.wait_for(lambda: not self.live.busy)
+        self.player.toggle()
+        self.wait_for(lambda: not self.live.busy)
+        self.assertAlmostEqual(self.player.property("clockMs"), 2254.9)
+        self.assertAlmostEqual(self.player.property("chartMs"), 2254.9 - 250 - 73)
+        self.assertEqual(self.player.property("shift"), 73.)
+
+    def test_idle_connection_stays_active_without_moving_paused_strip(self):
+        self.load()
+        self.player.jump(1500.)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertTrue(self.live._heartbeat.isActive())
+        self.live._heartbeat.timeout.emit()
+        self.wait_for(lambda: self.session.keep_alive.called)
+        self.assertFalse(self.live.busy)
+        self.assertEqual(self.player.property("clockMs"), 1500.)
+        self.assertEqual(self.player.property("chartMs"), 1250.)
+        self.live.release()
+        self.assertFalse(self.live._heartbeat.isActive())
+
     def test_timing_audio_and_difficulty(self):
         self.load()
         self.player.jump(1200)
@@ -187,7 +212,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.player.setProperty("viewerKeys", False)
         self.win.findChild(QQuickItem, "volume").setProperty("value", .5)
         self.wait_for(lambda: self.session.audio.called)
-        self.session.audio.assert_called_with(.5, False)
+        self.assertEqual(self.session.audio.call_args.args, (.5, False))
 
         self.ws.select(self.folder.name, 4)
         self.wait_for(lambda: not self.ws.loading and not self.live.busy)
@@ -255,7 +280,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.session.start.side_effect = start
         self.choose_song()
         self.wait_for(starting.is_set)
-        self.player.switchSource("simple")
+        self.player.setViewerEnabled(False)
         self.wait_for(lambda: self.session.close.called)
         self.assertTrue(self.factory.call_args.args[0].is_set())
         self.session.play.assert_not_called()

@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PySide6.QtGui import QGuiApplication
 
 from mra import export_movie as movie
 from mra.ffmpeg_capabilities import find_binary
-from mra.render_preview import _recorded_frames
 
 
 class ExportMovieTests(unittest.TestCase):
@@ -28,20 +28,18 @@ class ExportMovieTests(unittest.TestCase):
         (self.root / "maidata.txt").write_text(
             "&title=Test:Song / 01?\n&artist=音频\n&wholebpm=120\n&first=0.2\n"
             "&lv_6=13+\n&inote_6=(120){8}1,2,3,E\n", encoding="utf-8")
-        self.preview = self.root / "preview.mp4"
+        (self.root / "track.mp3").touch()
+        self.enterContext(patch.object(movie, "require_majdata_view", return_value=self.root))
+        self.audio = self.enterContext(patch.object(movie, "prepare_audio", return_value=1.))
         self.target = movie.movie_path(self.root, 6, "Test:Song / 01?")
         self.notify = Mock()
 
-    def test_movie_name_and_recording_report(self):
+    def test_movie_name(self):
         self.assertEqual(self.target.relative_to(self.root).as_posix(),
                          "outputs/ReMASTER/movie/【maimai节奏解析】Test Song 01 ReMASTER.mp4")
-        self.assertEqual(_recorded_frames(self.root), 0)
-        (self.root / "ffmpeg-demo.log").write_bytes(
-            b"x" * 50000 + b"\nframe= 199 fps=60\n[libx264 @ 123] frame=219 QP=19.0\nframe=2")
-        self.assertEqual(_recorded_frames(self.root), 219)
 
     def export(self):
-        return movie.export_movie(self.root, 6, self.notify, preview_path=self.preview, offset_sec=.2)
+        return movie.export_movie(self.root, 6, self.notify)
 
     def test_incomplete_output_keeps_previous_movie_and_checks_fallback(self):
         self.target.parent.mkdir(parents=True)
@@ -56,21 +54,36 @@ class ExportMovieTests(unittest.TestCase):
         self.assertEqual(encode.call_count, 2)
         for call, codec in zip(encode.call_args_list, ("h264_nvenc", "libx264")):
             self.assertIn(codec, call.args[0])
-            self.assertEqual(call.args[3:5], (.2, 60))
+            self.assertEqual(call.args[4:6], (.2, 60))
+            self.assertIn("pipe:0", call.args[0])
+            self.assertEqual(sum(arg.endswith(".mp4") for arg in call.args[0]), 1)
         self.assertEqual(self.target.read_bytes(), b"previous")
 
     @unittest.skipUnless(find_binary("ffmpeg") and find_binary("ffprobe"), "需要 FFmpeg 与 ffprobe")
     def test_encodes_full_frame_with_sound_and_synced_strip(self):
         ffmpeg = find_binary("ffmpeg")
-        subprocess.run([
-            ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=60:d=1",
-            "-f", "lavfi", "-i", "sine=frequency=660:duration=1", "-c:v", "libx264",
-            "-c:a", "aac", str(self.preview),
-        ], check=True, capture_output=True)
+
+        def audio(track, notes, first, sfx, output):
+            self.assertEqual((track, len(notes), first, sfx),
+                             (self.root / "track.mp3", 3, .2, self.root / "SFX"))
+            subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=660:duration=1", str(output)], check=True)
+            return 1.
+
+        def frames(folder, difficulty, count, fps, side):
+            self.assertEqual((folder, difficulty, count, fps), (self.root, 6, 60, 60))
+            picture = np.full((side, side, 4), [0, 0, 255, 255], np.uint8)
+            for _ in range(count):
+                yield picture
+
+        self.audio.side_effect = audio
         cap = SimpleNamespace(ffmpeg=ffmpeg, selected="libx264")
-        with patch.object(movie, "detect_capabilities", return_value=cap):
+        with patch.object(movie, "detect_capabilities", return_value=cap), \
+                patch.object(movie, "live_frames", side_effect=frames):
             path = self.export()
         self.assertEqual(path, self.target)
+        self.assertEqual(list(self.root.rglob("*.mp4")), [path])
+        self.assertFalse(self.audio.call_args.args[-1].exists())
         movie._verify(path, 60)
         self.assertEqual(self.notify.call_args.args[0], 1)
 

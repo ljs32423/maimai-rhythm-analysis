@@ -13,12 +13,13 @@ from PySide6.QtQuick import QQuickItem
 
 from ..web_app import _safe_song
 from .thumbnail import Thumbnail
-from .viewer_session import ViewerSession
+from .viewer_clock import ViewerClock
+from .viewer_session import HEARTBEAT_MS, ViewerSession
 
 
 class LiveViewer(QObject):
     changed = Signal()
-    _result = Signal(int, str, object, float, str)
+    _result = Signal(int, str, object, object, str)
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -32,14 +33,15 @@ class LiveViewer(QObject):
         self._revision = 0
         self._key = self._error = ""
         self._difficulty = 0
-        self._ms = self._anchor = 0.0
-        self._requested_at = 0.0
+        self._clock = ViewerClock(0.)
         self._rate, self._speed = 1.0, 7.5
         self._volume, self._keys = .7, True
         self._busy = self._playing = self._closed = False
         self._result.connect(self._finish)
         self._watch = QTimer(self, interval=500)
         self._watch.timeout.connect(self._refresh)
+        self._heartbeat = QTimer(self, interval=HEARTBEAT_MS)
+        self._heartbeat.timeout.connect(self._keep_alive)
         self._mixer = QTimer(self, interval=100, singleShot=True)
         self._mixer.timeout.connect(self._mix)
 
@@ -78,16 +80,9 @@ class LiveViewer(QObject):
         except OSError as exc:
             self._fail(str(exc))
 
-    def _at(self, now):
-        # v6.0.0 的 Timeline 通知恒为零。仅用单调时钟驱动下方节奏条和进度，
-        # 谱面和声音都由 Unity 自己的音频时钟驱动。
-        if self._playing and not self._busy:
-            return self._ms + max(0., now - self._anchor) * self._rate * 1000
-        return self._ms
-
     @Slot(result=float)
     def position(self):
-        return self._at(time.perf_counter())
+        return self._clock.at(time.perf_counter())
 
     @Slot(str, int, float, float, float, float, bool)
     def select(self, key, difficulty, ms, rate, speed, volume, keys):
@@ -113,7 +108,7 @@ class LiveViewer(QObject):
     def seek(self, ms):
         if self._closed or not self._key:
             return
-        self._ms = max(0., ms)
+        self._clock = ViewerClock(max(0., ms))
         if self._session is None:
             self._abort = Event()
             self._session = ViewerSession(self._abort)
@@ -123,8 +118,7 @@ class LiveViewer(QObject):
     def toggle(self):
         if not self._session or self._error:
             return
-        self._requested_at = time.perf_counter()
-        self._ms = self._at(self._requested_at)
+        self._clock = ViewerClock(self.position())
         self._playing = not self._playing
         # 冷启动或定位尚未结束时，保留用户最后一次播放意图。
         if self._busy:
@@ -142,21 +136,29 @@ class LiveViewer(QObject):
         if self._session is not None:
             self._submit("mix")
 
+    def _keep_alive(self):
+        if self._source and not self._busy:
+            self._submit("heartbeat")
+
     def _submit(self, action):
-        if action != "mix":
+        foreground = action not in ("mix", "heartbeat")
+        if foreground:
             self._revision += 1
             self._busy = True
         revision = self._revision
         session = self._session
         key, difficulty = self._key, self._difficulty
         volume, keys = self._volume, self._keys
-        args = self._ms, self._rate, self._speed, volume, keys, not self._playing
+        args = self._clock.ms, self._rate, self._speed, volume, keys, not self._playing
 
         def run():
             if revision != self._revision:
                 return
             try:
                 hwnd = 0
+                if action == "heartbeat":
+                    session.keep_alive()
+                    return
                 if action == "load":
                     folder = _safe_song(self._root, quote(key, safe=""))
                     hwnd = session.start()
@@ -164,40 +166,40 @@ class LiveViewer(QObject):
                         return
                     if not hwnd:
                         raise RuntimeError("未找到 MajdataViewX 渲染窗口")
-                    anchor = session.play(folder, difficulty, *args)
+                    clock = session.play(folder, difficulty, *args)
                 elif action == "mix":
-                    anchor = session.audio(volume, keys)
-                    if not anchor:
+                    # 改主音量时 Unity 会暂时停住，校准完成前同步冻结节奏条。
+                    clock = session.audio(volume, keys, on_pause=lambda paused:
+                                          self._result.emit(revision, "mix", 0, paused, ""))
+                    if clock is None:
                         return
                 elif action == "pause":
-                    anchor = session.pause()
+                    clock = session.pause()
                 else:
                     session.audio(volume, keys)
-                    anchor = session.resume()
-                self._result.emit(revision, action, hwnd, anchor, "")
+                    clock = session.resume()
+                self._result.emit(revision, action, hwnd, clock, "")
             except Exception as exc:
-                self._result.emit(revision, action, 0, 0., str(exc) or type(exc).__name__)
+                self._result.emit(revision, action, 0, None, str(exc) or type(exc).__name__)
 
         self._pool.submit(run)
-        if action != "mix":
+        if foreground:
             self.changed.emit()
 
-    @Slot(int, str, object, float, str)
-    def _finish(self, revision, action, hwnd, anchor, error):
+    @Slot(int, str, object, object, str)
+    def _finish(self, revision, action, hwnd, clock, error):
         if self._closed or revision != self._revision:
             return
         if error:
             self._fail(error)
             return
+        self._clock = clock
         if action == "mix":
-            self._anchor += anchor
-            return
+            return  # 播放时由 FrameAnimation 逐帧取最新时钟。
         if action == "load":
             self._source = hwnd
             self._watch.start()
-        elif action == "pause":
-            self._ms += max(0., anchor - self._requested_at) * self._rate * 1000
-        self._anchor = anchor
+            self._heartbeat.start()
         self._busy = False
         self._refresh()
         self.changed.emit()
@@ -208,11 +210,12 @@ class LiveViewer(QObject):
 
     @Slot()
     def release(self):
-        self._ms = self.position()
+        self._clock = ViewerClock(self.position())
         self._revision += 1
         self._abort.set()
         self._mixer.stop()
         self._watch.stop()
+        self._heartbeat.stop()
         self._thumbnail.hide()
         self._source = 0
         self._key = ""

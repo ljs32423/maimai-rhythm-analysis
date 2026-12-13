@@ -78,7 +78,7 @@ Popup {
                     height: parent.height; color: "#65e6cc"; radius: 3
                 }
             }
-            Ink { text: "按原速导出整首曲目，完成后恢复实时预览。"; color: "#a3afc2" }
+            Ink { text: "后台录制整首曲目，只保存最终 MP4。"; color: "#a3afc2" }
         }
         ScrollView {
             visible: panel.completed || panel.failed

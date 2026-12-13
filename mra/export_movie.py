@@ -1,19 +1,24 @@
-"""把 MajdataViewX 谱面录像和按时间戳绘制的节奏解析合成为成片。"""
+"""把桌面实时谱面、信息栏和节奏条直接写进同一条视频流。"""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 from fractions import Fraction
 
+import numpy as np
+
 from .difficulty import difficulty_file_stem, difficulty_output_dir
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
-from .movie_panel import MoviePanel, PANEL_WIDTH, ROW_HEIGHT
+from .movie_audio import prepare_audio
+from .movie_capture import live_frames
+from .movie_panel import MoviePanel, PANEL_HEIGHT, PANEL_WIDTH
 from .movie_strip import MovieStrip
+from .render_preview import RECORD_QUALITY, require_majdata_view
 from .simai_parser import parse_maidata
 
 
@@ -38,46 +43,20 @@ def probe_video(path: Path) -> dict:
 
 
 def movie_path(song_dir: Path, difficulty: int, title: str) -> Path:
-    """成片和可复用的谱面预览分开保存。标题中允许有日文、空格及全角符号。"""
+    """保留原有的成片目录和文件名。标题中允许有日文、空格及全角符号。"""
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title or song_dir.name)
     title = " ".join(title.split())[:70].strip(" .") or "未命名"
     name = f"【maimai节奏解析】{title} {difficulty_file_stem(difficulty)}.mp4"
     return difficulty_output_dir(song_dir, difficulty) / "movie" / name
 
 
-def _graph() -> str:
-    """在 FFmpeg 内缩放原录像，只从 Python 传输节奏条和信息栏。"""
-    # 管道帧的上半部分是完整节奏条，下半部分是横排的三块曲目信息。
-    # 全部裁切点为偶数，先转 4:2:0 再拼接，避免额外的整幅 RGBA 往返。
-    left = LEFT_MARGIN + SIDE
-    right = WIDTH - left
-    x = 128
-    y = (SIDE - ROW_HEIGHT * 3) // 2
-    filters = [
-        f"[0:v:0]fps=fps={FPS}:start_time=0:round=up,crop=min(iw\\,ih):min(iw\\,ih),"
-        f"scale={SIDE}:{SIDE}:flags=lanczos:out_color_matrix=bt709,setsar=1,"
-        f"format=yuv420p,pad={left}:{SIDE}:{LEFT_MARGIN}:0:black[score]",
-        "[1:v:0]scale=out_color_matrix=bt709,format=yuv420p,split=4[bar][a][b][c]",
-        f"[bar]crop={WIDTH}:{STRIP_HEIGHT}:0:0[strip]",
-    ]
-    for i, label in enumerate("abc"):
-        filters.append(f"[{label}]crop={PANEL_WIDTH}:{ROW_HEIGHT}:"
-                       f"{i * PANEL_WIDTH}:{STRIP_HEIGHT}[row{i}]")
-    filters += [
-        f"[row0][row1][row2]vstack=inputs=3,pad={right}:{SIDE}:{x}:{y}:black[info]",
-        "[score][info]hstack=inputs=2:shortest=1[top]",
-        "[top][strip]vstack=inputs=2:shortest=1[out]",
-    ]
-    return ";".join(filters)
-
-
-def _command(ffmpeg, codec, source, output, duration):
+def _command(ffmpeg, codec, audio, output, duration):
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-nostdin",
-        "-i", str(source), "-f", "rawvideo", "-pixel_format", "bgra",
-        "-video_size", f"{WIDTH}x{STRIP_HEIGHT + ROW_HEIGHT}", "-framerate", str(FPS),
-        "-i", "pipe:0", "-filter_complex", _graph(), "-map", "[out]", "-map", "0:a:0",
-        *encoder_args(codec, "high"), "-g", str(FPS * 2), "-pix_fmt", "yuv420p",
+        "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", f"{WIDTH}x{HEIGHT}",
+        "-framerate", str(FPS), "-i", "pipe:0", "-i", str(audio),
+        "-map", "0:v:0", "-map", "1:a:0", "-vf", "scale=out_color_matrix=bt709",
+        *encoder_args(codec, RECORD_QUALITY), "-g", str(FPS * 2), "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-c:a", "aac", "-b:a", "256k", "-ac", "2", "-ar", "48000",
         "-af", "aresample=async=1:first_pts=0,apad", "-t", f"{duration:.9f}",
@@ -89,7 +68,28 @@ class _EncodingError(RuntimeError):
     pass
 
 
-def _encode(command, strip, panel, offset, frames, progress):
+def _write_frames(pipe, source, strip, panel, offset, frames, progress):
+    # 复用一张画布。录制时只传这张已排好的完整界面，不经过预览视频文件。
+    canvas = np.zeros((HEIGHT, WIDTH, 4), np.uint8)
+    canvas[:, :, 3] = 255
+    x = LEFT_MARGIN + SIDE + 128
+    y = (SIDE - PANEL_HEIGHT) // 2
+    info = canvas[y:y + PANEL_HEIGHT, x:x + PANEL_WIDTH]
+    for index, circle in enumerate(source):
+        elapsed = index / FPS
+        chart_time = elapsed - offset
+        _, _, measure, signature = strip.state(chart_time)
+        canvas[:SIDE, LEFT_MARGIN:LEFT_MARGIN + SIDE] = circle
+        bar = np.frombuffer(strip.frame(chart_time), np.uint8)
+        canvas[SIDE:] = bar.reshape(STRIP_HEIGHT, WIDTH, 4)
+        info[:] = np.frombuffer(panel.frame(elapsed, measure, signature), np.uint8).reshape(info.shape)
+        pipe.write(canvas)
+        if index % 30 == 0:
+            progress(.05 + index / frames * .93,
+                     f"正在录制解析界面  {index // FPS} / {math.ceil(frames / FPS)} 秒")
+
+
+def _encode(command, source, strip, panel, offset, frames, progress):
     # stderr 不能与高吞吐量的 stdin 同时使用无人读取的 PIPE。
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -97,15 +97,7 @@ def _encode(command, strip, panel, offset, frames, progress):
         try:
             try:
                 with proc.stdin as pipe:
-                    for index in range(frames):
-                        elapsed = index / FPS
-                        chart_time = elapsed - offset
-                        _, _, measure, signature = strip.state(chart_time)
-                        pipe.write(strip.frame(chart_time))
-                        pipe.write(panel.frame(elapsed, measure, signature))
-                        if index % 30 == 0:
-                            progress(index / frames * .98, f"正在合成解析视频  {index // FPS} / "
-                                     f"{math.ceil(frames / FPS)} 秒")
+                    _write_frames(pipe, source, strip, panel, offset, frames, progress)
             except BrokenPipeError:
                 # 编码器初始化失败时读取实际错误，再决定是否回退到软件编码。
                 pass
@@ -133,43 +125,50 @@ def _verify(path, frames):
         raise _EncodingError("成片音轨缺失或音画时长不一致")
 
 
-def export_movie(song_dir: Path, difficulty: int, progress, *,
-                 preview_path: Path, offset_sec: float) -> Path:
-    """在独立进程中合成，成片校验成功后才替换旧文件。"""
+def export_movie(song_dir: Path, difficulty: int, progress) -> Path:
+    """仅写入待校验的成片，校验成功后原子替换旧文件。"""
     from PySide6.QtGui import QGuiApplication
     from .export_player import player_scene
 
-    # 无需创建窗口。Windows 仍使用系统字体和字体回退，避免中日文变成方块。
-    if os.name != "nt" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    progress(.01, "正在检查谱面和音频")
+    song_dir = Path(song_dir).resolve()
+    for name in ("maidata.txt", "track.mp3"):
+        if not (song_dir / name).is_file():
+            raise FileNotFoundError(f"缺少 {name}")
+    song = parse_maidata(str(song_dir / "maidata.txt"))
+    chart = song.charts.get(difficulty)
+    if not chart or not chart.notes:
+        raise ValueError("所选难度不存在或没有音符")
+    if not math.isfinite(song.first_offset):
+        raise ValueError("谱面起点 &first 无效")
+    home = require_majdata_view()
+    caps = detect_capabilities()
     app = QGuiApplication.instance() or QGuiApplication(["mra-export"])
     if not isinstance(app, QGuiApplication):
         raise RuntimeError("需要 Qt 图形环境来绘制解析视频")
-    song_dir, preview_path = Path(song_dir).resolve(), Path(preview_path).resolve()
-    song = parse_maidata(str(song_dir / "maidata.txt"))
     manifest, scene = player_scene(song_dir, song, difficulty, live=True)
-    info = probe_video(preview_path)
-    video = next(s for s in info["streams"] if s["codec_type"] == "video")
-    duration = float(video.get("duration") or info["format"]["duration"])
-    if not math.isfinite(duration) or duration <= 0 or not math.isfinite(offset_sec):
-        raise ValueError("录制时长或音频偏移无效")
-    frames = math.ceil(duration * FPS - .0001)
     strip = MovieStrip(manifest, scene, WIDTH, STRIP_HEIGHT)
     measures = len(manifest["timing"]["measure_boundaries"])
-    panel = MoviePanel(song, difficulty, measures, frames / FPS)
     target = movie_path(song_dir, difficulty, song.title)
     target.parent.mkdir(parents=True, exist_ok=True)
-    caps = detect_capabilities()
     tmp = Path(tempfile.gettempdir())
     if tmp.stat().st_dev != target.parent.stat().st_dev:
         tmp = target.parent
     with tempfile.TemporaryDirectory(dir=tmp, prefix="movie-") as work:
         output = Path(work) / "export.mp4"
+        audio = Path(work) / "mix.wav"
+        progress(.02, "正在准备原曲和键音")
+        duration = prepare_audio(song_dir / "track.mp3", chart.notes, song.first_offset,
+                                 home / "SFX", audio)
+        frames = math.ceil(duration * FPS - .0001)
+        panel = MoviePanel(song, difficulty, measures, frames / FPS)
         for codec in dict.fromkeys((caps.selected, "libx264")):
-            print(f"合成编码器 {codec}，共 {frames} 帧", flush=True)
-            command = _command(caps.ffmpeg, codec, preview_path, output, frames / FPS)
+            progress(.04, "正在启动实时预览")
+            print(f"视频编码器 {codec}，共 {frames} 帧", flush=True)
+            command = _command(caps.ffmpeg, codec, audio, output, frames / FPS)
             try:
-                _encode(command, strip, panel, offset_sec, frames, progress)
+                with closing(live_frames(song_dir, difficulty, frames, FPS, SIDE)) as source:
+                    _encode(command, source, strip, panel, song.first_offset, frames, progress)
                 progress(.99, "正在校验画面、帧数和音轨")
                 _verify(output, frames)
                 break

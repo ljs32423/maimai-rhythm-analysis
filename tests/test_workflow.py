@@ -178,7 +178,7 @@ class WorkflowTests(unittest.TestCase):
     def test_preview_recording_uses_2k_at_60_fps(self):
         """录制窗口为 2560x1440，ffmpeg 参数固定 60fps、cfr 与 ultrafast。"""
         self.assertEqual(render_preview.render_window_size(), (2560, 1440))
-        arguments = render_preview.RECORDER_FFMPEG_ARGUMENTS
+        arguments = render_preview.recorder_ffmpeg_arguments()
         self.assertIn('-s "{0}x{1}"', arguments)
         self.assertIn('-r 60', arguments)
         self.assertIn('-preset ultrafast', arguments)
@@ -315,10 +315,12 @@ class WorkflowTests(unittest.TestCase):
                 result = render_preview.record_preview(home, song, 5, force=True, timeout=1)
 
             if legacy:
+                calls["configure_recorder"].assert_called_once_with(home)
                 ready.assert_not_called()
                 calls["post_record"].assert_called_once()
                 calls["post_record_majdatax"].assert_not_called()
             else:
+                calls["configure_recorder"].assert_not_called()
                 self.assertEqual(ready.call_count, 2)
                 calls["post_record"].assert_not_called()
                 calls["post_record_majdatax"].assert_called_once()

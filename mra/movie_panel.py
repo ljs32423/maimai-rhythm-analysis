@@ -9,9 +9,10 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QLinearGradient,
 from .difficulty import difficulty_name
 
 
-PANEL_WIDTH, ROW_HEIGHT = 640, 180
-_LEFT, _RIGHT = 36, PANEL_WIDTH - 36
-_WIDTH = _RIGHT - _LEFT
+PANEL_WIDTH, PANEL_HEIGHT = 640, 540
+_CONTROLS_TOP = 360
+_LEFT = 36
+_WIDTH = PANEL_WIDTH - 2 * _LEFT
 _TEXT = "#f5f5f7"
 _MONO = ["Consolas", "Microsoft YaHei", "monospace"]
 _SANS = ["Microsoft YaHei", "Yu Gothic", "Noto Sans CJK SC", "sans-serif"]
@@ -83,30 +84,25 @@ def _pill(painter, x, width, label, value, color, edge):
 
 
 class MoviePanel:
-    """每帧返回并排的三个 640×180 区块，便于与 1920 宽的节奏条共用一条管道。"""
+    """复用整块右栏画布，只更新下方的进度和拍号。"""
 
     def __init__(self, song, difficulty: int, measures: int, duration: float):
         self._total = measures
         self._duration = duration
         self._last = None
-        self._frame = QImage(PANEL_WIDTH * 3, ROW_HEIGHT, QImage.Format_RGB32)
+        self._frame = QImage(PANEL_WIDTH, PANEL_HEIGHT, QImage.Format_RGB32)
         self._frame.fill(Qt.black)
-        info = QImage(PANEL_WIDTH, ROW_HEIGHT * 2, QImage.Format_RGB32)
-        info.fill(Qt.black)
-        with QPainter(info) as painter:
-            _header(painter, song, difficulty)
         with QPainter(self._frame) as painter:
-            for i in range(2):
-                painter.drawImage(i * PANEL_WIDTH, 0, info, 0, i * ROW_HEIGHT, PANEL_WIDTH, ROW_HEIGHT)
+            _header(painter, song, difficulty)
 
     def frame(self, elapsed: float, measure: int, signature: str) -> memoryview:
         """缓冲区在下一帧复用。调用方在继续绘制之前将它写入编码器。"""
         with QPainter(self._frame) as painter:
-            painter.translate(PANEL_WIDTH * 2, 0)
+            painter.translate(0, _CONTROLS_TOP)
             painter.setRenderHint(QPainter.Antialiasing)
             state = int(elapsed), measure, signature
             if self._last != state:
-                painter.fillRect(0, 0, PANEL_WIDTH, ROW_HEIGHT, Qt.black)
+                painter.fillRect(0, 0, PANEL_WIDTH, PANEL_HEIGHT - _CONTROLS_TOP, Qt.black)
                 painter.setPen(QPen(QColor("#2c2e3d"), 1))
                 painter.setBrush(QColor("#12131b"))
                 painter.drawRoundedRect(QRectF(_LEFT, 5, _WIDTH, 140), 20, 20)

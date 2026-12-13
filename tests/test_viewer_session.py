@@ -1,4 +1,5 @@
 """用本地模拟的 v6 控制消息验证实时预览，不启动 Unity 或访问控制端口。"""
+import io
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,17 @@ from unittest.mock import Mock, call, patch
 
 from mra import render_preview as rp
 from mra.desktop import viewer_session
+
+
+class PreviewConnectionTests(unittest.TestCase):
+    def test_ping_while_idle_gets_masked_pong_before_next_message(self):
+        ws = rp.SimpleWebSocket.__new__(rp.SimpleWebSocket)
+        ws.sock = Mock()
+        ws.sock.recv.side_effect = io.BytesIO(b"\x89\x03abc\x81\x02{}").read
+        self.assertEqual(ws.recv_text(), "{}")
+        frame = ws.sock.sendall.call_args.args[0]
+        self.assertEqual(frame[:2], b"\x8a\x83")
+        self.assertEqual(bytes(a ^ b for a, b in zip(frame[2:6], frame[6:])), b"abc")
 
 
 class ViewerLaunchTests(unittest.TestCase):
@@ -40,6 +52,8 @@ class ViewerSessionTests(unittest.TestCase):
         self.busy = self.stub(rp, "majdatax_ws_ready", False)
         self.launch = self.stub(viewer_session, "_launch", self.process)
         self.locate = self.stub(viewer_session, "locate_viewer", 45)
+        self.stamp = self.stub(viewer_session, "paused_timestamp", None)
+        self.read_ms = self.stub(viewer_session, "clock_ms", None)
         self.connect = self.stub(rp, "SimpleWebSocket", self.ws)
         self.session = viewer_session.ViewerSession(self.abort)
         self.addCleanup(self.session.close)
@@ -62,8 +76,8 @@ class ViewerSessionTests(unittest.TestCase):
         message = json.loads(text)
         kind = message["requestType"]
         self.messages.append((kind, message["requestData"]))
-        reply = (200, 206, 201, 204, 202, 205)[kind]
-        state = (0, 1, 3, 4, 3, 1)[kind]
+        reply = (200, 206, 201, 204, 202, 205, 200)[kind]
+        state = (0, 1, 3, 4, 3, 1, 3)[kind]
         self.replies.append('{"responseType":203}')
         self.replies.append(json.dumps({
             "responseType": reply, "responseData": {"State": state, "Timeline": 0},
@@ -124,7 +138,9 @@ class ViewerSessionTests(unittest.TestCase):
         self.session.start()
         with patch.object(viewer_session.time, "perf_counter", return_value=41.5):
             anchor = self.session.play(self.folder, 5, 1520, 0.8, 6, 0.5, True, False)
-        self.assertEqual(anchor, 41.5)
+        self.assertEqual(anchor.at(41.5), 1520)
+        self.assertAlmostEqual(anchor.at(42.54), 2320)
+        self.stamp.assert_not_called()
         self.assertEqual([kind for kind, _ in self.messages], [0, 1, 2])
         setting, assets, play = [data for _, data in self.messages]
         self.assertEqual(setting["ViewSetting"]["TapSpeed"], 6)
@@ -168,14 +184,54 @@ class ViewerSessionTests(unittest.TestCase):
         self.assertEqual(mix["Track"], 0.7)
         self.assertTrue(all(v == 0 for k, v in mix.items() if k != "Track"))
 
+    def test_repeated_pauses_lock_to_viewer_instead_of_accumulating_delay(self):
+        self.session.start()
+        self.session.play(self.folder, 5, 18000, 1, 7, 0.5, False, True)
+        self.stamp.assert_not_called()
+        for i in range(12):
+            now = 11.0 + i
+            self.read_ms.return_value = 18000 + (i + 1) * 384.5
+            with patch.object(viewer_session.time, "perf_counter", side_effect=[now, now + .43]):
+                playing = self.session.resume()
+                paused = self.session.pause()
+            self.assertAlmostEqual(playing.at(now + .02), 18000 + i * 384.5)
+            self.assertEqual(paused.at(now + 2), self.read_ms.return_value)
+            self.stamp.assert_called_with(45, 1234)
+
+    def test_heartbeat_ignores_zero_timeline_and_keeps_pause_available(self):
+        self.session.start()
+        with patch.object(viewer_session.time, "perf_counter", side_effect=[1., 11.04]):
+            self.session.play(self.folder, 5, 1200, 1, 7, 0.5, True, False)
+            self.session.keep_alive()
+            self.session.keep_alive()
+            paused = self.session.pause()
+        self.assertEqual([kind for kind, _ in self.messages], [0, 1, 2, 6, 6, 3, 0])
+        self.assertAlmostEqual(paused.ms, 11200.)
+
+    def test_failed_capture_uses_local_time_without_stopping_preview(self):
+        self.session.start()
+        self.stamp.side_effect = OSError("无法读取窗口")
+        with patch.object(viewer_session.time, "perf_counter", side_effect=[1., 1.54]):
+            self.session.play(self.folder, 5, 1500, .5, 7, 0.5, True, False)
+            paused = self.session.pause()
+        self.assertAlmostEqual(paused.at(5), 1750.)
+        self.assertTrue(self.session.alive())
+
     def test_volume_reapplied_to_track_and_key_sounds(self):
         self.session.start()
-        self.session.play(self.folder, 5, 120, 1, 7, 0.5, False, False)
+        with patch.object(viewer_session.time, "perf_counter", return_value=0.5):
+            self.session.play(self.folder, 5, 120, 1, 7, 0.5, False, False)
         self.messages.clear()
-        self.session.audio(0.5, True)
+        self.assertIsNone(self.session.audio(0.5, True))
+        self.stamp.assert_not_called()
         self.assertEqual([k for k, _ in self.messages], [0])
         self.assertGreater(self.messages[0][1]["VolumeSetting"]["Tap"], 0)
+        self.read_ms.return_value = 575.4
+        frozen = []
         with patch.object(viewer_session.time, "perf_counter", side_effect=[1.0, 1.025]):
-            self.assertAlmostEqual(self.session.audio(0, True), .025)
+            clock = self.session.audio(0, True, on_pause=frozen.append)
+        self.assertAlmostEqual(frozen[0].at(2.), 580.)
+        self.assertAlmostEqual(clock.at(1.035), 575.4)
+        self.assertAlmostEqual(clock.at(1.165), 675.4)
         self.assertEqual([k for k, _ in self.messages[1:]], [3, 0, 4])
         self.assertFalse(any(self.messages[-2][1]["VolumeSetting"].values()))

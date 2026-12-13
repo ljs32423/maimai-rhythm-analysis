@@ -146,7 +146,7 @@ Popup {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "低于 1080p 或 60 fps 的录制设置会自动提升。成片固定为 1080p、60 fps。"
+                text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "桌面直录固定为 1080p、60 fps。上方宽高和帧率仅用于独立预览视频。"
             }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#303743" }

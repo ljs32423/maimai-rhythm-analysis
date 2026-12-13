@@ -1,13 +1,19 @@
 """桌面实时预览的 MajdataViewX 会话。所有阻塞操作由同一后台线程串行调用。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 import subprocess
 import threading
 import time
 
-from .thumbnail import locate_viewer
+from .thumbnail import locate_viewer, paused_timestamp
+from .viewer_clock import ViewerClock, clock_ms
+
+
+# v6 的控制连接约每分钟发一次 Ping，保持亚秒级响应。
+HEARTBEAT_MS = 400
 
 
 def _launch(home: Path) -> subprocess.Popen:
@@ -30,6 +36,9 @@ class ViewerSession:
     def __init__(self, abort: threading.Event):
         self._abort = abort
         self._process: subprocess.Popen | None = None
+        self._hwnd = 0
+        self._clock = ViewerClock(0)
+        self._rate = 1.
         self._ws = None
         self._loaded: dict | None = None
         self._setting: dict | None = None
@@ -51,7 +60,8 @@ class ViewerSession:
 
         self._check_abort()
         if self.alive():
-            return locate_viewer(self._process.pid)
+            self._hwnd = locate_viewer(self._process.pid)
+            return self._hwnd
         self.close()
         home = rp.require_majdata_view()
         if rp.majdatax_ws_ready():
@@ -78,6 +88,7 @@ class ViewerSession:
                         pass  # Unity 会先创建窗口，稍后才开始接受控制请求。
                 self._check_abort()
                 if hwnd and self._ws is not None:
+                    self._hwnd = hwnd
                     return hwnd
                 self._abort.wait(0.08)
             raise TimeoutError("MajdataViewX 启动超时，请检查版本及实时预览端口。")
@@ -105,8 +116,12 @@ class ViewerSession:
         mix["Track"] = level
         self._request(0, 200, {**self._setting, "VolumeSetting": mix})
 
+    def keep_alive(self) -> None:
+        # 长时间不操作也要读取心跳并应答 Ping，否则再按暂停时控制连接已断开。
+        self._request(6, 200)
+
     def play(self, folder: Path, difficulty: int, position_ms: float, rate: float,
-             speed: float, volume: float, keys: bool, paused: bool) -> float:
+             speed: float, volume: float, keys: bool, paused: bool) -> ViewerClock:
         from .. import render_preview as rp
 
         self.stop()
@@ -123,47 +138,70 @@ class ViewerSession:
             self._request(1, 206, load)
             self._loaded = load
         status = self._request(2, 201, play)
-        # v6 的 Timeline 固定为 0，使用播放确认时刻作为本地时钟锚点。
         anchor = time.perf_counter()
         if status.get("State", 3) != 3:
             raise RuntimeError(status.get("ErrMsg") or "MajdataViewX 未能播放该谱面。")
+        self._rate = rate
+        self._clock = ViewerClock(max(0., position_ms))
         if paused:
             self._request(3, 204)
             self._paused = True
-        return anchor
+        else:
+            self._clock = self._clock.play(anchor, rate)
+        return self._clock
 
-    def pause(self) -> float:
+    def _read_clock_ms(self) -> float | None:
+        if self._process is None or self._abort.is_set():
+            return None
+        try:
+            return clock_ms(paused_timestamp(self._hwnd, self._process.pid))
+        except (OSError, AttributeError, RuntimeError, TypeError, ValueError):
+            # 部分系统或 Qt 版本无法取回 Unity 画面，不能因此中断播放。
+            return None
+
+    def _pause(self, muted: bool, on_pause: Callable[[ViewerClock], None] | None = None) -> None:
+        self._request(3, 204)
+        self._paused = True
+        stopped = time.perf_counter()
+        if on_pause:
+            on_pause(ViewerClock(self._clock.at(stopped)))
+        # 配置回执也给 Unity 留出一帧提交暂停画面。v6 的 Timeline 恒为 0，
+        # 左下角显示的是 AudioTime，不能再扣一次谱面的 &first。
+        self._configure(muted=muted)
+        self._clock = self._clock.pause(stopped, self._read_clock_ms())
+
+    def pause(self) -> ViewerClock:
         if self._setting is not None and not self._paused:
-            self._request(3, 204)
-            self._paused = True
-            anchor = time.perf_counter()
-            self._configure(muted=True)
-            return anchor
-        return time.perf_counter()
+            self._pause(muted=True)
+        return self._clock
 
-    def resume(self) -> float:
+    def _resume(self) -> None:
+        self._request(4, 202)
+        self._paused = False
+        self._clock = self._clock.play(time.perf_counter(), self._rate)
+
+    def resume(self) -> ViewerClock:
         if self._paused:
             self._configure(muted=False)
-            self._request(4, 202)
-            self._paused = False
-        return time.perf_counter()
+            self._resume()
+        return self._clock
 
-    def audio(self, volume: float, keys: bool) -> float:
-        """更新混音，返回音轨被临时暂停的秒数，用于节奏条校时。"""
+    def audio(self, volume: float, keys: bool,
+              on_pause: Callable[[ViewerClock], None] | None = None) -> ViewerClock | None:
+        """只有音轨被临时暂停时才需要更新节奏条的时钟。"""
         change_track = self._volume != volume
         if not change_track and self._keys == keys:
-            return 0.
+            return None
         self._volume, self._keys = volume, keys
         if self._setting is None or self._paused:
-            return 0.
+            return None
         # v6 只在播放或恢复时应用 Track 音量，键音设置则立即生效。
         if change_track:
-            self._request(3, 204)
-            paused_at = time.perf_counter()
-            self._paused = True
-            return self.resume() - paused_at
+            self._pause(muted=False, on_pause=on_pause)
+            self._resume()
+            return self._clock
         self._configure(muted=False)
-        return 0.
+        return None
 
     def stop(self) -> None:
         if self._setting is not None:
@@ -176,6 +214,7 @@ class ViewerSession:
     def close(self) -> None:
         ws, self._ws = self._ws, None
         process, self._process = self._process, None
+        self._hwnd = 0
         self._loaded = self._setting = None
         self._paused = False
         if ws is not None:
