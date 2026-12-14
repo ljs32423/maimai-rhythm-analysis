@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from mra import movie_job
 from mra import export_movie as composer
-from mra.movie_capture import _resample, live_frames
+from mra.movie_capture import _regulate_playback, _resample, live_frames
 from mra.web_jobs import JobManager
 
 
@@ -172,6 +172,29 @@ class MovieSourceTests(unittest.TestCase):
         self.assertEqual(list(_resample(frames, 5, 60)), [0, 1, 2, 3, 4])
         with self.assertRaisesRegex(RuntimeError, "缺少连续画面"):
             list(_resample(iter([(0., 1), (1., 2)]), 50, 60))
+
+    def test_stalled_encoder_pauses_viewer_even_while_no_frames_are_consumed(self):
+        viewer, pending, stop = Mock(), Mock(), threading.Event()
+        playing, paused = threading.Event(), threading.Event()
+        pending.qsize.return_value = 0
+        viewer.resume.side_effect = playing.set
+        viewer.pause.side_effect = paused.set
+        thread = threading.Thread(target=_regulate_playback, args=(viewer, pending, stop))
+        thread.start()
+        try:
+            self.assertTrue(playing.wait(2))
+            playing.clear()
+            pending.qsize.return_value = 12
+            self.assertTrue(paused.wait(2))
+            self.assertFalse(playing.is_set())
+            pending.qsize.return_value = 2
+            self.assertTrue(playing.wait(2))
+        finally:
+            stop.set()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        viewer.pause.assert_called_once()
+        self.assertEqual(viewer.resume.call_count, 2)
 
     def test_early_stop_closes_only_the_muted_preview(self):
         with patch("mra.movie_capture.ViewerSession") as factory, \

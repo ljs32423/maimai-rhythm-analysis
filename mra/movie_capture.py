@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 from pathlib import Path
 from queue import Empty, Full, Queue
-from threading import Event
+from threading import Event, Thread
 import time
 
 from PySide6.QtGui import QImage
@@ -12,6 +12,24 @@ from PySide6.QtGui import QImage
 from .desktop.viewer_clock import STAMP_HEIGHT, STAMP_TOP, STAMP_WIDTH, clock_ms
 from .desktop.viewer_session import HEARTBEAT_MS, ViewerSession
 from .render_preview import DEFAULT_TAP_SPEED
+
+
+def _regulate_playback(session, pending, stopped):
+    """编码进程阻塞写管道时也要能暂停预览，避免录制队列在两次取帧之间溢出。"""
+    playing = False
+    last_check = time.monotonic()
+    while not stopped.is_set():
+        depth = pending.qsize()
+        if playing and depth >= 12:
+            session.pause()
+            playing = False
+        elif not playing and depth <= 2:
+            session.resume()
+            playing = True
+        if time.monotonic() - last_check >= HEARTBEAT_MS / 1000:
+            session.keep_alive()
+            last_check = time.monotonic()
+        stopped.wait(.02)
 
 
 def _samples(session: ViewerSession, hwnd: int, side: int):
@@ -58,28 +76,32 @@ def _samples(session: ViewerSession, hwnd: int, side: int):
         nonlocal error
         error = error or "实时预览窗口已关闭"
 
+    stopped = Event()
+
+    def regulate():
+        nonlocal error
+        try:
+            _regulate_playback(session, pending, stopped)
+        except Exception as exc:
+            error = str(exc) or "无法控制实时预览"
+
+    controller = Thread(target=regulate, name="movie-playback")
     stream = capture.start_free_threaded()
     try:
-        playing = False
-        last_check = time.monotonic()
         while True:
             if error:
                 raise RuntimeError(error)
-            # 编码器跟不上时停在当前帧，等管道排空后续播，成片仍按原速。
-            if playing and pending.qsize() >= 12:
-                session.pause()
-                playing = False
-            elif not playing and last_ms >= 0 and pending.qsize() <= 2:
-                session.resume()
-                playing = True
-            if time.monotonic() - last_check >= HEARTBEAT_MS / 1000:
-                session.keep_alive()
-                last_check = time.monotonic()
             try:
                 yield pending.get(timeout=5)
             except Empty:
                 raise RuntimeError(error or "未收到带时码的预览画面，请确认 Windows 支持窗口捕获") from None
+            # 首帧写入后再开始播放。整个采集阶段只有控制线程操作预览会话。
+            if controller.ident is None:
+                controller.start()
     finally:
+        stopped.set()
+        if controller.ident is not None:
+            controller.join()
         stream.stop()
 
 
