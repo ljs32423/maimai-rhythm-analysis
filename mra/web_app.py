@@ -391,6 +391,7 @@ def _song_catalog_summary(song_dir: Path, *, files: dict[str, os.DirEntry[str]] 
         "chart_type": chart_type(song_dir, content),
         "artist": maidata_field(content, "artist"),
         "bpm": bpm,
+        "cover_file": cover.name if cover else None,
         "cover_url": _cover_url(song_dir, cover),
         "difficulties": [
             {
@@ -453,6 +454,11 @@ class _SongCatalogIndex:
         self._root_mtime_ns = data.get("root_mtime_ns")
         # 兼容没有单曲签名的旧版 JSON，下一次扫描再补齐。
         self._stamps = data["stamps"] if isinstance(data.get("stamps"), dict) else {}
+        # 旧缓存的文件签名已包含封面名，桌面卡片可以直接使用，无需重新扫描目录。
+        for row in self._songs:
+            stamp = self._stamps.get(row["id"])
+            if isinstance(stamp, list) and len(stamp) == 5 and isinstance(stamp[2], str):
+                row.setdefault("cover_file", stamp[2])
 
     def _save_persistent(
         self,

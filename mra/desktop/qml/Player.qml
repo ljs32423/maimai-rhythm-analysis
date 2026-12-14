@@ -483,12 +483,10 @@ Item {
             enabled: player.active && strip.ready && !player.playing && !player.exporting
             acceptedButtons: Qt.RightButton
             hoverEnabled: enabled
-            readonly property var point: {
-                if (!containsMouse || !enabled || desk.savingSweep) return {}
-                // 命中区域随播放位置、缩放和窗口大小变化，即使鼠标没有移动。
-                const layout = [strip.positionMs, strip.zoom, strip.width, strip.height]
-                return strip.eventAt(mouseX, mouseY)
-            }
+            // 即使鼠标没有移动，定位、缩放和窗口尺寸变化也要重新做命中测试。
+            readonly property var point: containsMouse && enabled && !desk.savingSweep
+                                         && strip.width > 0 && strip.height > 0 && strip.zoom > 0
+                                         && Number.isFinite(strip.positionMs) ? strip.eventAt(mouseX, mouseY) : ({})
             cursorShape: desk.savingSweep ? Qt.BusyCursor : point.index !== undefined ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: mouse => {
                 if (desk.savingSweep) return

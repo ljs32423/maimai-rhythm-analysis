@@ -38,6 +38,10 @@ def wait_for(predicate):
     timeout.start()
     if not predicate():
         loop.exec()
+    check.stop()
+    timeout.stop()
+    check.timeout.disconnect()
+    timeout.timeout.disconnect()
     if not predicate():
         raise AssertionError("等待桌面后台任务超时")
 
@@ -47,6 +51,8 @@ class DesktopTests(unittest.TestCase):
     def setUpClass(cls):
         os.environ.setdefault("QT_QUICK_BACKEND", "software")
         cls.app = QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
+        cls.addClassCleanup(cls.app.setQuitOnLastWindowClosed, cls.app.quitOnLastWindowClosed())
+        cls.app.setQuitOnLastWindowClosed(False)
         QQuickStyle.setStyle("Basic")
 
     def setUp(self):
@@ -106,8 +112,9 @@ class DesktopTests(unittest.TestCase):
     def test_library_shows_and_searches_both_versions_without_changing_song_keys(self):
         for folder, short_id in [(self.folder, 146), (self.root / "另一个版本", 10146)]:
             folder.mkdir(exist_ok=True)
+            title = "39 [DX]" if short_id > 10000 else "39"
             (folder / "maidata.txt").write_text(
-                f"&shortid={short_id}\n" + SCORE.replace("试听", "39"), encoding="utf-8")
+                f"&shortid={short_id}\n" + SCORE.replace("试听", title), encoding="utf-8")
         ws = Workspace(self.root)
         self.addCleanup(ws.close)
         ws.catalog.cache_path = self.root / "index.json"
@@ -151,6 +158,8 @@ class DesktopTests(unittest.TestCase):
         wait_for(lambda: not ws.scanning)
         ws.library.search("14.5 试听 MASTER")
         self.assertEqual(ws.library.rowCount(), 1)
+        ws.library.search("MASTER 14.50")
+        self.assertEqual(ws.library.rowCount(), 1)
         ws.library.search("MASTER 14.8")
         self.assertEqual(ws.library.rowCount(), 0)
         ws.library.search("")
@@ -161,6 +170,24 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ws.library.rowCount(), 0)
         ws.library.setFilters(dict(bpmMax="119"))
         self.assertEqual(ws.library.rowCount(), 0)
+
+    def test_card_reuses_cover_name_and_version_from_index_without_reading_disk(self):
+        cover = self.folder / "BG.PNG"
+        cover.write_bytes(b"first")
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        ws.catalog.cache_path = self.root / "catalog.json"
+        ws.library.replace(ws.catalog.get(recheck=True))
+        with patch("mra.web_app.song_files", side_effect=AssertionError("界面线程不应读取歌曲目录")):
+            source = ws.library.data(ws.library.index(0), 260)
+        self.assertEqual(Path(QUrl(source).toLocalFile()), cover)
+        self.assertIn("?v=", source)
+        cover.write_bytes(b"second")
+        ws.library.replace(ws.catalog.get(recheck=True))
+        self.assertNotEqual(ws.library.data(ws.library.index(0), 260), source)
+        cover.unlink()
+        ws.library.replace(ws.catalog.get(recheck=True))
+        self.assertEqual(ws.library.data(ws.library.index(0), 260), "")
 
     def test_personal_history_and_playback_survive_restart_in_same_library_only(self):
         ws = Workspace(self.root)

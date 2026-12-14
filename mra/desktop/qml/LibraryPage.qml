@@ -163,7 +163,6 @@ Item {
                 Image {
                     anchors.fill: parent
                     source: card.artwork
-                    cache: false
                     asynchronous: true
                     sourceSize: Qt.size(480, 320)
                     fillMode: Image.PreserveAspectCrop

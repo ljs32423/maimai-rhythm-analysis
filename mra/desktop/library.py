@@ -9,7 +9,6 @@ import unicodedata
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Signal, Slot, QUrl
 
 from ..difficulty import DIFFICULTY_NAMES, default_target_difficulties
-from ..web_app import _cover_path
 from .preferences import Preferences
 
 
@@ -19,6 +18,17 @@ def file_url(path: Path | None) -> str:
 
 def normalized(text):
     return unicodedata.normalize("NFKC", text).casefold().strip()
+
+
+def _base_title(song):
+    return re.sub(r"\s*\[(?:dx|标准)\]$", "", normalized(song.get("title", "")))
+
+
+def _level(text):
+    text = normalized(text)
+    if re.fullmatch(r"\d{1,2}\.\d+", text):
+        return text.rstrip("0").rstrip(".")
+    return text
 
 
 def _in_range(value, minimum, maximum):
@@ -54,6 +64,7 @@ class Library(QAbstractListModel):
         self.by_key = {}
         self._matches = {}
         self._text = {}
+        self._versions = {}
 
     def roleNames(self):
         return self.roles
@@ -74,9 +85,13 @@ class Library(QAbstractListModel):
             return song.get("artist", "")
         if role == 260:
             if key not in self.covers:
-                try:
-                    self.covers[key] = file_url(_cover_path(self.root / key))
-                except OSError:
+                # 扫描时已记录封面文件和版本。滚动时不再在 GUI 线程枚举歌曲目录。
+                filename = song.get("cover_file")
+                if filename and Path(filename).name == filename:
+                    url = QUrl.fromLocalFile(str(self.root / key / filename))
+                    url.setQuery((song.get("cover_url") or "").partition("?")[2])
+                    self.covers[key] = url.toString(QUrl.FullyEncoded)
+                else:
                     self.covers[key] = ""
             return self.covers[key]
         if role == 261:
@@ -95,6 +110,11 @@ class Library(QAbstractListModel):
         self.by_key = {r["id"]: r for r in rows}
         self._text = {key: normalized(" ".join((key, r.get("artist", ""), r.get("title", ""))))
                       for key, r in self.by_key.items()}
+        self._versions = {}
+        for r in rows:
+            title = _base_title(r)
+            if title:
+                self._versions.setdefault(title, []).append(r)
         self.all_rows = rows
         self.covers.clear()
         self._filter()
@@ -144,7 +164,7 @@ class Library(QAbstractListModel):
                 elif word in _DIFFICULTIES:
                     numbers.add(_DIFFICULTIES[word])
                 elif re.fullmatch(r"\d{1,2}(?:\.\d+|\+)", word):
-                    levels.add(word)
+                    levels.add(_level(word))
                 else:
                     keywords.append(word)
             low, high = self.filters.get("levelMin"), self.filters.get("levelMax")
@@ -158,7 +178,7 @@ class Library(QAbstractListModel):
                 # 难度和定数必须同时命中同一张谱，打开卡片也选中该谱。
                 if numbers or levels or low or high:
                     matches = [c["id"] for c in row.get("difficulties", [])
-                               if not numbers - {c["id"]} and not levels - {c["level"]}
+                               if not numbers - {c["id"]} and (not levels or not levels - {_level(c["level"])})
                                and _in_range(c["level"], low, high)]
                     if not matches:
                         continue
@@ -184,10 +204,9 @@ class Library(QAbstractListModel):
         selected = self.by_key.get(key)
         if not selected:
             return []
-        title = normalized(selected.get("title", ""))
-        return [{"key": r["id"], "type": r.get("chart_type", "")} for r in self.all_rows
-                if title and r["id"] != key and normalized(r.get("title", "")) == title
-                and r.get("chart_type") != selected.get("chart_type")]
+        return [{"key": r["id"], "type": r["chart_type"]}
+                for r in self._versions.get(_base_title(selected), ())
+                if r.get("chart_type") and r["chart_type"] != selected.get("chart_type")]
 
     @Slot(str, result=int)
     def indexOf(self, key):

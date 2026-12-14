@@ -451,8 +451,8 @@ class RhythmStrip(QQuickItem):
     def zoom(self, value):
         if math.isfinite(value) and value > 0 and value != self._zoom:
             self._zoom = value
-            self.zoomChanged.emit()
             self._layout()
+            self.zoomChanged.emit()
 
     def _sync(self):
         state = self._scene.state(self._position) if self._scene else (0.0, 0.0, 0, "")
