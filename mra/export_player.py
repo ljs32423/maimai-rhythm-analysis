@@ -47,7 +47,7 @@ from .sweep_marks import apply_sweep_maidata
 
 # schema 用于播放器格式兼容；revision 用于格式未变时使旧导出缓存失效。
 SCHEMA_VERSION = 1
-EXPORTER_REVISION = 5
+EXPORTER_REVISION = 6
 
 
 def _sha256(path: Path) -> str | None:
@@ -197,6 +197,7 @@ def player_scene(song_root: Path, song, difficulty: int, *,
             events, row_beats, total_beats, song.bpm, chart, meter_map, timed=True,
         )
     else:
+        events = analysis.events
         primitives, _ = analysis.primitives(
             row_beats, total_beats, meter_map, timed=True,
         )
@@ -231,6 +232,9 @@ def player_scene(song_root: Path, song, difficulty: int, *,
         "schema_version": SCHEMA_VERSION,
         "timing": {
             "bpm_timeline": timings,
+            # 定位和点击均使用原始秒数及拍位，同时押仍只有一个可选点。
+            "rhythm_events": [(ev["time"], ev["beat"], bool(ev.get("is_sweep_start")))
+                              for ev in events],
             # 最后一个音符若恰在终点小节线上，该小节仍有实际内容，需要编号。
             "measure_boundaries": [round(value, 9)
                                    for value in meter_map.numbered_boundaries(

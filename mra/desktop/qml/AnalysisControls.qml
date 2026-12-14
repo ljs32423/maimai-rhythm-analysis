@@ -12,6 +12,10 @@ Rectangle {
     readonly property alias seeking: seek.pressed
     readonly property alias seekValue: seek.value
     readonly property bool editing: rateBox.editing || delayBox.editing
+    readonly property bool navigating: navigation.visible
+    function openNavigation() {
+        if (enabled && strip.ready && media.seekable) navigation.open()
+    }
     readonly property bool compact: player.width <= 700 || player.height <= 620
     readonly property bool narrow: player.width <= 1400 || width < 420
     readonly property int gap: compact ? 5 : 10
@@ -166,8 +170,32 @@ Rectangle {
                 }
             }
         }
-        Status {}
+        Status {
+            objectName: "measureBadge"
+            HoverHandler { id: measureHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: controls.openNavigation() }
+            ToolTip.visible: measureHover.hovered
+            ToolTip.text: "跳转小节、变速、扫键与书签  Ctrl + G"
+            ToolTip.delay: 300
+        }
         Status { meter: true }
+        ActionButton {
+            objectName: "bookmark"
+            anchors.verticalCenter: parent.verticalCenter
+            width: height; height: controls.compact ? 26 : 28; flat: true
+            glyph: "bookmark"; iconSize: 15
+            checked: controls.player.marked; accent: "#ffcc62"
+            enabled: controls.strip.ready
+            hint: (checked ? "移除书签" : "标记当前小节") + "  Ctrl + B"
+            onClicked: controls.player.toggleBookmark()
+        }
+    }
+    NavigationPopup {
+        id: navigation
+        x: 0; y: -height - 5
+        width: Math.min(controls.width, 422)
+        player: controls.player
+        strip: controls.strip
     }
 
     Capsule {

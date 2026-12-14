@@ -65,6 +65,14 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: win.hotkeys; onActivated: stage.toggle() }
     Shortcut { sequence: "Left"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs - 1000) }
     Shortcut { sequence: "Right"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs + 1000) }
+    Shortcut { sequence: "Ctrl+G"; enabled: win.hotkeys; onActivated: stage.navigate() }
+    Shortcut { sequence: "Ctrl+B"; enabled: win.hotkeys; autoRepeat: false; onActivated: stage.toggleBookmark() }
+    Shortcut { sequence: "Shift+Left"; enabled: win.hotkeys; onActivated: stage.stepMeasure(-1) }
+    Shortcut { sequence: "Shift+Right"; enabled: win.hotkeys; onActivated: stage.stepMeasure(1) }
+    Shortcut { sequence: "Ctrl+Left"; enabled: win.hotkeys; onActivated: stage.jumpEvent("bpm", -1) }
+    Shortcut { sequence: "Ctrl+Right"; enabled: win.hotkeys; onActivated: stage.jumpEvent("bpm", 1) }
+    Shortcut { sequence: "Alt+Left"; enabled: win.hotkeys; onActivated: stage.jumpEvent("sweep", -1) }
+    Shortcut { sequence: "Alt+Right"; enabled: win.hotkeys; onActivated: stage.jumpEvent("sweep", 1) }
     Shortcut { sequence: ","; enabled: win.hotkeys && !stage.playing; onActivated: stage.jump(stage.clockMs - 1000/60) }
     Shortcut { sequence: "."; enabled: win.hotkeys && !stage.playing; onActivated: stage.jump(stage.clockMs + 1000/60) }
     Shortcut { sequence: "Ctrl+F"; enabled: !win.blocked && !stage.menuOpen; onActivated: win.home(true) }
@@ -222,10 +230,12 @@ ApplicationWindow {
         }
     }
     Rectangle {
-        anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - 82
+        // 分析页避开圆盘的原生窗口和正在编辑的节奏条。
+        x: win.showingLibrary ? (parent.width - width) / 2 : parent.width - width - 40
+        y: parent.height - (win.showingLibrary ? 82 : stage.stripModel.height + 58)
         visible: toastTimer.running
         color: "#253e41"; border.color: "#3e716c"; radius: 9
-        width: Math.min(parent.width - 60, toastLabel.implicitWidth + 36); height: 44
+        width: Math.min(win.showingLibrary ? parent.width - 60 : 380, toastLabel.implicitWidth + 36); height: 44
         Ink { id: toastLabel; anchors.centerIn: parent; width: parent.width - 36; color: "#bcf9ea" }
         Timer { id: toastTimer; interval: 3600 }
     }

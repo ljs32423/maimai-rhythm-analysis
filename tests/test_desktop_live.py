@@ -187,6 +187,33 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertAlmostEqual(self.player.property("chartMs"), 2254.9 - 250 - 73)
         self.assertEqual(self.player.property("shift"), 73.)
 
+    def test_measure_bookmarks_and_shortcuts_apply_offset_once(self):
+        (self.folder / "maidata.txt").write_text(
+            SCORE.replace("{4}1,2/3,4,5,E", "{4}1,2/3,4,5,(180)1,2,3,4,{24}8,1,2,E"),
+            encoding="utf-8")
+        self.load()
+        self.player.setProperty("shift", 73.)
+        QTest.keyClick(self.win, Qt.Key_Right, Qt.ShiftModifier)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertAlmostEqual(self.player.property("clockMs"), 2323.)
+        QTest.keyClick(self.win, Qt.Key_B, Qt.ControlModifier)
+        self.assertEqual(self.ws.preferences.bookmarks(self.folder.name, 5), [2])
+        self.assertTrue(self.player.property("marked"))
+        QTest.keyClick(self.win, Qt.Key_Right, Qt.AltModifier)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertAlmostEqual(self.player.property("clockMs"), 2323 + 4000 / 3)
+        QTest.keyClick(self.win, Qt.Key_Left, Qt.ControlModifier)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertAlmostEqual(self.player.property("clockMs"), 2323.)
+        QTest.keyClick(self.win, Qt.Key_G, Qt.ControlModifier)
+        target = self.win.findChild(QQuickItem, "measureTarget")
+        self.wait_for(target.hasActiveFocus)
+        target.setProperty("text", "1")
+        QTest.keyClick(self.win, Qt.Key_Return)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertAlmostEqual(self.player.property("clockMs"), 323.)
+        self.assertFalse(self.player.property("marked"))
+
     def test_idle_connection_stays_active_without_moving_paused_strip(self):
         self.load()
         self.player.jump(1500.)

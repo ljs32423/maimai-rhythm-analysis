@@ -22,6 +22,8 @@ Item {
     property bool viewerKeys: prefs.initialPlayback.keys
     property bool initialized: false
     property var versions: []
+    property var bookmarks: []
+    readonly property bool marked: bookmarks.includes(strip.measure)
     property string preparing: ""
     readonly property real level: sound.muted ? 0 : options.volume
     property bool awaitingAudio: false
@@ -56,6 +58,35 @@ Item {
     function refreshVersions() {
         versions = song.key ? library.alternatives(song.key) : []
     }
+    function refreshMarks() {
+        bookmarks = song.key ? prefs.bookmarks(song.key, song.difficulty).filter(n => n <= song.measureCount) : []
+    }
+    function toggleBookmark() {
+        if (!active || !strip.ready || !strip.measure) return
+        prefs.toggleBookmark(song.key, song.difficulty, strip.measure)
+        if (!controls.navigating) message((marked ? "已标记第 " : "已移除书签 · 第 ") + strip.measure + " 小节")
+    }
+    function navigate() { controls.openNavigation() }
+    function jumpMeasure(number) {
+        if (!active || !strip.ready) return
+        const ms = strip.measureTime(number)
+        if (ms < 0) { message(number < 1 ? "已经是第一小节" : "已经是最后一小节"); return }
+        jump(ms + (song.offsetMs || 0) + shift)
+    }
+    function stepMeasure(delta) { jumpMeasure(strip.measure + delta) }
+    function jumpEvent(kind, direction) {
+        if (!active || !strip.ready) return
+        const ms = strip.nearbyTime(kind, direction)
+        if (ms < 0) {
+            message((direction > 0 ? "后面" : "前面") + "没有" + (kind === "sweep" ? "扫键起点" : "变速点"))
+            return
+        }
+        jump(ms + (song.offsetMs || 0) + shift)
+    }
+    Connections {
+        target: prefs
+        function onBookmarksChanged() { player.refreshMarks() }
+    }
     Connections {
         target: library
         function onCatalogChanged() { player.refreshVersions() }
@@ -80,7 +111,7 @@ Item {
         }
     }
     function jump(ms) {
-        if (!media.seekable) return
+        if (!active || !media.seekable || (nativeView && exporting)) return
         correction = 0
         clockMs = Math.max(0, Math.min(media.duration, ms))
         if (nativeView) {
@@ -116,6 +147,7 @@ Item {
             }
             player.song = incoming
             player.refreshVersions()
+            player.refreshMarks()
             if (player.nativeView) player.prepareViewer()
             else liveView.release()
         }
@@ -124,6 +156,7 @@ Item {
         song = desk.song
         initialized = true
         refreshVersions()
+        refreshMarks()
         prepareViewer()
     }
 
@@ -179,7 +212,7 @@ Item {
         }
     }
 
-    readonly property bool menuOpen: options.visible || difficultyList.visible || versionsList.visible
+    readonly property bool menuOpen: options.visible || difficultyList.visible || versionsList.visible || controls.navigating
     readonly property bool editing: controls.editing
     readonly property var transport: player
     readonly property var stripModel: strip

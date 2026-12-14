@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import NamedTuple
 
-from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtQuick import QQuickItem, QQuickPaintedItem
 
@@ -170,6 +170,10 @@ class _Scene:
         self.boundaries = [_number(v) for v in timing["measure_boundaries"]]
         self.meters = [(_number(m["start_beat"]), str(m["signature"]))
                        for m in timing["meter_sections"]] or [(0, "4/4")]
+        self.events = timing.get("rhythm_events", [])
+        self.sweeps = [sec * 1000 for sec, _, marked in self.events if marked]
+        self.changes = [t[0] * 1000 for prev, t in zip(self.tempos, self.tempos[1:])
+                        if t[2] != prev[2]]
 
         self.glyphs: list[_Glyph | dict] = []
         spans = []
@@ -254,6 +258,14 @@ class _Scene:
         measure = max(1, bisect_right(self.boundaries, beat + 1e-6))
         section = bisect_right(self.meters, beat + 1e-6, key=lambda m: m[0]) - 1
         return beat, bpm, measure, self.meters[max(0, section)][1]
+
+    def measure_time(self, measure):
+        if not 1 <= measure <= len(self.boundaries):
+            return -1.
+        beat = self.boundaries[measure - 1]
+        index = bisect_right(self.tempos, beat, key=lambda t: t[1]) - 1
+        start, anchor, bpm = self.tempos[max(0, index)]
+        return (start + (beat - anchor) * 60 / bpm) * 1000
 
 
 # 每段用独立的 Qt Quick 纹理。边缘留相同的重叠内容，避免非整数滑动时
@@ -357,6 +369,20 @@ class RhythmStrip(QQuickItem):
     bpm = Property(float, lambda self: self._timing[0], notify=timingChanged)
     measure = Property(int, lambda self: self._timing[1], notify=timingChanged)
     signature = Property(str, lambda self: self._timing[2], notify=timingChanged)
+
+    @Slot(int, result=float)
+    def measureTime(self, measure):
+        return self._scene.measure_time(measure) if self._scene else -1.
+
+    @Slot(str, int, result=float)
+    def nearbyTime(self, kind, direction):
+        """返回相邻目标的谱面毫秒时间，忽略当前点的毫秒取整误差。"""
+        if not self._scene:
+            return -1.
+        points = self._scene.sweeps if kind == "sweep" else self._scene.changes
+        index = (bisect_right(points, self._position + 1.) if direction > 0
+                 else bisect_left(points, self._position - 1.) - 1)
+        return points[index] if 0 <= index < len(points) else -1.
 
     @Property(str, notify=manifestPathChanged)
     def manifestPath(self):

@@ -109,6 +109,27 @@ class RhythmStripTests(unittest.TestCase):
         # 导出器的 line.x1 是远在视口左边的起点，右端 x2 仍然可见。
         self.assertEqual(self.render().pixelColor(400, 5).name(), "#d7ebfa")
 
+    def test_measure_and_event_navigation_uses_mixed_timing(self):
+        manifest, scene = sample_scene()
+        manifest["timing"]["rhythm_events"] = [(0, 0, True), (.25, .5, False), (2.2, 4.2, True)]
+        manifest["timing"]["bpm_timeline"].append({"time_sec": 3, "beat": 5, "bpm": 60})
+        self.item.set_scene(manifest, scene)
+        for n, ms in enumerate([0., 2000., 5000., 8000.], 1):
+            self.assertEqual(self.item.measureTime(n), ms)
+            self.item.positionMs = ms
+            self.assertEqual(self.item.measure, n)
+        self.assertLess(self.item.measureTime(0), 0)
+        self.assertLess(self.item.measureTime(5), 0)
+        self.item.positionMs = -200
+        self.assertEqual(self.item.nearbyTime("sweep", 1), 0)
+        self.assertEqual(self.item.nearbyTime("bpm", 1), 2000)
+        self.item.positionMs = 2000
+        self.assertLess(self.item.nearbyTime("bpm", 1), 0)
+        self.assertEqual(self.item.nearbyTime("sweep", 1), 2200)
+        self.item.positionMs = 2200.2
+        self.assertEqual(self.item.nearbyTime("sweep", -1), 0)
+        self.assertEqual(self.item.nearbyTime("bpm", -1), 2000)
+
     def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
         item = self.item
         item.set_scene(*sample_scene())
