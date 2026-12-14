@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, QObject, QTimer
+from PySide6.QtCore import QEventLoop, QObject, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -131,6 +131,76 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ws.library.rowCount(), 2)
         win.close()
         del win, engine
+
+    def test_import_refreshes_library_clears_search_and_keeps_new_song_visible(self):
+        source = self.folder
+        (source / "track.mp3").write_bytes(b"original audio")
+        root = self.root / "曲库"
+        old = root / "A"
+        old.mkdir(parents=True)
+        (old / "maidata.txt").write_text(SCORE.replace("试听", "旧曲"), encoding="utf-8")
+        ws = Workspace(root)
+        self.addCleanup(ws.close)
+        ws.catalog.cache_path = self.root / "index.json"
+        engine, win = create_window(ws)
+        win.show()
+        grid = win.findChild(QQuickItem, "library")
+        ws.scan()
+        wait_for(lambda: not ws.scanning and grid.property("count") == 1)
+        header = grid.property("headerItem")
+        button = header.findChild(QQuickItem, "importSongsButton")
+        search = header.findChild(QQuickItem, "search")
+        self.assertTrue(button.isEnabled())
+        search.setProperty("text", "旧曲")
+        done, notices = [], []
+        ws.imported.connect(done.append)
+        ws.notice.connect(notices.append)
+        selected = QUrl.fromLocalFile(str(source))
+
+        def open_picker():
+            button.clicked.emit()
+            self.assertTrue(win.property("blocked"))
+            return next(dialog for dialog in win.findChildren(QObject, "importFolderDialog")
+                        if dialog.property("visible"))
+
+        open_picker().reject()
+        self.assertFalse(win.property("blocked"))
+        self.assertFalse(ws.importing)
+        self.assertEqual(search.property("text"), "旧曲")
+        picker = open_picker()
+        picker.setProperty("selectedFolder", selected)
+        picker.accept()
+        self.assertFalse(win.property("blocked"))
+        self.assertTrue(ws.importing)
+        self.assertFalse(button.isEnabled())
+        ws.importSongs(selected)
+        ws.scan(True)
+        self.assertFalse(ws.scanning)
+        wait_for(lambda: not ws.importing)
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(done, [source.name], notices)
+        self.assertEqual(search.property("text"), "")
+        self.assertEqual(ws.library.rowCount(), 2)
+        self.assertEqual(ws.library.keyAt(0), source.name)
+        self.assertTrue(win.property("showingLibrary"))
+        self.assertFalse(ws.song)
+        ws.importSongs(selected)
+        wait_for(lambda: not ws.importing)
+        self.assertEqual(done, [source.name])
+        self.assertIn("重复", notices[-1])
+        self.assertEqual(ws.library.rowCount(), 2)
+        win.close()
+        del win, engine
+
+    def test_import_rejects_empty_and_nonlocal_urls(self):
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        notices = []
+        ws.notice.connect(notices.append)
+        for url in (QUrl(), QUrl("https://example.com/songs")):
+            ws.importSongs(url)
+            self.assertFalse(ws.importing)
+        self.assertEqual(len(notices), 2)
 
     def test_only_missing_tracks_use_existing_preview_and_video_offset(self):
         video = preview_video_path(self.folder, 5)

@@ -10,6 +10,7 @@ Item {
     signal choose(string key)
     signal settings()
     signal browse()
+    signal importRequested()
 
     readonly property color line: "#2e8d97b5"
     readonly property color muted: "#98a0b7"
@@ -24,6 +25,10 @@ Item {
     function focusSearch() {
         grid.positionViewAtBeginning()
         if (grid.headerItem) grid.headerItem.focusSearch()
+    }
+    function showImported() {
+        if (grid.headerItem) grid.headerItem.clearSearch()
+        grid.positionViewAtBeginning()
     }
     function openSong(key) {
         grid.forceActiveFocus()
@@ -57,6 +62,12 @@ Item {
             border.color: button.visualFocus ? page.cyan : button.highlighted ? "transparent" : page.line
             border.width: button.visualFocus ? 2 : 1
         }
+    }
+    component ImportButton: WebButton {
+        text: desk.importing ? "导入中…" : "导入歌曲"
+        highlighted: true
+        enabled: !desk.scanning && !desk.importing
+        onClicked: page.importRequested()
     }
 
     // 网页左上与右上的径向渐变只在尺寸变化时重绘。
@@ -231,6 +242,7 @@ Item {
             height: heading.y + heading.height + 16
             onHeightChanged: if (grid.contentY < 0) Qt.callLater(grid.positionViewAtBeginning)
             function focusSearch() { search.forceActiveFocus(); search.selectAll() }
+            function clearSearch() { search.clear() }
             Column {
                 id: titleBlock
                 y: 42
@@ -294,7 +306,8 @@ Item {
                         onAccepted: if (songs.items.count) page.openSong(library.keyAt(0))
                         Keys.onEscapePressed: grid.forceActiveFocus()
                     }
-                    WebButton { text: "刷新歌曲"; highlighted: true; enabled: !desk.scanning; onClicked: desk.scan(true) }
+                    ImportButton { objectName: "importSongsButton" }
+                    WebButton { text: "刷新歌曲"; enabled: !desk.scanning && !desk.importing; onClicked: desk.scan(true) }
                     WebButton { text: "运行设置"; onClicked: page.settings() }
                     WebButton { text: "返回分析"; visible: page.canReturn; onClicked: page.browse() }
                 }
@@ -307,10 +320,12 @@ Item {
                 Ink { text: "歌曲库"; color: "#f5f7fb"; font.pixelSize: 26; font.bold: true }
             }
             Ink {
+                anchors.left: heading.right; anchors.leftMargin: 16
                 anchors.right: parent.right; anchors.rightMargin: 2
                 anchors.bottom: heading.bottom
-                color: page.muted; font.pixelSize: 16
-                text: desk.scanning ? "正在加载歌曲…"
+                horizontalAlignment: Text.AlignRight
+                color: desk.importing ? page.cyan : page.muted; font.pixelSize: 16
+                text: desk.importing ? desk.importStatus : desk.scanning ? "正在加载歌曲…"
                     : grid.count < songs.items.count ? "已显示 " + grid.count + " / " + songs.items.count + " 首"
                     : grid.count + " 首"
             }
@@ -327,21 +342,32 @@ Item {
             }
             Rectangle {
                 visible: !grid.count
-                width: parent.width; height: 148
+                width: parent.width; height: 166
                 radius: 18; color: "#d1161924"; border.color: page.line
                 Column {
                     anchors.centerIn: parent; spacing: 14; width: parent.width - 40
                     Ink {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter
                         color: page.muted; font.pixelSize: 16
-                        text: desk.scanning ? "正在加载歌曲…" : page.query ? "没有匹配「" + page.query + "」的歌曲"
+                        text: desk.importing ? "正在将歌曲复制到曲库…" : desk.scanning ? "正在加载歌曲…"
+                            : page.query ? "没有匹配「" + page.query + "」的歌曲"
                             : desk.errorText || "歌曲库为空"
                     }
-                    WebButton {
-                        visible: !desk.scanning && !page.query
+                    Ink {
+                        visible: actions.visible && !desk.errorText
+                        width: parent.width; horizontalAlignment: Text.AlignHCenter
+                        text: "选择单曲或曲包文件夹。每首歌需包含 maidata.txt 和 track.mp3，导入时会复制到曲库，保留原文件。"
+                    }
+                    Row {
+                        id: actions
+                        visible: !desk.scanning && !desk.importing && !page.query
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: desk.errorText ? "重试" : "打开歌曲目录"
-                        onClicked: desk.errorText ? desk.scan(true) : desk.openFolder("root")
+                        spacing: 12
+                        ImportButton { visible: !desk.errorText }
+                        WebButton {
+                            text: desk.errorText ? "重试" : "打开歌曲目录"
+                            onClicked: desk.errorText ? desk.scan(true) : desk.openFolder("root")
+                        }
                     }
                 }
             }

@@ -19,7 +19,7 @@ ApplicationWindow {
     property bool wasMax: false
     readonly property var song: desk.song
     readonly property bool blocked: editorDialog.visible || settingsDialog.visible || exports.visible
-                                    || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
+                                    || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
     function openSong(key) {
@@ -71,6 +71,7 @@ ApplicationWindow {
     Connections {
         target: desk
         function onNotice(text) { win.tell(text) }
+        function onImported() { catalog.showImported() }
         function onOverwriteRequested(folder, path) {
             confirmOverwrite.folder = folder
             confirmOverwrite.path = path
@@ -87,6 +88,7 @@ ApplicationWindow {
         onChoose: key => win.openSong(key)
         onBrowse: win.openSong(win.song.key)
         onSettings: settingsDialog.open()
+        onImportRequested: importFolder.active = true
     }
     Player {
         id: stage
@@ -134,6 +136,22 @@ ApplicationWindow {
         id: exports
         sameChart: stage.sameChart
         onChooseFolder: exportFolder.active = true
+    }
+    Loader {
+        id: importFolder
+        active: false
+        onLoaded: item.open()
+        sourceComponent: Dialogs.FolderDialog {
+            objectName: "importFolderDialog"
+            title: "选择单曲或曲包文件夹"
+            acceptLabel: "导入歌曲"
+            rejectLabel: "取消"
+            onRejected: importFolder.active = false
+            onAccepted: {
+                desk.importSongs(selectedFolder)
+                importFolder.active = false
+            }
+        }
     }
     // 每次新建选择框，让 Qt 用上次的导出目录初始化，而非上次浏览后取消的目录。
     Loader {

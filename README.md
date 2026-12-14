@@ -4,9 +4,15 @@
 
 ## 下载与启动
 
+**Windows x64 单文件版**可以直接双击 `节奏分析.exe`。首次运行会把播放器和运行组件解压到 `%LOCALAPPDATA%\MRA`，请预留约 1.2 GB 空间。以后启动会复用这些文件。
+
+第一次启动时，程序会依次查找 EXE 旁的 `songs` 和 `app/songs`。如果都没有，就使用「文档」里的 `节奏分析\songs`。程序会记住曲库路径，移动或替换 EXE 后仍能使用原来的歌曲。
+
+**Windows x64 完整 ZIP 包**按以下步骤启动。
+
 1. 将 Windows x64 完整包解压，保留同级的 `app` 和 `required-programs` 目录。
-2. 把歌曲文件夹放进 `app/songs`。
-3. 双击 `app/节奏分析桌面版.exe`，在歌曲库点击封面卡片。点击曲名下方的难度可以切谱，按空格播放。
+2. 双击 `app/节奏分析桌面版.exe`，在歌曲库点击「导入歌曲」添加曲目。
+3. 点击歌曲卡片进入分析页。点击曲名下方的难度可以切谱，按空格播放。
 
 Windows 完整包已内置 **MajdataViewX**、Python、Qt 和录制工具。解压后即可离线预览和导出，无需另装或手动启动播放器。原有的 `启动节奏分析.cmd` 仍可打开浏览器版。[历史版本与发布包](https://github.com/ljs32423/maimai-rhythm-analysis/releases)
 
@@ -19,9 +25,15 @@ python -m mra.desktop
 
 源码版首次打开歌曲时会优先使用本机已有的 MajdataViewX。缺少播放器时，程序会从 [MajdataViewX 官方发布页](https://github.com/re-poem/MajdataViewX/releases/tag/v6.0.0) 下载约 92 MB 的安装包，校验后放入工程的 `.tools` 目录。之后可离线使用。也可以提前运行 `python -m mra.majdata_runtime` 准备播放器。
 
-若需要根目录的无控制台启动器，运行 `pwsh -File tools/build_desktop_launcher.ps1`。生成的 EXE 依赖同目录的源码与本机 Python 环境，分发时请使用完整包。
+若需要根目录的无控制台启动器，运行 `pwsh -File tools/build_desktop_launcher.ps1`。该启动器依赖同目录的源码与本机 Python 环境。
 
-## 歌曲文件
+构建单文件版时，先用 `tools/build_release.ps1` 生成完整 ZIP 和校验文件，再用同一版本号运行 `pwsh -File tools/build_single_exe.ps1 -Version v0.6.1`，生成 `release/节奏分析.exe`。单文件版包含 ZIP 中的程序和运行组件，不含本地曲库和个人设置。
+
+## 导入歌曲
+
+在歌曲库点击 **导入歌曲**，选择单首歌曲的文件夹，或直接选择包含多首歌曲的曲包目录。程序会查找各级子目录中的歌曲，复制到当前曲库，保留原文件。导入完成后，新歌会排在列表顶部。
+
+谱面和音频都相同的歌曲会自动跳过。同名但谱面或音频不同的歌曲会分别保留。已有的人工拍号和扫键标记会随歌曲导入，之前生成的预览视频和导出成片不会复制。
 
 每首歌使用一个独立文件夹，至少需要 `maidata.txt` 和 `track.mp3`：
 

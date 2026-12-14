@@ -17,6 +17,7 @@ from ..song_library import PROJECT_ROOT
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
 from .live import LiveViewer
+from .song_import import import_songs
 
 
 def file_url(path: Path | None) -> str:
@@ -145,6 +146,10 @@ class Workspace(QObject):
     songChanged = Signal()
     jobChanged = Signal()
     notice = Signal(str)
+    importChanged = Signal()
+    imported = Signal(str)
+    _importProgress = Signal(str)
+    _importReady = Signal(object, object, str)
     overwriteRequested = Signal(QUrl, str)
     _catalogReady = Signal(object, bool, str)
     _chartReady = Signal(int, object, str)
@@ -161,14 +166,19 @@ class Workspace(QObject):
         self._job = self._pending = self._handoff = None
         self._snapshot, self._song = {}, {}
         self._key = self._error = ""
+        self._import_status = ""
         self._scanning = self._loading = self._closed = False
         self._revision = 0
         self._timer = QTimer(self, interval=240)
         self._timer.timeout.connect(self._poll)
         self._catalogReady.connect(self._catalog)
         self._chartReady.connect(self._chart)
+        self._importProgress.connect(self._set_import_status)
+        self._importReady.connect(self._finish_import)
 
     scanning = Property(bool, lambda self: self._scanning, notify=stateChanged)
+    importing = Property(bool, lambda self: bool(self._import_status), notify=importChanged)
+    importStatus = Property(str, lambda self: self._import_status, notify=importChanged)
     loading = Property(bool, lambda self: self._loading, notify=stateChanged)
     errorText = Property(str, lambda self: self._error, notify=stateChanged)
     selected = Property(str, lambda self: self._key, notify=stateChanged)
@@ -177,9 +187,55 @@ class Workspace(QObject):
     exporting = Property(bool, lambda self: self._snapshot.get("status") in ("queued", "running"),
                          notify=jobChanged)
 
+    @Slot(str)
+    def _set_import_status(self, text):
+        self._import_status = text
+        self.importChanged.emit()
+
+    @Slot(QUrl)
+    def importSongs(self, folder):
+        if self._closed or self._scanning or self.importing:
+            return
+        source = Path(folder.toLocalFile())
+        if not folder.isLocalFile() or not source.is_absolute():
+            self.notice.emit("请选择本机的歌曲文件夹或曲包目录")
+            return
+        self._set_import_status("正在查找歌曲…")
+
+        def run():
+            result = rows = None
+            try:
+                result = import_songs(source, self.root, self._importProgress.emit,
+                                      cancelled=lambda: self._closed)
+                if result.added and not self._closed:
+                    self._importProgress.emit("正在更新曲库…")
+                    rows = self.catalog.get(refresh=True)
+            except Exception as exc:
+                self._importReady.emit(result, None, str(exc))
+            else:
+                self._importReady.emit(result, rows, "")
+        self._pool.submit(run)
+
+    @Slot(object, object, str)
+    def _finish_import(self, result, rows, error):
+        if self._closed:
+            return
+        self._set_import_status("")
+        if error:
+            prefix = "歌曲已复制，刷新曲库失败" if result and result.added else "导入失败"
+            self.notice.emit(f"{prefix}：{error}")
+            return
+        if rows is not None:
+            # 仅本次在列表顶部显示新歌，保留索引本身的排序。
+            added = set(result.added)
+            self.library.covers.clear()
+            self._catalog(sorted(rows, key=lambda row: row["id"] not in added), True, "")
+            self.imported.emit(result.added[0])
+        self.notice.emit(result.message)
+
     @Slot(bool)
     def scan(self, refresh=False):
-        if self._scanning:
+        if self._closed or self._scanning or self.importing:
             return
         self._scanning = True
         self.library.covers.clear()
@@ -208,6 +264,8 @@ class Workspace(QObject):
             self._error = error
             self.notice.emit(error)
         else:
+            if not self._key:
+                self._error = ""
             self.library.replace(rows)
             # 曲库首页不预选歌曲，用户打开卡片后才加载音轨、启动预览。
             if done and (not rows or self._key and not any(r["id"] == self._key for r in rows)):
