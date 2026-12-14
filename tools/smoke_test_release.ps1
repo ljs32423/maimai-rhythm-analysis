@@ -37,6 +37,10 @@ $previousAppRoot = $env:MRA_APP_ROOT
 # 临时指定被测包的应用目录，确保导入的是发行代码而不是构建工作区的副本。
 try {
     $env:MRA_APP_ROOT = $appRoot
+    & $python -c "from mra.majdata_runtime import ROOT, VIEWER, require_viewer; home=require_viewer(); assert home == ROOT.parent/'required-programs'/'.tools'/VIEWER; assert not (home/'MajdataEdit-Neo.exe').exists(); print('MajdataViewX smoke test: ok')"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Bundled MajdataViewX check failed with exit code $LASTEXITCODE"
+    }
     & $python -c "import os, fastapi, uvicorn, numpy, scipy, matplotlib, PIL; from mra.web_app import create_app; app=create_app(songs_root=os.path.join(os.environ['MRA_APP_ROOT'], 'songs')); assert app.title == 'Maimai Rhythm Analysis'; print('web smoke test: ok')"
     if ($LASTEXITCODE -ne 0) {
         throw "Embedded Python import smoke test failed with exit code $LASTEXITCODE"

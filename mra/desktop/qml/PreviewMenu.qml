@@ -42,11 +42,6 @@ Popup {
                 font.pixelSize: 12
             }
             Item { Layout.fillWidth: true }
-            StepButton {
-                visible: !player.nativeView && liveView.supported && !!player.song.track
-                text: "重试 MajdataViewX"
-                onClicked: player.setViewerEnabled(true)
-            }
             StepButton { glyph: "close"; hint: "关闭"; onClicked: panel.close() }
         }
         RowLayout {
@@ -65,20 +60,15 @@ Popup {
             Ink { text: Math.round(level.value * 100) + "%"; Layout.preferredWidth: 40; horizontalAlignment: Text.AlignHCenter }
             ActionButton {
                 objectName: "keys"
-                enabled: !player.recorded
+                enabled: player.nativeView
                 glyph: "music"; text: "键音"; flat: true
-                checked: player.nativeView ? player.viewerKeys : player.keys
-                onClicked: {
-                    if (player.nativeView) player.viewerKeys = !player.viewerKeys
-                    else if (player.keys) { keySounds.reset(); player.keys = false }
-                    else if (keySounds.prepare()) player.keys = true
-                    else player.message("未找到 MajdataViewX 的 SFX 音效目录")
-                }
+                checked: player.nativeView && player.viewerKeys
+                onClicked: player.viewerKeys = !player.viewerKeys
             }
         }
         Separator {}
         RowLayout {
-            enabled: !player.recorded
+            enabled: player.nativeView
             opacity: enabled ? 1 : .5
             Ink { text: "音符流速" }
             Item { Layout.fillWidth: true }

@@ -47,7 +47,6 @@ class DesktopLiveTests(unittest.TestCase):
             audio.setparams((1, 2, 8000, 0, "NONE", ""))
             audio.writeframes(bytes(8000 * 2 * 6))
 
-        self.stub("QGuiApplication").platformName.return_value = "windows"
         self.thumbnail = self.stub("Thumbnail").return_value
         self.factory = self.stub("ViewerSession")
         self.session = self.factory.return_value
@@ -65,7 +64,6 @@ class DesktopLiveTests(unittest.TestCase):
         self.engine, self.win = create_window(self.ws)
         self.addCleanup(self.dispose_window)
         self.player = self.win.findChild(QQuickItem, "player")
-        self.circle = self.win.findChild(QQuickItem, "circle")
         self.viewport = self.win.findChild(QQuickItem, "viewerViewport")
         self.media = self.win.findChild(QObject, "media")
         self.win.show()
@@ -121,13 +119,13 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertFalse(any(item.property("text") == "MajdataViewX" and hasattr(item, "clicked")
                              for item in items))
 
-    def test_initial_frame_seek_and_source_switch(self):
+    def test_initial_frame_and_seek_use_one_viewer(self):
         self.load()
         self.assertTrue(self.live.ready)
         self.assertTrue(self.player.property("nativeView"))
         self.assertFalse(self.player.property("playing"))
         self.assertTrue(self.viewport.isVisible())
-        self.assertFalse(self.circle.isVisible())
+        self.assertIsNone(self.win.findChild(QQuickItem, "circle"))
         self.session.play.assert_called_once_with(self.folder, 5, 0, 1, 7.5, .7, True, True)
         self.assertEqual(self.thumbnail.show.call_args.args[1], 123)
 
@@ -135,22 +133,8 @@ class DesktopLiveTests(unittest.TestCase):
         self.wait_for(lambda: not self.live.busy)
         self.assertEqual(self.session.play.call_args.args[2], 1500)
         self.assertEqual(self.player.property("chartMs"), 1250)
-        # 隐藏简图不能继续订阅时钟，否则每一帧仍会上传整张圆盘。
-        self.assertEqual(self.circle.property("positionMs"), 0)
-        self.player.setViewerEnabled(False)
-        self.wait_for(lambda: self.session.close.called)
-        self.assertFalse(self.live.ready)
-        self.assertTrue(self.circle.isVisible())
-        self.assertFalse(self.viewport.isVisible())
-        self.assertEqual(self.circle.property("positionMs"), 1250)
-
-        retry = next(item for item in self.open_options()
-                     if item.property("text") == "重试 MajdataViewX" and hasattr(item, "clicked"))
-        retry.clicked.emit()
-        self.wait_for(lambda: self.live.ready and not self.live.busy)
-        self.assertEqual(self.factory.call_count, 2)
-        self.assertEqual(self.session.play.call_args.args[2], 1500)
-        self.assertEqual(self.circle.property("positionMs"), 0)
+        self.factory.assert_called_once()
+        self.session.close.assert_not_called()
         self.assertFalse((self.folder / "outputs").exists())
 
     def test_analysis_layout_and_return_to_library(self):
@@ -209,7 +193,8 @@ class DesktopLiveTests(unittest.TestCase):
         self.player.setProperty("speed", 6.5)
         self.wait_for(lambda: not self.live.busy)
         self.assertEqual(self.session.play.call_args.args[2:5], (1200, .75, 6.5))
-        self.player.setProperty("viewerKeys", False)
+        self.win.findChild(QQuickItem, "keys").clicked.emit()
+        self.assertFalse(self.player.property("viewerKeys"))
         self.win.findChild(QQuickItem, "volume").setProperty("value", .5)
         self.wait_for(lambda: self.session.audio.called)
         self.assertEqual(self.session.audio.call_args.args, (.5, False))
@@ -225,6 +210,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.addCleanup(allow.set)
 
         def start():
+            self.factory.call_args.args[1]("正在准备 MajdataViewX…")
             starting.set()
             if not allow.wait(5):
                 raise TimeoutError("未解除模拟启动等待")
@@ -234,9 +220,11 @@ class DesktopLiveTests(unittest.TestCase):
         self.choose_song()
         self.wait_for(starting.is_set)
         self.assertTrue(self.live.busy)
+        self.wait_for(lambda: self.player.property("preparing") == "正在准备 MajdataViewX…")
         self.player.toggle()
         allow.set()
         self.wait_for(lambda: not self.live.busy and self.live.ready)
+        self.assertEqual(self.player.property("preparing"), "")
         self.assertTrue(self.player.property("playing"))
         self.assertFalse(self.session.play.call_args.args[-1])
         self.player.toggle()
@@ -258,6 +246,8 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertFalse(self.live.ready)
         visible = [item for item in self.player.findChildren(QQuickItem) if item.isVisible()]
         self.assertIn(self.live.error, [item.property("text") for item in visible])
+        self.assertNotIn("使用简图", [item.property("text") for item in visible])
+        self.assertTrue(self.player.property("nativeView"))
         retry = next(item for item in visible
                      if item.property("text") == "重试" and hasattr(item, "clicked"))
         retry.clicked.emit()
@@ -267,7 +257,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.session.close.assert_called_once()
         self.session.play.assert_called_once()
 
-    def test_switch_to_simple_cancels_pending_start(self):
+    def test_close_cancels_pending_start(self):
         starting = Event()
 
         def start():
@@ -280,11 +270,11 @@ class DesktopLiveTests(unittest.TestCase):
         self.session.start.side_effect = start
         self.choose_song()
         self.wait_for(starting.is_set)
-        self.player.setViewerEnabled(False)
-        self.wait_for(lambda: self.session.close.called)
+        self.ws.close()
+        self.session.close.assert_called_once()
         self.assertTrue(self.factory.call_args.args[0].is_set())
         self.session.play.assert_not_called()
         self.thumbnail.show.assert_not_called()
         self.assertFalse(self.live.busy)
         self.assertEqual(self.live.error, "")
-        self.assertTrue(self.circle.isVisible())
+        self.assertFalse(self.live.ready)

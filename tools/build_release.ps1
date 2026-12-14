@@ -9,7 +9,7 @@
 .PARAMETER OutputDirectory
 发行文件输出目录，默认为项目根目录下的 release。
 .PARAMETER SkipRuntimeBuild
-当嵌入式 Python 或桌面依赖缺失时直接报错，不自动调用运行时构建脚本。
+要求本地已有 Python 和 MajdataViewX，不下载运行时。
 #>
 [CmdletBinding()]
 param(
@@ -106,14 +106,30 @@ foreach ($file in $rootFiles) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $appRoot -Force
 }
 
-# 只携带当前运行链路需要的工具，不收录下载缓存、旧 Majdata 或 BeatNet。
-Copy-Runtime "majdataviewx\6.0.0"
+# 使用与源码版相同的播放器组件清单，避免携带独立编辑器和开发机缓存。
+$viewerArgs = @("--stage", $runtimeRoot)
+if ($SkipRuntimeBuild) {
+    $viewerArgs += "--offline"
+}
+& (Join-Path $pythonSource "python.exe") -X utf8 (Join-Path $project "mra\majdata_runtime.py") @viewerArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "组装 MajdataViewX 失败，退出码 $LASTEXITCODE"
+}
 Copy-Runtime "ffprobe\6.1.1"
 Copy-Runtime "majdata_bridge"
 Copy-Runtime "python\$pythonVersion"
 
+# Qt 加载嵌套控件插件时仍受 Windows 路径长度限制，将发布包内的 QML 模块放到较浅的目录。
+$packagePrefix = (Resolve-Path -LiteralPath $packageRoot).Path + [IO.Path]::DirectorySeparatorChar
+$qmlSource = (Resolve-Path -LiteralPath (Join-Path $runtimeRoot "python\$pythonVersion\Lib\site-packages\PySide6\qml")).Path
+$qmlTarget = [IO.Path]::GetFullPath((Join-Path $packageRoot "required-programs\qml"))
+if (-not $qmlSource.StartsWith($packagePrefix, [StringComparison]::OrdinalIgnoreCase) -or
+    -not $qmlTarget.StartsWith($packagePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "QML 模块路径超出发行包暂存目录"
+}
+Move-Item -LiteralPath $qmlSource -Destination $qmlTarget
+
 $requiredFiles = @(
-    (Join-Path $runtimeRoot "majdataviewx\6.0.0\MajdataView.exe"),
     (Join-Path $runtimeRoot "ffprobe\6.1.1\ffprobe.exe"),
     (Join-Path $runtimeRoot "majdata_bridge\MajdataBridge.exe"),
     (Join-Path $runtimeRoot "python\$pythonVersion\python.exe")
@@ -170,9 +186,8 @@ if ($LASTEXITCODE -ne 0) {
 $tar = Get-Command tar.exe -ErrorAction Stop
 # 显式写入 ZIP 的 UTF-8 标志，避免系统解压器把中文入口名称按本地代码页解码。
 # Qt Quick 桌面端无需随 PySide6 分发 Chromium 和网页引擎资源。
-# MajdataViewX 发现同目录的独立编辑器时会自动启动它。播放器只需要预览程序。
 & $tar.Source -a -c -f $archive --options "zip:hdrcharset=UTF-8" `
-    --exclude="__pycache__" --exclude="*WebEngine*" --exclude="MajdataEdit-Neo.exe" `
+    --exclude="__pycache__" --exclude="*WebEngine*" `
     --exclude="*webengine*" --exclude="*WebView*" --exclude="v8_context_snapshot*" `
     -C $stageRoot $packageName
 if ($LASTEXITCODE -ne 0) {

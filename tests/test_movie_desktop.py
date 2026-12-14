@@ -41,7 +41,6 @@ class MovieDesktopTests(unittest.TestCase):
             audio.setparams((1, 2, 8000, 0, "NONE", ""))
             audio.writeframes(bytes(8000 * 2 * 4))
 
-        self.enterContext(patch("mra.desktop.live.QGuiApplication")).platformName.return_value = "windows"
         self.enterContext(patch("mra.desktop.live.Thumbnail"))
         self.viewer = self.enterContext(patch("mra.desktop.live.ViewerSession")).return_value
         self.viewer.start.return_value = 123

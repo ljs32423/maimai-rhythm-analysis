@@ -95,6 +95,7 @@ Item {
             id: card
             required property string songName
             required property string artistName
+            required property string chartType
             required property string songKey
             required property string songBpm
             required property string artwork
@@ -103,7 +104,7 @@ Item {
             height: grid.cellHeight - 16
             readonly property bool lit: hover.hovered || activeFocus
             Accessible.role: Accessible.Button
-            Accessible.name: songName + "  " + artistName
+            Accessible.name: songName + "  " + chartType + "  " + artistName
             Accessible.onPressAction: page.openSong(songKey)
             HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
             TapHandler { onTapped: page.openSong(card.songKey) }
@@ -142,15 +143,35 @@ Item {
                 }
                 Column {
                     x: 19; y: 18; width: parent.width - 38
-                    Ink {
+                    Item {
                         width: parent.width
-                        text: card.songName
-                        color: "#f5f7fb"
-                        font.pixelSize: 20; font.bold: true
-                        wrapMode: Text.Wrap; maximumLineCount: 2
-                        bottomPadding: 7
-                        ToolTip.visible: truncated && hover.hovered
-                        ToolTip.text: text; ToolTip.delay: 450
+                        height: title.implicitHeight + 7
+                        Ink {
+                            id: title
+                            width: parent.width - (typeBadge.visible ? typeBadge.width + 10 : 0)
+                            text: card.songName
+                            color: "#f5f7fb"
+                            font.pixelSize: 20; font.bold: true
+                            wrapMode: Text.Wrap; maximumLineCount: 2
+                            ToolTip.visible: truncated && hover.hovered
+                            ToolTip.text: text; ToolTip.delay: 450
+                        }
+                        Rectangle {
+                            id: typeBadge
+                            readonly property bool dx: card.chartType === "DX"
+                            visible: !!card.chartType
+                            anchors.right: parent.right
+                            y: 2; width: 46; height: 24; radius: 7
+                            color: dx ? "#412819" : "#102c40"
+                            border.color: dx ? "#995927" : "#28678a"
+                            Ink {
+                                objectName: "chartTypeLabel"
+                                anchors.centerIn: parent
+                                text: card.chartType
+                                color: typeBadge.dx ? "#ffb563" : "#78d6ff"
+                                font.pixelSize: 12; font.weight: Font.ExtraBold
+                            }
+                        }
                     }
                     Ink { width: parent.width; color: page.muted; text: card.artistName || "未知艺术家" }
                     Ink { width: parent.width; color: page.muted; text: "BPM " + card.songBpm }
@@ -230,7 +251,7 @@ Item {
                 anchors.bottom: titleBlock.bottom
                 anchors.bottomMargin: 3
                 color: page.muted
-                text: desk.scanning ? "正在读取歌曲…" : liveView.supported ? "桌面版 · MajdataViewX 实时预览" : "桌面版 · 实时简图"
+                text: desk.scanning ? "正在读取歌曲…" : "桌面版 · MajdataViewX 实时预览"
             }
             Rectangle {
                 id: divider
@@ -249,7 +270,7 @@ Item {
                         id: search
                         objectName: "search"
                         Layout.fillWidth: true; Layout.preferredHeight: 42
-                        placeholderText: "搜索歌曲或艺术家"
+                        placeholderText: "搜索歌曲、艺术家或谱面类型"
                         placeholderTextColor: "#80838f"; color: "#f5f7fb"
                         leftPadding: 12; rightPadding: 36
                         font.pixelSize: 16

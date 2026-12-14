@@ -311,6 +311,25 @@ def _maidata_field(content: str, name: str, default: str = "") -> str:
     return match.group(1).strip() if match else default
 
 
+def _chart_type(song_dir: Path, content: str) -> str:
+    """曲库中同名的两套谱面共用标题，优先按转换器写入的谱面编号区分。"""
+    short_id = _maidata_field(content, "shortid")
+    if short_id.isdecimal() and len(short_id) <= 6:
+        number = int(short_id)
+        if 0 < number < 20_000:
+            return "DX" if number >= 10_000 else "标准"
+    # 旧曲包及重名目录（如「曲名 [DX] [原目录名]」）可能没有编号。
+    if "[dx]" in song_dir.name.casefold() or "[dx]" in _maidata_field(content, "title").casefold():
+        return "DX"
+    # 未整理的曲包可能连目录标记也没有。只在谱面正文中检查触摸和 EX 音符。
+    for field in re.split(r"^&", content, flags=re.MULTILINE):
+        if field.startswith("inote_"):
+            notes = re.sub(r"\|\|.*", "", field.partition("=")[2])
+            if re.search(r"(?:^|[,/})\s`])(?:[ABDE][1-8]|C(?![A-Z])|[1-8]b?x)", notes):
+                return "DX"
+    return "标准"
+
+
 def _song_summary(song_dir: Path) -> dict[str, Any]:
     """仅扫描 maidata 头字段，并附带产物存在标记，避免逐个解析音符。
 
@@ -361,6 +380,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     return {
         "id": song_dir.name,
         "title": _maidata_field(content, "title", song_dir.name),
+        "chart_type": _chart_type(song_dir, content),
         "artist": _maidata_field(content, "artist"),
         "bpm": bpm,
         "genre": _maidata_field(content, "genre"),
@@ -375,7 +395,7 @@ def _song_catalog_summary(song_dir: Path) -> dict[str, Any]:
     """返回歌曲卡片所需的最小元数据，不探测每个难度的生成产物。
 
     完整摘要会为每个难度检查多个文件和目录，在大型歌曲库中累计出大量
-    文件系统调用；卡片只展示标题、艺术家、BPM、封面与难度等级，因此可
+    文件系统调用；卡片只展示标题、谱面类型、艺术家、BPM、封面与难度等级，因此可
     省略这些检查，并将结果交给目录索引复用。
     """
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
@@ -396,6 +416,7 @@ def _song_catalog_summary(song_dir: Path) -> dict[str, Any]:
     return {
         "id": song_dir.name,
         "title": _maidata_field(content, "title", song_dir.name),
+        "chart_type": _chart_type(song_dir, content),
         "artist": _maidata_field(content, "artist"),
         "bpm": bpm,
         "cover_url": _cover_url(song_dir, cover),
@@ -418,7 +439,7 @@ class _SongCatalogIndex:
     歌曲内容时应通过刷新按钮强制扫描。
     """
 
-    VERSION = 1  # 磁盘缓存格式版本：结构或字段不兼容时递增，旧缓存因版本失配自动作废
+    VERSION = 2  # 新增 chart_type，旧缓存自动重建。
 
     def __init__(self, root: Path):
         """用规范化根路径生成稳定缓存名，并为并发 HTTP 请求共用一把构建锁。"""

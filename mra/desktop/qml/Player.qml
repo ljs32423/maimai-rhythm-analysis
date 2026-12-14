@@ -10,8 +10,7 @@ Item {
     property bool obscured: false
     property var song: desk.song
     readonly property bool recorded: !!song.video
-    property bool useViewer: liveView.supported
-    readonly property bool nativeView: useViewer && !!song.track
+    readonly property bool nativeView: !!song.track
     readonly property bool exporting: desk.exporting
     readonly property bool sameChart: desk.job.song === song.key && desk.job.difficulty === song.difficulty
     readonly property bool hasMedia: !!song.track || recorded
@@ -20,8 +19,8 @@ Item {
     property real speed: 7.5
     property real zoom: 1
     property real rate: 1
-    property bool keys: false
     property bool viewerKeys: true
+    property string preparing: ""
     readonly property real level: sound.muted ? 0 : options.volume
     property bool awaitingAudio: false
     property real correction: 0
@@ -67,7 +66,6 @@ Item {
     }
     function jump(ms) {
         if (!media.seekable) return
-        keySounds.reset()
         correction = 0
         clockMs = Math.max(0, Math.min(media.duration, ms))
         if (nativeView) {
@@ -80,19 +78,11 @@ Item {
         media.stop()
         clockMs = shift = 0
     }
-    function setViewerEnabled(enabled) {
-        const target = position
-        if (nativeView) liveView.release()
-        media.stop()
-        keySounds.reset()
-        useViewer = enabled
-        clockMs = target
-        if (nativeView) prepareViewer()
-        else jump(target)
-    }
     Connections {
         target: liveView
+        function onPreparing(text) { player.preparing = text }
         function onChanged() {
+            if (!liveView.busy) player.preparing = ""
             if (player.nativeView) player.clockMs = liveView.position()
         }
     }
@@ -143,7 +133,6 @@ Item {
             player.clockMs = position
             player.awaitingAudio = player.playing
             player.correction = 0
-            keySounds.reset()
         }
     }
     FrameAnimation {
@@ -164,8 +153,6 @@ Item {
             player.correction -= adjust
             const next = player.clockMs + advance + adjust
             player.clockMs = Math.min(media.duration, media.position + 90 * player.rate, next)
-            if (player.keys && !player.recorded && !controls.seeking)
-                keySounds.advance(player.clockMs - (player.song.offsetMs || 0), player.level)
         }
     }
 
@@ -190,15 +177,6 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(parent.width, parent.height)
                 height: width
-                Playfield {
-                    id: circle
-                    objectName: "circle"
-                    anchors.fill: parent
-                    visible: !player.recorded && !player.nativeView
-                    // QQuickPaintedItem 收到 update() 后，即使不可见也可能重新绘制纹理。
-                    positionMs: visible ? player.chartMs : 0
-                    speed: player.speed
-                }
                 Item {
                     objectName: "viewerViewport"
                     anchors.fill: parent
@@ -231,16 +209,15 @@ Item {
                         maximumLineCount: 6; horizontalAlignment: Text.AlignHCenter
                         text: !player.hasMedia ? "未找到 track.mp3"
                               : player.exporting ? "正在导出视频，完成后恢复实时预览"
-                              : liveView.error || "正在加载 MajdataViewX…"
+                              : liveView.error || player.preparing || "正在加载 MajdataViewX…"
                         font.pixelSize: 15; font.bold: true
                         color: liveView.error ? "#ffbf88" : "#dfe6f4"
                     }
-                    Row {
+                    ActionButton {
                         visible: player.nativeView && !!liveView.error && !player.exporting
                         anchors.horizontalCenter: parent.horizontalCenter
-                        spacing: 10
-                        ActionButton { text: "重试"; highlighted: true; onClicked: player.prepareViewer() }
-                        ActionButton { text: "使用简图"; onClicked: player.setViewerEnabled(false) }
+                        text: "重试"; highlighted: true
+                        onClicked: player.prepareViewer()
                     }
                 }
             }

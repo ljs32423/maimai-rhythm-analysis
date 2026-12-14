@@ -48,7 +48,7 @@ class ViewerSessionTests(unittest.TestCase):
         self.ws = Mock()
         self.ws.send_text.side_effect = self.respond
         self.ws.recv_text.side_effect = lambda timeout: self.replies.pop(0)
-        self.stub(rp, "require_majdata_view", self.folder)
+        self.stub(viewer_session, "require_viewer", self.folder)
         self.busy = self.stub(rp, "majdatax_ws_ready", False)
         self.launch = self.stub(viewer_session, "_launch", self.process)
         self.locate = self.stub(viewer_session, "locate_viewer", 45)

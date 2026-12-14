@@ -35,6 +35,7 @@ from .config import load_config
 from .difficulty import (default_target_difficulties, difficulty_name,
                          legacy_difficulty_path, preview_video_path)
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, run_with_fallback
+from .majdata_runtime import VERSION as MAJDATA_VERSION
 from .simai_parser import parse_maidata
 from .song_library import PROJECT_ROOT, discover_song_folders
 
@@ -43,7 +44,6 @@ from .song_library import PROJECT_ROOT, discover_song_folders
 # Release 分发的 .tools 目录，不联网下载；MAJDATA_VERSION / FFPROBE_VERSION
 # 字符串即工具在 .tools 下的版本子目录名，方便并行存放多版本。
 ROOT = PROJECT_ROOT
-MAJDATA_VERSION = "6.0.0"
 FFPROBE_VERSION = "6.1.1"
 # 工具根有两处：项目内 .tools（本地开发构建）与上级目录 required-programs/.tools
 # （发行包共享），查找顺序与去重逻辑见 tools_roots()。

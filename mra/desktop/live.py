@@ -8,7 +8,6 @@ import time
 from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Property, QPointF, QTimer, Signal, Slot
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 
 from ..web_app import _safe_song
@@ -19,6 +18,7 @@ from .viewer_session import HEARTBEAT_MS, ViewerSession
 
 class LiveViewer(QObject):
     changed = Signal()
+    preparing = Signal(str)
     _result = Signal(int, str, object, object, str)
 
     def __init__(self, root: Path, parent=None):
@@ -45,8 +45,6 @@ class LiveViewer(QObject):
         self._mixer = QTimer(self, interval=100, singleShot=True)
         self._mixer.timeout.connect(self._mix)
 
-    supported = Property(bool, lambda self: QGuiApplication.platformName() == "windows",
-                         constant=True)
     playing = Property(bool, lambda self: self._playing, notify=changed)
     busy = Property(bool, lambda self: self._busy, notify=changed)
     ready = Property(bool, lambda self: bool(self._source), notify=changed)
@@ -111,7 +109,7 @@ class LiveViewer(QObject):
         self._clock = ViewerClock(max(0., ms))
         if self._session is None:
             self._abort = Event()
-            self._session = ViewerSession(self._abort)
+            self._session = ViewerSession(self._abort, self.preparing.emit)
         self._submit("load")
 
     @Slot()

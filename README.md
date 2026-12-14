@@ -8,7 +8,7 @@
 2. 把歌曲文件夹放进 `app/songs`。
 3. 双击 `app/节奏分析桌面版.exe`，在歌曲库点击封面卡片。点击曲名下方的难度可以切谱，按空格播放。
 
-含桌面入口的完整包已自带 Python、Qt 和录制工具。桌面播放器使用 PySide6 和 Qt Quick，直接读取本机文件。原有的 `启动节奏分析.cmd` 仍可打开浏览器版。[历史版本与发布包](https://github.com/ljs32423/maimai-rhythm-analysis/releases)
+Windows 完整包已内置 **MajdataViewX**、Python、Qt 和录制工具。解压后即可离线预览和导出，无需另装或手动启动播放器。原有的 `启动节奏分析.cmd` 仍可打开浏览器版。[历史版本与发布包](https://github.com/ljs32423/maimai-rhythm-analysis/releases)
 
 从源码运行时，在项目目录执行以下命令。开发环境使用 Python 3.12。
 
@@ -16,6 +16,8 @@
 python -m pip install -r requirements.txt
 python -m mra.desktop
 ```
+
+源码版首次打开歌曲时会优先使用本机已有的 MajdataViewX。缺少播放器时，程序会从 [MajdataViewX 官方发布页](https://github.com/re-poem/MajdataViewX/releases/tag/v6.0.0) 下载约 92 MB 的安装包，校验后放入工程的 `.tools` 目录。之后可离线使用。也可以提前运行 `python -m mra.majdata_runtime` 准备播放器。
 
 若需要根目录的无控制台启动器，运行 `pwsh -File tools/build_desktop_launcher.ps1`。生成的 EXE 依赖同目录的源码与本机 Python 环境，分发时请使用完整包。
 
@@ -36,9 +38,11 @@ songs/
 
 桌面版沿用网页的卡片曲库和分析页布局。选歌后，左侧显示大幅谱面，右侧是曲目信息、播放控制、小节和拍号，底部显示整行节奏条及当前 BPM。按 F11 隐藏桌面工具栏并全屏显示分析页。
 
-Windows 默认使用 **MajdataViewX 实时预览**。打开卡片时才启动预览，直接使用原曲、谱面和静态封面。首次启动需要几秒，切歌和切换难度会复用同一个进程。预览无需录制视频，也不会为歌曲创建输出文件。键音默认开启，可在右上角「播放选项」调整音量或关闭键音。
+歌曲卡片右上角用蓝色「标准」和橙色「DX」区分谱面。同一首歌有两套谱面时，可以直接搜索 `39 标准` 或 `39 DX`。
 
-简图使用 Qt 播放原曲，适合没有安装 MajdataViewX 的环境。从源码运行时，可将 MajdataViewX 6.0.0 放在 `.tools/majdataviewx/6.0.0/`，也可将环境变量 `MAJDATA_HOME` 指向包含 `MajdataView.exe` 的目录。
+桌面版使用 **MajdataViewX 实时预览**。打开卡片时才启动预览，直接使用原曲、谱面和静态封面。首次启动需要几秒，切歌和切换难度会复用同一个进程。预览无需录制视频，也不会为歌曲创建输出文件。键音默认开启，可在右上角「播放选项」调整音量或关闭键音。
+
+如果预览启动失败，谱面区域会显示原因。按提示处理后点击 **重试** 即可。
 
 | 操作 | 用法 |
 | --- | --- |

@@ -29,7 +29,7 @@ class ExportMovieTests(unittest.TestCase):
             "&title=Test:Song / 01?\n&artist=音频\n&wholebpm=120\n&first=0.2\n"
             "&lv_6=13+\n&inote_6=(120){8}1,2,3,E\n", encoding="utf-8")
         (self.root / "track.mp3").touch()
-        self.enterContext(patch.object(movie, "require_majdata_view", return_value=self.root))
+        self.enterContext(patch.object(movie, "require_viewer", return_value=self.root))
         self.audio = self.enterContext(patch.object(movie, "prepare_audio", return_value=1.))
         self.target = movie.movie_path(self.root, 6, "Test:Song / 01?")
         self.notify = Mock()

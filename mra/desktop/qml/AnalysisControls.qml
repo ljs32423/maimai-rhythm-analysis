@@ -197,10 +197,7 @@ Rectangle {
                 value: controls.player.clockMs
                 restoreMode: Binding.RestoreNone
             }
-            onPressedChanged: {
-                if (pressed) keySounds.reset()
-                else if (enabled) controls.player.jump(value)
-            }
+            onPressedChanged: if (!pressed && enabled) controls.player.jump(value)
             HoverHandler { id: seekHover }
             Rectangle {
                 readonly property real progress: seek.pressed ? seek.position

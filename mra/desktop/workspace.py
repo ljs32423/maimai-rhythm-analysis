@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property,
                             QStandardPaths, QTimer, QUrl, Signal, Slot)
-from PySide6.QtGui import QDesktopServices, QImage
+from PySide6.QtGui import QDesktopServices
 
 from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video, movie_path
 from ..simai_parser import parse_maidata
@@ -17,7 +17,6 @@ from ..song_library import PROJECT_ROOT
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
 from .live import LiveViewer
-from .playfield import Preview
 
 
 def file_url(path: Path | None) -> str:
@@ -25,7 +24,7 @@ def file_url(path: Path | None) -> str:
 
 
 def load_chart(root: Path, key: str, requested: int):
-    """先在工作线程一次性建好两张图，返回给 Qt 的只有只读数据和本地媒体地址。"""
+    """在工作线程准备曲目信息、播放时间轴和节奏条场景。"""
     from ..export_player import _read_offset, player_scene
 
     folder = _safe_song(root, quote(key, safe=""))
@@ -43,10 +42,9 @@ def load_chart(root: Path, key: str, requested: int):
     has_track = track.is_file()
     video = None if has_track else find_preview_video(str(folder), difficulty)
     offset = _read_offset(folder, difficulty)[0] if video else song.first_offset
-    cover = _cover_path(folder)
     info = {
         "key": key, "title": song.title or key, "artist": song.artist,
-        "cover": file_url(cover), "designer": chart.designer,
+        "cover": file_url(_cover_path(folder)), "designer": chart.designer,
         "difficulty": difficulty, "level": chart.level,
         "difficultyName": difficulty_name(difficulty),
         "bpmRange": f"{low:g}" if math.isclose(low, high) else f"{low:g} – {high:g}",
@@ -58,12 +56,6 @@ def load_chart(root: Path, key: str, requested: int):
         "video": file_url(folder / video) if video else "",
         "offsetMs": offset * 1000,
     }
-    preview = Preview.prepare(chart.notes)
-    if cover:
-        image = QImage(str(cover))
-        if not image.isNull():
-            side = min(image.width(), image.height())
-            preview.cover = image.copy((image.width()-side)//2, (image.height()-side)//2, side, side)
     try:
         manifest, scene = player_scene(folder, song, difficulty, live=True)
         info["measureCount"] = len(manifest["timing"]["measure_boundaries"])
@@ -71,13 +63,13 @@ def load_chart(root: Path, key: str, requested: int):
         # 允许用户打开编辑器修复拍号/扫键文件，圆形谱面与原曲仍然可用。
         info["stripError"] = str(exc)
         manifest, scene = {}, {}
-    return info, preview, manifest, scene
+    return info, manifest, scene
 
 
 class Library(QAbstractListModel):
     """只为 GridView 已实例化的卡片获取封面路径。"""
     roles = {257: b"songKey", 258: b"songName", 259: b"artistName", 260: b"artwork",
-             261: b"songBpm", 262: b"badges"}
+             261: b"songBpm", 262: b"badges", 263: b"chartType"}
 
     def __init__(self, root, parent=None):
         super().__init__(parent)
@@ -114,6 +106,8 @@ class Library(QAbstractListModel):
             return f"{value:g}" if isinstance(value, (int, float)) else str(value)
         if role == 262:
             return song.get("difficulties", [])
+        if role == 263:
+            return song.get("chart_type", "")
 
     def replace(self, rows):
         self.all_rows = rows
@@ -122,9 +116,10 @@ class Library(QAbstractListModel):
     @Slot(str)
     def search(self, text):
         query = text.strip().casefold()
-        rows = [r for r in self.all_rows if not query or any(
-            query in str(r.get(k, "")).casefold() for k in ("id", "title", "artist")
-        )]
+        rows = [r for r in self.all_rows if not query
+                or query in r["id"].casefold()
+                or query in r.get("artist", "").casefold()
+                or query in f'{r.get("title", "")} {r.get("chart_type", "")}'.casefold()]
         n = len(self.rows)
         if query == self.query and n < len(rows) and rows[:n] == self.rows:
             self.beginInsertRows(QModelIndex(), n, len(rows) - 1)
@@ -153,7 +148,6 @@ class Workspace(QObject):
     overwriteRequested = Signal(QUrl, str)
     _catalogReady = Signal(object, bool, str)
     _chartReady = Signal(int, object, str)
-    previewReady = Signal(object)
     sceneReady = Signal(object, object)
 
     def __init__(self, root: Path, parent=None):
@@ -220,7 +214,7 @@ class Workspace(QObject):
                 self._revision += 1
                 self._key = self._error = ""
                 self._loading = False
-                self._set_song({}, None, {}, {})
+                self._set_song({}, {}, {})
             elif done and self._key and not self._loading and self._error:
                 self.select(self._key, 0)
         self.stateChanged.emit()
@@ -249,12 +243,11 @@ class Workspace(QObject):
         if self._closed or revision != self._revision:
             return
         self._loading, self._error = False, error
-        self._set_song(*(result or ({}, None, {}, {})))
+        self._set_song(*(result or ({}, {}, {})))
         self.stateChanged.emit()
 
-    def _set_song(self, info, preview, manifest, scene):
+    def _set_song(self, info, manifest, scene):
         self._song = info
-        self.previewReady.emit(preview)
         self.sceneReady.emit(manifest, scene)
         self.songChanged.emit()
 

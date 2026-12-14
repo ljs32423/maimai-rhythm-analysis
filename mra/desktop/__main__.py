@@ -14,23 +14,20 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from ..config import load_config, resolve_songs_root
 from ..song_library import PROJECT_ROOT
 from .editor import Editor
-from .playfield import Playfield
-from .sounds import KeySounds
 from .strip import RhythmStrip
 from .workspace import Workspace
 
 
 def create_window(workspace: Workspace):
-    qmlRegisterType(Playfield, "Mra", 1, 0, "Playfield")
     qmlRegisterType(RhythmStrip, "Mra", 1, 0, "RhythmStrip")
     engine = QQmlApplicationEngine()
+    bundled_qml = PROJECT_ROOT.parent / "required-programs" / "qml"
+    if bundled_qml.is_dir():
+        engine.addImportPath(str(bundled_qml))
     context = engine.rootContext()
     context.setContextProperty("desk", workspace)
     context.setContextProperty("library", workspace.library)
     context.setContextProperty("liveView", workspace.live)
-    workspace.sounds = KeySounds(workspace)
-    workspace.previewReady.connect(workspace.sounds.set_chart)
-    context.setContextProperty("keySounds", workspace.sounds)
     workspace.editor = Editor(workspace.root, workspace)
     context.setContextProperty("editor", workspace.editor)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
@@ -39,7 +36,6 @@ def create_window(workspace: Workspace):
     window = engine.rootObjects()[0]
     workspace.live.attach(window.findChild(QQuickItem, "viewerViewport"))
     workspace.sceneReady.connect(window.findChild(RhythmStrip, "strip").set_scene)
-    workspace.previewReady.connect(window.findChild(Playfield, "circle").set_chart)
     return engine, window
 
 

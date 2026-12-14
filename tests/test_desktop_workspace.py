@@ -7,16 +7,14 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QEventLoop, QObject, QTimer
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from mra import desktop_backend
 from mra.desktop.__main__ import create_window
-from mra.desktop.playfield import Playfield
-from mra.desktop.sounds import key_events
 from mra.desktop.strip import RhythmStrip
 from mra.desktop.workspace import Workspace, load_chart
 from mra.difficulty import offset_file_path, preview_video_path
-from mra.simai_parser import parse_inote
 
 
 SCORE = """&title=试听
@@ -59,14 +57,13 @@ class DesktopTests(unittest.TestCase):
         self.folder.mkdir()
         (self.folder / "maidata.txt").write_text(SCORE, encoding="utf-8")
 
-    def test_qml_uses_original_audio_clock_and_no_recording(self):
+    def test_qml_chart_without_media_still_has_timing_and_strip(self):
         ws = Workspace(self.root)
         self.addCleanup(ws.close)
         ws.catalog.cache_path = self.root / "cache.json"
         engine, win = create_window(ws)
         player = win.findChild(QObject, "player")
         strip = win.findChild(RhythmStrip, "strip")
-        view = win.findChild(Playfield, "circle")
         with patch("webbrowser.open") as browser, patch.object(ws._jobs, "submit") as submit:
             ws.scan()
             wait_for(lambda: not ws.scanning)
@@ -80,16 +77,14 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(ws.song["bpmRange"], "120 – 180")
             self.assertEqual(ws.song["chartDuration"], "0:03")
             self.assertFalse(win.property("showingLibrary"))
-            self.assertFalse(player.property("recorded"))
+            self.assertFalse(player.property("hasMedia"))
             self.assertTrue(strip.ready, strip.error)
-            self.assertEqual(view.positionMs, -250)
+            self.assertEqual(strip.positionMs, -250)
             player.setProperty("clockMs", 2250)
-            self.assertEqual(view.positionMs, 2000)
             self.assertEqual(strip.positionMs, 2000)
             self.assertEqual(strip.bpm, 180)
             player.setProperty("shift", 50)
             self.assertEqual(strip.positionMs, 1950)
-            self.assertEqual(view.positionMs, 1950)
             self.assertEqual(strip.bpm, 120)
             ws.library.search("无匹配")
             self.assertEqual(ws.library.rowCount(), 0)
@@ -99,10 +94,41 @@ class DesktopTests(unittest.TestCase):
             ws.select(ws.selected, 4)
             wait_for(lambda: not ws.loading)
             self.assertEqual(ws.song["difficulty"], 4)
-            self.assertEqual(len(view.data.notes), 3)
+            self.assertEqual(ws.song["bpmRange"], "120")
+            self.assertTrue(strip.ready, strip.error)
+            self.assertEqual(strip.positionMs, -250)
             browser.assert_not_called()
             submit.assert_not_called()
         self.assertFalse((self.folder / "outputs").exists())
+        win.close()
+        del win, engine
+
+    def test_library_shows_and_searches_both_versions_without_changing_song_keys(self):
+        for folder, short_id in [(self.folder, 146), (self.root / "另一个版本", 10146)]:
+            folder.mkdir(exist_ok=True)
+            (folder / "maidata.txt").write_text(
+                f"&shortid={short_id}\n" + SCORE.replace("试听", "39"), encoding="utf-8")
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        ws.catalog.cache_path = self.root / "index.json"
+        engine, win = create_window(ws)
+        win.show()
+        grid = win.findChild(QQuickItem, "library")
+
+        def labels(item):
+            if item.objectName() == "chartTypeLabel" and item.isVisible():
+                yield item.property("text")
+            for child in item.childItems():
+                yield from labels(child)
+
+        ws.scan()
+        wait_for(lambda: not ws.scanning and sorted(labels(grid)) == ["DX", "标准"])
+        for query, expected in [("39 dx", "另一个版本"), ("39 标准", self.folder.name)]:
+            ws.library.search(query)
+            self.assertEqual(ws.library.rowCount(), 1)
+            self.assertEqual(ws.library.keyAt(0), expected)
+        ws.library.search("39")
+        self.assertEqual(ws.library.rowCount(), 2)
         win.close()
         del win, engine
 
@@ -139,13 +165,17 @@ class DesktopTests(unittest.TestCase):
             align.assert_not_called()
             html.assert_not_called()
 
-    def test_connected_and_headless_slides_share_one_wait_per_chain(self):
-        notes, _, _ = parse_inote("1?-4[4:1]-7[4:1],2!-6[4:1],E", 120)
-        self.assertEqual(len(notes), 2)
-        self.assertAlmostEqual(notes[0].duration_sec, 1.5)
-        self.assertEqual(key_events(notes), [(0.5, "slide"), (1., "slide")])
-        simultaneous, _, _ = parse_inote("1/3,2b,Chf[4:1],E", 120)
-        self.assertEqual(key_events(simultaneous), [
-            (0, "tap_perfect"), (0.5, "break_tap"), (1, "touch"),
-            (1.5, "answer"), (1.5, "touch_hanabi"),
-        ])
+    def test_failed_load_clears_previous_chart_and_strip(self):
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        scenes = []
+        ws.sceneReady.connect(lambda manifest, scene: scenes.append((manifest, scene)))
+        ws.select(self.folder.name, 5)
+        wait_for(lambda: not ws.loading)
+        self.assertTrue(ws.song)
+        self.assertTrue(all(scenes[-1]))
+        ws.select("不存在的曲目", 5)
+        wait_for(lambda: not ws.loading)
+        self.assertTrue(ws.errorText)
+        self.assertFalse(ws.song)
+        self.assertEqual(scenes[-1], ({}, {}))

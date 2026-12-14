@@ -13,11 +13,12 @@ import numpy as np
 
 from .difficulty import movie_path
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
+from .majdata_runtime import require_viewer
 from .movie_audio import prepare_audio
 from .movie_capture import live_frames
 from .movie_panel import MoviePanel, PANEL_HEIGHT, PANEL_WIDTH
 from .movie_strip import MovieStrip
-from .render_preview import RECORD_QUALITY, require_majdata_view
+from .render_preview import RECORD_QUALITY
 from .simai_parser import parse_maidata
 
 
@@ -132,7 +133,7 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         raise ValueError("所选难度不存在或没有音符")
     if not math.isfinite(song.first_offset):
         raise ValueError("谱面起点 &first 无效")
-    home = require_majdata_view()
+    home = require_viewer(lambda text: progress(.01, text or "正在准备录制"))
     caps = detect_capabilities()
     app = QGuiApplication.instance() or QGuiApplication(["mra-export"])
     if not isinstance(app, QGuiApplication):

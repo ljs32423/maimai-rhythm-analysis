@@ -147,6 +147,25 @@ class WebAppTests(unittest.TestCase):
         song = first.json()["songs"][0]
         self.assertNotIn("outputs", song["difficulties"][0])
 
+    def test_catalog_distinguishes_identical_titles_by_chart_data(self):
+        cases = {
+            "标准目录": ("&shortid=146\n" + MAIDATA, "标准"),
+            "同名的另一张标准谱": ("&shortid=383\n" + MAIDATA, "标准"),
+            "无类型后缀": ("&shortid=10146\n" + MAIDATA, "DX"),
+            "重名 [dx] [原目录]": (MAIDATA, "DX"),
+            "触摸谱面": (MAIDATA.replace("1,2,3", "A1,2,3"), "DX"),
+            "注释": (MAIDATA + "|| A1,1x,C\n", "标准"),
+        }
+        for name, (score, _) in cases.items():
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "maidata.txt").write_text(score, encoding="utf-8")
+        for url in ("/api/songs?catalog=true", "/api/songs"):
+            songs = self.client.get(url).json()["songs"]
+            self.assertEqual({s["title"] for s in songs}, {"Web Test"})
+            self.assertEqual({s["id"]: s["chart_type"] for s in songs},
+                             {"Web Test": "标准", **{k: v[1] for k, v in cases.items()}})
+
     def test_catalog_cover_is_a_versioned_cached_thumbnail(self):
         """封面以带版本号 ?v= 的 webp 缩略图输出，并附带 immutable 缓存头。"""
         from PIL import Image

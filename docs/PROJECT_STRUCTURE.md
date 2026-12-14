@@ -27,7 +27,8 @@
 - `mra/desktop/workspace.py`：后台扫描、谱面加载、曲目选择及导出任务
 - 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的实时圆盘，按音轨时码选帧。`movie_audio.py` 混合原曲和键音。`export_movie.py` 将圆盘、`movie_strip.py` 的节奏条和 `movie_panel.py` 的曲目信息逐帧送入 FFmpeg，直接编码为 1080p60 的 MP4。
 - `mra/desktop/live.py`、`viewer_session.py`、`thumbnail.py`：桌面实时播放控制、MajdataViewX 普通播放会话和 Windows DWM 窗口合成
-- `mra/desktop/strip.py` 将节奏条按视口分段缓存，播放时平移整层，BPM 和判定圈独立绘制。`playfield.py`、`sounds.py` 提供可选的 Qt 简图与键音
+- `mra/majdata_runtime.py` 为桌面实时预览、视频导出和打包准备同一版本的 MajdataViewX，完整包只读取随附的播放器。
+- `mra/desktop/strip.py` 将节奏条按视口分段缓存，播放时平移整层，BPM 和判定圈独立绘制。实时预览的音频和键音由 MajdataViewX 播放。
 - `mra/desktop_backend.py`、`mra/export_player.py`：分析子进程、共享内存场景和 JSON 导出
 - `mra/run_all.py`
 - `mra/build_cache.py`
@@ -83,7 +84,9 @@ Python 自动化测试。
 
 ## .tools/
 
-运行时自动下载或编译出来的外部工具，不作为源码结构的一部分。
+源码版使用 `.tools/majdataviewx/6.0.0/`。若原目录还带有编辑器，程序会在同级的 `6.0.0-player/` 中单独准备播放器。可通过 `MAJDATA_HOME` 指定已有的播放器目录。
+
+运行 `python -m mra.majdata_runtime` 可提前准备依赖。离线时可将官方 `MajdataX-v6.0.0-hotfix.zip` 保存为 `.tools/downloads/MajdataViewX-6.0.0.zip` 并加上 `--offline`。压缩包通过 SHA-256 校验后才会解压。
 
 ## 清理原则
 

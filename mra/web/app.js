@@ -214,11 +214,12 @@ function toast(message, type = "info") {
   toast.timer = setTimeout(() => el.classList.add("hidden"), type === "error" ? 6000 : 3500);
 }
 
-/** 按标题/艺术家过滤缓存的摘要，并仅渲染 visibleSongs 限定的前一批卡片。 */
+/** 按曲名、谱面类型和艺术家过滤，只渲染当前页的卡片。 */
 function renderSongs() {
   const query = $("searchInput").value.trim().toLowerCase();
   const songs = state.songs.filter(song =>
-    `${song.title || ""} ${song.artist || ""}`.toLowerCase().includes(query)
+    `${song.title || ""} ${song.artist || ""}`.toLowerCase().includes(query) ||
+    `${song.title || ""} ${song.chart_type || ""}`.toLowerCase().includes(query)
   );
   const visible = songs.slice(0, state.visibleSongs);
   $("songCount").textContent = visible.length < songs.length
@@ -235,7 +236,10 @@ function renderSongs() {
     <article class="song-card panel" data-song="${encodeURIComponent(song.id)}" tabindex="0" role="button">
       ${song.cover_url ? `<img class="song-cover" src="${song.cover_url}" loading="lazy" decoding="async" alt="">` : ""}
       <div class="song-content">
-        <h3 class="song-title">${escapeHtml(song.title)}</h3>
+        <div class="song-heading">
+          <h3 class="song-title">${escapeHtml(song.title)}</h3>
+          ${song.chart_type ? `<span class="chart-type${song.chart_type === "DX" ? " dx" : ""}">${escapeHtml(song.chart_type)}</span>` : ""}
+        </div>
         <p class="song-artist">${escapeHtml(song.artist || "未知艺术家")}</p>
         <p class="song-meta">BPM ${escapeHtml(String(song.bpm || "—"))}</p>
         <div class="badges">

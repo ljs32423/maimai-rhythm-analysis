@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 
+from ..majdata_runtime import require_viewer
 from .thumbnail import locate_viewer, paused_timestamp
 from .viewer_clock import ViewerClock, clock_ms
 
@@ -33,8 +34,9 @@ def _launch(home: Path) -> subprocess.Popen:
 class ViewerSession:
     """持有本次启动的 Unity 进程、控制连接和已加载素材。"""
 
-    def __init__(self, abort: threading.Event):
+    def __init__(self, abort: threading.Event, notify: Callable[[str], None] = print):
         self._abort = abort
+        self._notify = notify
         self._process: subprocess.Popen | None = None
         self._hwnd = 0
         self._clock = ViewerClock(0)
@@ -63,7 +65,8 @@ class ViewerSession:
             self._hwnd = locate_viewer(self._process.pid)
             return self._hwnd
         self.close()
-        home = rp.require_majdata_view()
+        home = require_viewer(self._notify, self._check_abort)
+        self._check_abort()
         if rp.majdatax_ws_ready():
             raise RuntimeError(
                 f"实时预览端口 {rp.MAJDATA_X_WS_PORT} 已被占用，请先关闭其他 "
