@@ -76,11 +76,30 @@ def preview_video_path(song_dir: str | Path, difficulty_id: int, extension: str 
 
 
 def movie_path(song_dir: str | Path, difficulty: int, title: str,
-               output_dir: str | Path | None = None) -> Path:
-    """直接保存到选定目录，未指定时沿用曲库中的默认位置。仅构造路径。"""
-    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title or Path(song_dir).name)
-    title = " ".join(title.split())[:70].strip(" .") or "未命名"
-    name = f"【maimai节奏解析】{title} {difficulty_file_stem(difficulty)}.mp4"
+               output_dir: str | Path | None = None, *, kind: str | None = None) -> Path:
+    """卡片、桌面确认和录制进程使用同一套标准/DX 及同名版本标识。"""
+    from .song_library import chart_type, safe_folder_name
+
+    folder = Path(song_dir)
+    if kind is None:
+        chart = folder / "maidata.txt"
+        content = chart.read_text(encoding="utf-8-sig") if chart.is_file() else ""
+        kind = chart_type(folder, content)
+    title = title.strip() or folder.name
+    # 同名目录由曲库整理和导入生成为「曲名 [DX] [原目录名]」或「曲名 [2]」。
+    base = re.sub(r"\s*\[(?:DX|标准)\]$", "", title, flags=re.I) or title
+    prefix = safe_folder_name(base)
+    suffix = folder.name[len(prefix):] if folder.name.casefold().startswith(prefix.casefold()) else ""
+    versions = [v for v in re.findall(r"\[([^\[\]]+)\]", suffix)
+                if v.casefold() not in {"dx", "标准"}]
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", base)
+    base = " ".join(base.split())[:70].strip(" .") or "未命名"
+    label = f"{base} [{kind}]"
+    if versions:
+        label += f" [{' '.join(versions)[:36]}]"
+    label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", label)
+    label = " ".join(label.split()).strip(" .")
+    name = f"【maimai节奏解析】{label} {difficulty_file_stem(difficulty)}.mp4"
     if output_dir is not None:
         return Path(output_dir) / name
     return difficulty_output_path(song_dir, difficulty, "movie", name)

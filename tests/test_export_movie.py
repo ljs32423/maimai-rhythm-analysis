@@ -36,7 +36,26 @@ class ExportMovieTests(unittest.TestCase):
 
     def test_movie_name(self):
         self.assertEqual(self.target.relative_to(self.root).as_posix(),
-                         "outputs/ReMASTER/movie/【maimai节奏解析】Test Song 01 ReMASTER.mp4")
+                         "outputs/ReMASTER/movie/【maimai节奏解析】Test Song 01 [标准] ReMASTER.mp4")
+
+    def test_chart_types_and_same_type_versions_have_distinct_names(self):
+        names = {movie.movie_path(self.root / key, 5, "39").name
+                 for key in ("39", "39 [DX]", "39 [DX] [2]", "39 [改版]")}
+        self.assertEqual(len(names), 4)
+        self.assertIn("【maimai节奏解析】39 [DX] MASTER.mp4", names)
+        self.assertIn("【maimai节奏解析】39 [标准] MASTER.mp4", names)
+
+    def test_keep_both_never_replaces_old_or_numbered_file(self):
+        target = self.root / "成片.mp4"
+        source = self.root / "tmp.mp4"
+        target.write_bytes(b"old")
+        (self.root / "成片 (2).mp4").write_bytes(b"two")
+        source.write_bytes(b"new")
+        actual = movie._publish_movie(source, target, True)
+        self.assertEqual(actual.name, "成片 (3).mp4")
+        self.assertEqual(actual.read_bytes(), b"new")
+        self.assertEqual(target.read_bytes(), b"old")
+        self.assertEqual((self.root / "成片 (2).mp4").read_bytes(), b"two")
 
     def export(self):
         return movie.export_movie(self.root, 6, self.notify)

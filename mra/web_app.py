@@ -54,7 +54,7 @@ from .difficulty import (DIFFICULTY_NAMES, analysis_html_path,
 from .ffmpeg_capabilities import detect_capabilities, find_binary
 from .meter import MeterMap, load_meter_map
 from .simai_parser import parse_maidata, parse_maidata_content
-from .song_library import PROJECT_ROOT, song_files
+from .song_library import PROJECT_ROOT, chart_type, maidata_field, song_files
 from .sweep_marks import (extract_sweep_difficulty, mark_sweeps, reflow_sweep_maidata,
                           sweep_maidata_semantically_equal)
 from .web_jobs import JobManager
@@ -302,35 +302,6 @@ def _song_info(song_dir: Path) -> dict[str, Any]:
     }
 
 
-def _maidata_field(content: str, name: str, default: str = "") -> str:
-    """提取行首 &name= 头字段并去除两端空白；不存在时使用调用方默认值。"""
-    match = re.search(
-        rf"^&{re.escape(name)}=(.*)$",
-        content,
-        flags=re.MULTILINE,
-    )
-    return match.group(1).strip() if match else default
-
-
-def _chart_type(song_dir: Path, content: str) -> str:
-    """曲库中同名的两套谱面共用标题，优先按转换器写入的谱面编号区分。"""
-    short_id = _maidata_field(content, "shortid")
-    if short_id.isdecimal() and len(short_id) <= 6:
-        number = int(short_id)
-        if 0 < number < 20_000:
-            return "DX" if number >= 10_000 else "标准"
-    # 旧曲包及重名目录（如「曲名 [DX] [原目录名]」）可能没有编号。
-    if "[dx]" in song_dir.name.casefold() or "[dx]" in _maidata_field(content, "title").casefold():
-        return "DX"
-    # 未整理的曲包可能连目录标记也没有。只在谱面正文中检查触摸和 EX 音符。
-    for field in re.split(r"^&", content, flags=re.MULTILINE):
-        if field.startswith("inote_"):
-            notes = re.sub(r"\|\|.*", "", field.partition("=")[2])
-            if re.search(r"(?:^|[,/})\s`])(?:[ABDE][1-8]|C(?![A-Z])|[1-8]b?x)", notes):
-                return "DX"
-    return "标准"
-
-
 def _song_summary(song_dir: Path) -> dict[str, Any]:
     """仅扫描 maidata 头字段，并附带产物存在标记，避免逐个解析音符。
 
@@ -373,19 +344,19 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
                 "directory": difficulty_output_dir(song_dir, difficulty).is_dir(),
             },
         })
-    bpm_text = _maidata_field(content, "wholebpm", "0")
+    bpm_text = maidata_field(content, "wholebpm", "0")
     try:
         bpm: float | str = float(bpm_text)
     except ValueError:
         bpm = bpm_text
     return {
         "id": song_dir.name,
-        "title": _maidata_field(content, "title", song_dir.name),
-        "chart_type": _chart_type(song_dir, content),
-        "artist": _maidata_field(content, "artist"),
+        "title": maidata_field(content, "title", song_dir.name),
+        "chart_type": chart_type(song_dir, content),
+        "artist": maidata_field(content, "artist"),
         "bpm": bpm,
-        "genre": _maidata_field(content, "genre"),
-        "version": _maidata_field(content, "version"),
+        "genre": maidata_field(content, "genre"),
+        "version": maidata_field(content, "version"),
         "cover_url": _cover_url(song_dir, cover),
         "sweep_exists": any_difficulty_sweep,
         "difficulties": difficulties,
@@ -409,16 +380,16 @@ def _song_catalog_summary(song_dir: Path, *, files: dict[str, os.DirEntry[str]] 
         int(match.group(1))
         for match in re.finditer(r"^&inote_([1-7])=", content, re.MULTILINE)
     }
-    bpm_text = _maidata_field(content, "wholebpm", "0")
+    bpm_text = maidata_field(content, "wholebpm", "0")
     try:
         bpm: float | str = float(bpm_text)
     except ValueError:
         bpm = bpm_text
     return {
         "id": song_dir.name,
-        "title": _maidata_field(content, "title", song_dir.name),
-        "chart_type": _chart_type(song_dir, content),
-        "artist": _maidata_field(content, "artist"),
+        "title": maidata_field(content, "title", song_dir.name),
+        "chart_type": chart_type(song_dir, content),
+        "artist": maidata_field(content, "artist"),
         "bpm": bpm,
         "cover_url": _cover_url(song_dir, cover),
         "difficulties": [

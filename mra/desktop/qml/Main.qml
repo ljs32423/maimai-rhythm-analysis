@@ -190,10 +190,17 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 ActionButton { text: "取消"; onClicked: confirmOverwrite.close() }
                 ActionButton {
-                    text: "覆盖并导出"; highlighted: true
+                    text: "覆盖并导出"
                     onClicked: {
                         confirmOverwrite.close()
                         if (desk.export(confirmOverwrite.folder, true)) exports.open()
+                    }
+                }
+                ActionButton {
+                    text: "保留两份"; highlighted: true
+                    onClicked: {
+                        confirmOverwrite.close()
+                        if (desk.export(confirmOverwrite.folder, false, true)) exports.open()
                     }
                 }
             }

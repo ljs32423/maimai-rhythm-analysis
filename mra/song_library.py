@@ -79,6 +79,35 @@ def safe_folder_name(title: str, fallback: str = "untitled") -> str:
     return name[:180].rstrip(' .') or fallback
 
 
+def maidata_field(content: str, name: str, default: str = "") -> str:
+    """提取行首 &name= 头字段并去除两端空白；不存在时使用调用方默认值。"""
+    match = re.search(
+        rf"^&{re.escape(name)}=(.*)$",
+        content,
+        flags=re.MULTILINE,
+    )
+    return match.group(1).strip() if match else default
+
+
+def chart_type(song_dir: Path, content: str) -> str:
+    """曲库中同名的两套谱面共用标题，优先按转换器写入的谱面编号区分。"""
+    short_id = maidata_field(content, "shortid")
+    if short_id.isdecimal() and len(short_id) <= 6:
+        number = int(short_id)
+        if 0 < number < 20_000:
+            return "DX" if number >= 10_000 else "标准"
+    # 旧曲包及重名目录（如「曲名 [DX] [原目录名]」）可能没有编号。
+    if "[dx]" in song_dir.name.casefold() or "[dx]" in maidata_field(content, "title").casefold():
+        return "DX"
+    # 未整理的曲包可能连目录标记也没有。只在谱面正文中检查触摸和 EX 音符。
+    for field in re.split(r"^&", content, flags=re.MULTILINE):
+        if field.startswith("inote_"):
+            notes = re.sub(r"\|\|.*", "", field.partition("=")[2])
+            if re.search(r"(?:^|[,/})\s`])(?:[ABDE][1-8]|C(?![A-Z])|[1-8]b?x)", notes):
+                return "DX"
+    return "标准"
+
+
 def _is_dx_chart(song) -> bool:
     """
     按谱面内容判断是否为 DX 曲目。

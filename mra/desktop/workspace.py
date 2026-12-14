@@ -12,8 +12,8 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property,
 from PySide6.QtGui import QDesktopServices
 
 from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video, movie_path
-from ..simai_parser import parse_maidata
-from ..song_library import PROJECT_ROOT
+from ..simai_parser import parse_maidata_content
+from ..song_library import PROJECT_ROOT, chart_type
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
 from .live import LiveViewer
@@ -29,7 +29,8 @@ def load_chart(root: Path, key: str, requested: int):
     from ..export_player import _read_offset, player_scene
 
     folder = _safe_song(root, quote(key, safe=""))
-    song = parse_maidata(str(folder / "maidata.txt"))
+    content = (folder / "maidata.txt").read_text(encoding="utf-8-sig")
+    song = parse_maidata_content(content)
     charts = {n: c for n, c in song.charts.items() if c.notes}
     if not charts:
         raise ValueError("这首歌没有可显示的谱面")
@@ -45,6 +46,7 @@ def load_chart(root: Path, key: str, requested: int):
     offset = _read_offset(folder, difficulty)[0] if video else song.first_offset
     info = {
         "key": key, "title": song.title or key, "artist": song.artist,
+        "chartType": chart_type(folder, content),
         "cover": file_url(_cover_path(folder)), "designer": chart.designer,
         "difficulty": difficulty, "level": chart.level,
         "difficultyName": difficulty_name(difficulty),
@@ -324,7 +326,8 @@ class Workspace(QObject):
         return QUrl.fromLocalFile(str(Path.home()))
 
     @Slot(QUrl, bool, result=bool)
-    def export(self, folder: QUrl, overwrite: bool):
+    @Slot(QUrl, bool, bool, result=bool)
+    def export(self, folder: QUrl, overwrite: bool, keep_both: bool = False):
         if self._closed or self.exporting or self._loading or not self._song:
             return False
         directory = Path(folder.toLocalFile())
@@ -332,18 +335,19 @@ class Workspace(QObject):
             self.notice.emit("导出目录不可用，请重新选择")
             return False
         target = movie_path(self.root / self._song["key"], self._song["difficulty"],
-                            self._song["title"], output_dir=directory)
+                            self._song["title"], output_dir=directory, kind=self._song["chartType"])
         if target.is_dir():
             self.notice.emit("目录中已有同名文件夹，请选择其他导出目录")
             return False
-        if target.exists() and not overwrite:
+        if target.exists() and not overwrite and not keep_both:
             self.overwriteRequested.emit(folder, str(target))
             return False
         # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
         self._job = None
         self._started = monotonic()
-        self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName")}
+        self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName", "chartType")}
         self._snapshot.update(song=self._song["key"], outputDir=str(directory),
+                              outputName=target.name, keepBoth=not overwrite,
                               status="queued", step="正在准备录制解析界面")
         self.jobChanged.emit()
         self._handoff = self.live.before_recording()
@@ -359,14 +363,16 @@ class Workspace(QObject):
                 self._handoff.result()
                 folder = _safe_song(self.root, quote(self._snapshot["song"], safe=""))
                 self._job = self._jobs.submit(folder, self._snapshot["difficulty"], movie=True,
-                                              output_dir=Path(self._snapshot["outputDir"]))
+                                              output_dir=Path(self._snapshot["outputDir"]),
+                                              output_name=self._snapshot["outputName"],
+                                              keep_both=self._snapshot["keepBoth"])
             except Exception as exc:
                 self._timer.stop()
                 self._snapshot.update(status="failed", error=str(exc))
                 self.jobChanged.emit()
                 return
         snapshot = self._job.to_dict()
-        for key in ("title", "cover", "difficultyName", "outputDir"):
+        for key in ("title", "cover", "difficultyName", "chartType", "outputDir", "outputName", "keepBoth"):
             snapshot[key] = self._snapshot[key]
         snapshot["elapsed"] = int(monotonic() - self._started)
         snapshot["stopping"] = self._snapshot.get("stopping", False)

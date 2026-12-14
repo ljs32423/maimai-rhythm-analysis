@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -117,7 +118,26 @@ def _verify(path, frames):
         raise _EncodingError("成片音轨缺失或音画时长不一致")
 
 
-def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None) -> Path:
+def _publish_movie(output: Path, target: Path, keep_both: bool) -> Path:
+    """同卷发布成片。保留两份时即使录制期间新增了同名文件也不能覆盖。"""
+    if not keep_both:
+        return output.replace(target)
+    candidate = target
+    number = 1
+    while True:
+        try:
+            if os.name == "nt":
+                output.rename(candidate)  # Windows 下已存在时拒绝覆盖
+            else:
+                os.link(output, candidate)
+            return candidate
+        except FileExistsError:
+            number += 1
+            candidate = target.with_stem(f"{target.stem} ({number})")
+
+
+def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None,
+                 *, output_name: str | None = None, keep_both: bool = False) -> Path:
     """仅写入待校验的成片，校验成功后原子替换旧文件。"""
     from PySide6.QtGui import QGuiApplication
     from .export_player import player_scene
@@ -133,16 +153,24 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         raise ValueError("所选难度不存在或没有音符")
     if not math.isfinite(song.first_offset):
         raise ValueError("谱面起点 &first 无效")
-    home = require_viewer(lambda text: progress(.01, text or "正在准备录制"))
+    target = movie_path(song_dir, difficulty, song.title, output_dir)
+    if output_name is not None:
+        if (Path(output_name).name != output_name or not output_name.lower().endswith(".mp4")
+                or any(c in output_name for c in '/\\:')):
+            raise ValueError("无效的成片文件名")
+        target = target.with_name(output_name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        raise ValueError("导出目录中已有同名文件夹")
+    require_binary("ffprobe")
     caps = detect_capabilities()
+    home = require_viewer(lambda text: progress(.01, text or "正在准备录制"))
     app = QGuiApplication.instance() or QGuiApplication(["mra-export"])
     if not isinstance(app, QGuiApplication):
         raise RuntimeError("需要 Qt 图形环境来绘制解析视频")
     manifest, scene = player_scene(song_dir, song, difficulty, live=True)
     strip = MovieStrip(manifest, scene, WIDTH, STRIP_HEIGHT)
     measures = len(manifest["timing"]["measure_boundaries"])
-    target = movie_path(song_dir, difficulty, song.title, output_dir)
-    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.gettempdir())
     if tmp.stat().st_dev != target.parent.stat().st_dev:
         tmp = target.parent
@@ -168,6 +196,6 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
                 if codec == "libx264":
                     raise
                 print(f"{codec} 编码失败，改用软件编码。{exc}", flush=True)
-        output.replace(target)
+        target = _publish_movie(output, target, keep_both)
     progress(1., "节奏解析视频已导出")
     return target

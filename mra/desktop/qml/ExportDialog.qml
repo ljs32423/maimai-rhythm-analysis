@@ -48,7 +48,7 @@ Popup {
                 }
                 Ink {
                     Layout.fillWidth: true
-                    text: (panel.job.difficultyName || "") + "   ·   1080p   ·   60 fps   ·   MP4"
+                    text: (panel.job.chartType || "") + "  " + (panel.job.difficultyName || "") + "   ·   1080p   ·   60 fps   ·   MP4"
                     color: "#a3afc2"
                 }
             }

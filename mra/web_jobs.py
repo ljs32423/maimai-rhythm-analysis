@@ -57,6 +57,8 @@ class AnalysisJob:
     movie: bool = False
     movie_path: str | None = None
     output_dir: Path | None = None
+    output_name: str | None = None
+    keep_both: bool = False
 
     def to_dict(self) -> dict:
         """生成 HTTP/SSE 数据；复制可变容器，并仅返回最近 500 条日志。"""
@@ -99,11 +101,12 @@ class JobManager:
 
     def submit(self, song_dir: Path, difficulty: int, force: bool = False,
                *, charts_only: bool = False, movie: bool = False,
-               output_dir: Path | None = None) -> AnalysisJob:
+               output_dir: Path | None = None, output_name: str | None = None,
+               keep_both: bool = False) -> AnalysisJob:
         """立即返回新任务；后台按提交顺序处理指定歌曲、难度和强制重建选项。"""
         if charts_only and movie:
             raise ValueError("不能同时请求仅节奏图和视频成片")
-        if output_dir is not None and not movie:
+        if (output_dir is not None or output_name is not None or keep_both) and not movie:
             raise ValueError("只有视频导出可以指定保存目录")
         job = AnalysisJob(
             id=uuid.uuid4().hex,
@@ -113,6 +116,8 @@ class JobManager:
             charts_only=charts_only,
             movie=movie,
             output_dir=Path(output_dir).resolve() if output_dir is not None else None,
+            output_name=output_name,
+            keep_both=keep_both,
         )
         with self._lock:
             if self._shutdown:
@@ -252,6 +257,10 @@ class JobManager:
             command.append("--json-progress")
         elif job.output_dir is not None:
             command += ["--output-dir", str(job.output_dir)]
+        if job.output_name:
+            command += ["--output-name", job.output_name]
+        if job.keep_both:
+            command.append("--keep-both")
         if job.force:
             command.append("--force")
         if job.charts_only:
