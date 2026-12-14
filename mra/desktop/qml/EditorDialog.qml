@@ -64,6 +64,8 @@ Popup {
         }
         meterChanged = false
         baseline = result.content || ""
+        if (tab === 1 && !error && !result.exists && !result.saved)
+            notice = "已预填 " + result.markers + " 个扫键标记，保存后生效。"
         sweep.text = baseline
         sweep.cursorPosition = 0
         sweepView.contentItem.contentY = 0
@@ -89,7 +91,7 @@ Popup {
         let result = editor.saveChart(songId, difficulty, tab, revision, data)
         if (result.error) { error = result.error; return }
         apply(result)
-        notice = "已保存。导出文件需重新生成。"
+        notice = (tab === 1 ? "已保存 " + result.markers + " 个扫键标记。" : "已保存。") + "导出文件需重新生成。"
         saved()
     }
 

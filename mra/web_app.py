@@ -55,7 +55,7 @@ from .ffmpeg_capabilities import detect_capabilities, find_binary
 from .meter import MeterMap, load_meter_map
 from .simai_parser import parse_maidata, parse_maidata_content
 from .song_library import PROJECT_ROOT, song_files
-from .sweep_marks import (extract_sweep_difficulty, reflow_sweep_maidata,
+from .sweep_marks import (extract_sweep_difficulty, mark_sweeps, reflow_sweep_maidata,
                           sweep_maidata_semantically_equal)
 from .web_jobs import JobManager
 
@@ -709,6 +709,14 @@ def read_sweep(song_dir: Path, difficulty: int) -> dict[str, Any]:
     _require_chart(song_dir, difficulty)
     try:
         raw_content, source, exists = _sweep_baseline(song_dir, difficulty)
+        # 浏览时只在内存中预填，保留用户已经保存过的人工结果（包括零个标记）。
+        if not exists:
+            from .visualize import compute_rhythm_events
+
+            song = parse_maidata_content(raw_content)
+            events = compute_rhythm_events(song.charts[difficulty])
+            raw_content = mark_sweeps(raw_content, difficulty, song.bpm,
+                                      (e["time"] for e in events if e.get("is_sweep_start")))
         content = _reflow_sweep_for_difficulty(
             song_dir, raw_content, difficulty,
         )

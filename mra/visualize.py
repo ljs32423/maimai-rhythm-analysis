@@ -771,8 +771,8 @@ SEGMENT_BEATS = 8         # 控制 GPU 纹理宽度；在高 DPI 屏上也避免
 # 暴露单侧纹理的透明边，因此相邻两段都跨过逻辑边界绘制相同内容。
 STRIP_SEGMENT_BLEED_PX = 4
 # 分段 SVG 格式标记：前端据此识别旧格式分段并自动重建。
-STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v3 -->"
-VISUAL_BUILD_REVISION = 2
+STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v4 -->"
+VISUAL_BUILD_REVISION = 3
 NOTE_R = 11.5             # 节奏点填充半径；外环与填充之间保留 1px 黑色间隔
 NOTE_RING_GAP = 1.0       # 节奏点填充与外环之间的黑色间隔
 NOTE_RING_W = 1.0         # 节奏点外环宽度（不影响终点空心圆）
@@ -949,11 +949,13 @@ def _meter_grid_positions(meter_map: MeterMap, start: float,
 # 列表顺序也是覆盖顺序：背景 → 网格/变速标签 → 节奏点与时值文字。
 # SVG、matplotlib 和原生播放器导出都按同一参数约定读取这些元组。
 
-def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None):
+def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None, *,
+                     timed=False):
     """生成 (原语列表, 行数)，每行 row_beats 个四分拍，按 total_beats 折叠。
 
     events 为已分析的节奏事件，chart 提供真实 BPM 时间线，meter_map
-    提供小节锚点。节奏点用 display_beat 排布，网格和变速线使用真实拍位。
+    提供小节锚点。滚动条必须和播放头一样使用真实拍位，避免拟合误差
+    随歌曲累积。静态折叠谱保留连音等距排版，两者共用时值与配色。
     同时押合并为一个点；边界事件可在相邻两行各画一次，左右留白防止裁切。
     调用方应传入正的 row_beats，并确保总拍数覆盖所需内容及尾部留白。
     """
@@ -964,7 +966,8 @@ def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None)
     right_edge = PAD_X + row_beats * PX_PER_BEAT  # 网格右边界
     # 先统一估算每个事件的标签字号，使同一事件在多处绘制（如行边界重复画）
     # 时字号一致，也与真实测量解耦以便各后端共享同一结果。
-    label_sizes = _fit_label_font_sizes(events)
+    positions = [ev['beat'] if timed else ev.get('display_beat', ev['beat']) for ev in events]
+    label_sizes = _fit_label_font_sizes(events, positions)
     # 汇总拍号变化点：保留开头与“与上一小节拍号不同”的起始拍，供逐行标注。
     meter_change_labels = [
         (measure.start_beat, measure.signature.label)
@@ -1064,7 +1067,7 @@ def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None)
     # 注意: beat 来自浮点累加, 需用容差判断边界, 不能用精确取模
     boundary_tol = 1e-3  # beat 单位容差 (小于 1/1000 拍)
     for event_index, ev in enumerate(events):
-        b = ev.get('display_beat', ev['beat'])
+        b = positions[event_index]
         if b < 0:
             continue
         # 是否在行边界: b 近似为 row_beats 的整数倍 (容差内)
@@ -1141,6 +1144,8 @@ class AnalysisContext:
         row_beats: int,
         total_beats: float,
         meter_map: MeterMap,
+        *,
+        timed: bool = False,
     ) -> tuple[list[tuple], int]:
         """按行宽、总拍数、BPM 和拍号变化缓存布局；返回同一份原语对象。
 
@@ -1156,6 +1161,7 @@ class AnalysisContext:
             round(float(total_beats), 9),
             round(float(self.song.bpm), 9),
             meter_key,
+            timed,
         )
         cached = self._primitive_cache.get(key)
         if cached is not None:
@@ -1168,6 +1174,7 @@ class AnalysisContext:
             self.song.bpm,
             self.chart,
             meter_map,
+            timed=timed,
         )
         self.timings["primitive_layout"] = (
             self.timings.get("primitive_layout", 0.0)
@@ -1238,7 +1245,7 @@ def _label_style(lbl, nv):
     return ('#111111', 'bold', 'normal')
 
 
-def _fit_label_font_sizes(events):
+def _fit_label_font_sizes(events, positions):
     """按相邻显示拍位估算标签冲突，迭代缩小两侧字号后限制在可读范围。
 
     以字符数估算宽度而非实际字体测量，因此能在所有渲染后端共享结果。
@@ -1249,9 +1256,7 @@ def _fit_label_font_sizes(events):
     sizes = [13.2 for _ in events]
     for _ in range(3):
         for index in range(len(events) - 1):
-            left_beat = events[index].get('display_beat', events[index]['beat'])
-            right_beat = events[index + 1].get('display_beat', events[index + 1]['beat'])
-            gap = (right_beat - left_beat) * PX_PER_BEAT
+            gap = (positions[index + 1] - positions[index]) * PX_PER_BEAT
             if gap <= 0:
                 continue
             left_length = max(1, len(str(events[index]['nv_label'])))
@@ -1282,7 +1287,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
         row_beats = int(math.ceil(total_beats))  # 不折叠, 单条超长
     if primitives is None:
         prims, computed_rows = build_primitives(
-            events, row_beats, total_beats, bpm, chart, meter_map,
+            events, row_beats, total_beats, bpm, chart, meter_map, timed=True,
         )
         n_rows = computed_rows
     else:
@@ -1374,7 +1379,7 @@ def render_strip_svg_segments(events, total_beats, bpm, chart, base_path,
     row_beats = int(math.ceil(total_beats))
     if primitives is None:
         prims, _ = build_primitives(
-            events, row_beats, total_beats, bpm, chart, meter_map,
+            events, row_beats, total_beats, bpm, chart, meter_map, timed=True,
         )
     else:
         prims = primitives
@@ -1664,7 +1669,7 @@ def render_compact_strip_png(events, total_beats, bpm, chart, out_path,
     为正数。创建输出目录并返回保存路径，适合供预渲染视频读取。
     """
     row_beats = int(math.ceil(total_beats))
-    prims, _n_rows = build_primitives(events, row_beats, total_beats, bpm, chart, meter_map)
+    prims, _n_rows = build_primitives(events, row_beats, total_beats, bpm, chart, meter_map, timed=True)
     W = row_width_px(row_beats)
     H = NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H
     if raster_scale <= 0:
@@ -1832,7 +1837,7 @@ def process_song(
         if rebuild_rhythm_svg or rebuild_strip_svg or rebuild_segments:
             row_beats = int(math.ceil(long_total_beats))
             long_primitives, long_n_rows = context.primitives(
-                row_beats, long_total_beats, meter_map,
+                row_beats, long_total_beats, meter_map, timed=True,
             )
 
         render_timings: dict[str, float] = {}

@@ -47,7 +47,7 @@ from .sweep_marks import apply_sweep_maidata
 
 # schema 用于播放器格式兼容；revision 用于格式未变时使旧导出缓存失效。
 SCHEMA_VERSION = 1
-EXPORTER_REVISION = 4
+EXPORTER_REVISION = 5
 
 
 def _sha256(path: Path) -> str | None:
@@ -194,11 +194,11 @@ def player_scene(song_root: Path, song, difficulty: int, *,
         if not live or sweep_maidata_path(song_root, difficulty).is_file():
             apply_sweep_maidata(events, song_root, difficulty)
         primitives, _ = build_primitives(
-            events, row_beats, total_beats, song.bpm, chart, meter_map,
+            events, row_beats, total_beats, song.bpm, chart, meter_map, timed=True,
         )
     else:
         primitives, _ = analysis.primitives(
-            row_beats, total_beats, meter_map,
+            row_beats, total_beats, meter_map, timed=True,
         )
     serialized = [_serialize_primitive(primitive, order)
                   for order, primitive in enumerate(primitives)]

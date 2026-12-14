@@ -10,6 +10,7 @@ import math
 import os
 import re
 import tempfile
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -518,49 +519,28 @@ def _append_marker(group: str) -> str:
     return f'{core}{separator}S{trailing}'
 
 
-def _annotate_inote(inote: str, bpm: float,
-                    sweep_times: Iterable[float]) -> str:
-    """把机器识别到的时间映射回原始逗号组，并加入 /S。"""
-    targets = [float(value) for value in sweep_times]
+def mark_sweeps(content: str, difficulty: int, bpm: float,
+                sweep_times: Iterable[float]) -> str:
+    """按谱面秒数插入缺少的 /S，保留源文件的其他标记和换行。"""
+    targets = list(sweep_times)
     if not targets:
-        return inote
+        return content
 
-    groups = inote.split(',')
-    # 给每个逗号组临时加标记，再交给正式解析器计算其准确时间。这样 BPM、
-    # {N}、{#sec} 与反引号等规则只保留一套实现。
-    probe = ','.join(_append_marker(group) for group in groups)
-    notes, _, _ = parse_inote(probe, bpm)
-    group_markers = [
-        note for note in notes if note.note_type == NoteType.SWEEP_MARKER
-    ]
-
-    marked_groups: set[int] = set()
-    for target in targets:
-        if not group_markers:
-            break
-        index = min(
-            range(len(group_markers)),
-            key=lambda pos: abs(group_markers[pos].time_sec - target),
-        )
-        if abs(group_markers[index].time_sec - target) <= EVENT_MATCH_TOLERANCE_SEC:
-            # 结束标记 E 会让解析器停止，因此有效 marker 与前面的 group 顺序一一对应。
-            marked_groups.add(index)
-
-    return ','.join(
-        _append_marker(group) if index in marked_groups else group
-        for index, group in enumerate(groups)
-    )
-
-
-def _seed_sweep_markers(content: str, bpm: float,
-                        sweep_times_by_difficulty: Mapping[int, Iterable[float]]) -> str:
-    """按难度向对应 inote 注入机器识别的扫键时间，保留其他字段。"""
     def annotate_field(match: re.Match) -> str:
-        """将难度 ID 映射到机器扫键秒数；无记录的难度保持原文。"""
-        difficulty = int(match.group(2))
-        return match.group(1) + _annotate_inote(
-            match.group(3), bpm, sweep_times_by_difficulty.get(difficulty, ()),
-        )
+        if int(match.group(2)) != difficulty:
+            return match.group()
+        inote = match.group(3)
+        groups = inote.split(',')
+        _, times, _, _ = _inote_groups_with_positions(inote, bpm)
+        for target in targets:
+            pos = bisect_left(times, target)
+            nearest = min(range(max(0, pos - 1), min(pos + 1, len(times))),
+                          key=lambda i: abs(times[i] - target), default=None)
+            if nearest is None or abs(times[nearest] - target) > EVENT_MATCH_TOLERANCE_SEC:
+                continue
+            if not _VALID_MARKER_RE.search(groups[nearest]):
+                groups[nearest] = _append_marker(groups[nearest])
+        return match.group(1) + ','.join(groups)
 
     return _INOTE_FIELD_RE.sub(annotate_field, content)
 
@@ -587,9 +567,7 @@ def ensure_sweep_maidata(
     selected = extract_sweep_difficulty(source_content, difficulty)
     if sweep_times is not None:
         bpm = parse_maidata_content(selected).bpm
-        selected = _seed_sweep_markers(
-            selected, bpm, {difficulty: sweep_times},
-        )
+        selected = mark_sweeps(selected, difficulty, bpm, sweep_times)
 
     parsed = parse_maidata_content(selected)
     if set(parsed.charts) != {difficulty}:

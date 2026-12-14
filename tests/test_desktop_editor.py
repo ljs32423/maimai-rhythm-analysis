@@ -59,6 +59,20 @@ class DesktopEditorTests(unittest.TestCase):
         self.assertEqual(saved["sections"][1]["signature"], "2/4")
         self.assertEqual(meter.with_suffix(".json.bak").read_bytes(), before)
 
+    def test_first_edit_seeds_sweeps_without_writing_and_respects_manual_removal(self):
+        self.source.write_text(CHART.replace("{4}1,2,3,4,5,6", "{24}8,1,2,,,5"), encoding="utf-8")
+        name = self.song.name
+        data = self.editor.loadChart(name, 5, 1)
+        self.assertIn("8/S,1,2", data["content"])
+        self.assertEqual(data["markers"], 1)
+        self.assertFalse(sweep_maidata_path(self.song, 5).exists())
+        data["content"] = data["content"].replace(",,,5,", ",,,5/S,")
+        saved = self.editor.saveChart(name, 5, 1, data["revision"], data)
+        self.assertEqual(saved["markers"], 2)
+        saved["content"] = saved["content"].replace("/S", "")
+        self.editor.saveChart(name, 5, 1, saved["revision"], saved)
+        self.assertEqual(self.editor.loadChart(name, 5, 1)["markers"], 0)
+
     def test_sweep_rejects_note_changes_and_stale_edits(self):
         name = self.song.name
         data = self.editor.loadChart(name, 5, 1)

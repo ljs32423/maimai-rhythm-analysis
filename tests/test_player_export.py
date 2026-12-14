@@ -11,7 +11,8 @@ from unittest import mock
 
 from mra import desktop_backend
 from mra.difficulty import sweep_maidata_path
-from mra.export_player import SCHEMA_VERSION, export_player
+from mra.export_player import SCHEMA_VERSION, export_player, player_scene
+from mra.simai_parser import parse_maidata
 from mra.visualize import SWEEP_RING_COLOR
 
 
@@ -86,6 +87,19 @@ class PlayerExportTests(unittest.TestCase):
             export_player(song, 5)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["song"]["artist"], "Changed")
+
+    def test_timed_scene_preserves_exact_beats_of_inferred_tuplets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.make_song(Path(tmp))
+            path = folder / "maidata.txt"
+            path.write_text(MAIDATA.replace("{4}1,A1,3b,4x,E", "{96}1,,,,,2,,,,,3,,,,4,,,,,5,,,,,6,E"),
+                            encoding="utf-8")
+            _, scene = player_scene(folder, parse_maidata(path), 5, live=True)
+            points = [item["x"] for item in scene["primitives"] if item["type"] in ("circle", "diamond")]
+            self.assertEqual(len(points), 6)
+            for x, step in zip(points, (0, 5, 10, 14, 19, 24)):
+                self.assertAlmostEqual(x, scene["pad_x"] + scene["px_per_beat"] * step / 24)
+            self.assertTrue(any(p.get("text") == "20" for p in scene["primitives"]))
 
     def test_sweep_marker_change_invalidates_scene_cache(self):
         """人工扫键文件被纳入输入指纹：改动 /S 标记后指纹变化、scene 重建并出现扫键色环。"""
