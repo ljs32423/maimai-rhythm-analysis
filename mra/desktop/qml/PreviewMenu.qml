@@ -89,9 +89,10 @@ Popup {
         }
         Separator {}
         RowLayout {
-            Choice { text: "拍号"; glyph: "edit"; onClicked: { panel.close(); player.edit(0) } }
-            Choice { text: "扫键标记"; glyph: "edit"; onClicked: { panel.close(); player.edit(1) } }
+            Choice { text: "拍号"; glyph: "edit"; enabled: !player.exporting; onClicked: { panel.close(); player.edit(0) } }
+            Choice { text: "扫键标记"; glyph: "edit"; enabled: !player.exporting; onClicked: { panel.close(); player.edit(1) } }
             StepButton { hint: "打开歌曲目录"; glyph: "folder"; onClicked: desk.openFolder("song") }
         }
+        Ink { text: "暂停后，右键点击节奏点可增删扫键标记"; font.pixelSize: 12; color: "#a4aec3" }
     }
 }

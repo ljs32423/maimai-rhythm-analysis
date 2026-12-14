@@ -17,6 +17,7 @@ from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT, chart_type
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
+from .editor import edit_sweep_at, sweep_revision
 from .library import Library, file_url
 from .live import LiveViewer
 from .preferences import Preferences
@@ -60,7 +61,9 @@ def load_chart(root: Path, key: str, requested: int):
         "offsetMs": offset * 1000,
     }
     try:
+        revision = sweep_revision(folder, difficulty)
         manifest, scene = player_scene(folder, song, difficulty, live=True)
+        manifest["sweep_revision"] = revision
         info["measureCount"] = len(manifest["timing"]["measure_boundaries"])
     except (ValueError, TypeError, LookupError, OSError, ArithmeticError) as exc:
         # 允许用户打开编辑器修复拍号/扫键文件，圆形谱面与原曲仍然可用。
@@ -105,6 +108,8 @@ class Workspace(QObject):
     overwriteRequested = Signal(QUrl, str)
     _catalogReady = Signal(object, bool, str)
     _chartReady = Signal(int, object, str)
+    _sweepReady = Signal(int, object, str)
+    savingSweepChanged = Signal()
     sceneReady = Signal(object, object)
 
     def __init__(self, root: Path, parent=None):
@@ -124,10 +129,13 @@ class Workspace(QObject):
         self._import_status = ""
         self._scanning = self._loading = self._closed = False
         self._revision = 0
+        self._saving_sweep = False
+        self._manifest = {}
         self._timer = QTimer(self, interval=240)
         self._timer.timeout.connect(self._poll)
         self._catalogReady.connect(self._catalog)
         self._chartReady.connect(self._chart)
+        self._sweepReady.connect(self._finish_sweep)
         self._importProgress.connect(self._set_import_status)
         self._importReady.connect(self._finish_import)
 
@@ -135,6 +143,7 @@ class Workspace(QObject):
     importing = Property(bool, lambda self: bool(self._import_status), notify=importChanged)
     importStatus = Property(str, lambda self: self._import_status, notify=importChanged)
     loading = Property(bool, lambda self: self._loading, notify=stateChanged)
+    savingSweep = Property(bool, lambda self: self._saving_sweep, notify=savingSweepChanged)
     errorText = Property(str, lambda self: self._error, notify=stateChanged)
     selected = Property(str, lambda self: self._key, notify=stateChanged)
     song = Property("QVariantMap", lambda self: self._song, notify=songChanged)
@@ -270,8 +279,51 @@ class Workspace(QObject):
 
     def _set_song(self, info, manifest, scene):
         self._song = info
+        self._manifest = manifest
         self.sceneReady.emit(manifest, scene)
         self.songChanged.emit()
+
+    @Slot(int)
+    def toggleSweep(self, index):
+        if (not self._song or self._loading or self._closed or self._saving_sweep
+                or self.exporting or self.live.playing):
+            return
+        events = self._manifest.get("timing", {}).get("rhythm_events", [])
+        if not 0 <= index < len(events):
+            return
+        seconds, _, marked = events[index]
+        revision = self._revision
+        expected = self._manifest["sweep_revision"]
+        key, difficulty = self._song["key"], self._song["difficulty"]
+        self._saving_sweep = True
+        self.savingSweepChanged.emit()
+
+        def edit():
+            try:
+                folder = _safe_song(self.root, quote(key, safe=""))
+                edit_sweep_at(folder, difficulty, expected, seconds, marked)
+                result = _prepare_chart(self.root, key, difficulty, None)
+                self._sweepReady.emit(revision, result, "已取消扫键标记" if marked else "已标为扫键起点")
+            except Exception as exc:
+                self._sweepReady.emit(revision, None, str(getattr(exc, "detail", exc)))
+        self._pool.submit(edit)
+
+    @Slot(int, object, str)
+    def _finish_sweep(self, revision, result, text):
+        if self._closed:
+            return
+        if result:
+            self._cached_chart.cache_clear()
+        if result and revision == self._revision:
+            # 只刷新节奏条。保留暂停的时间、延迟和播放器会话。
+            info, manifest, scene = result
+            self._manifest = manifest
+            self.sceneReady.emit(manifest, scene)
+            text = info.get("stripError", text)
+        self._saving_sweep = False
+        self.savingSweepChanged.emit()
+        if revision == self._revision:
+            self.notice.emit(text)
 
     @Slot()
     def reload(self):
@@ -291,7 +343,7 @@ class Workspace(QObject):
     @Slot(QUrl, bool, result=bool)
     @Slot(QUrl, bool, bool, result=bool)
     def export(self, folder: QUrl, overwrite: bool, keep_both: bool = False):
-        if self._closed or self.exporting or self._loading or not self._song:
+        if self._closed or self.exporting or self._loading or self._saving_sweep or not self._song:
             return False
         directory = Path(folder.toLocalFile())
         if not directory.is_absolute() or not directory.is_dir():

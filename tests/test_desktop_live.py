@@ -16,6 +16,8 @@ from PySide6.QtTest import QTest
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
+from mra.difficulty import sweep_maidata_path
+from mra.web_app import read_sweep
 
 
 SCORE = """&title=离屏试听
@@ -67,6 +69,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.viewport = self.win.findChild(QQuickItem, "viewerViewport")
         self.media = self.win.findChild(QObject, "media")
         self.win.show()
+        self.assertTrue(QTest.qWaitForWindowActive(self.win))
 
     def stub(self, name):
         patcher = patch("mra.desktop.live." + name)
@@ -77,6 +80,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.win.close()
         self.engine.deleteLater()
         QCoreApplication.sendPostedEvents(self.engine, QEvent.DeferredDelete)
+        QCoreApplication.processEvents()
 
     def wait_for(self, condition):
         if condition():
@@ -89,6 +93,10 @@ class DesktopLiveTests(unittest.TestCase):
         timeout.timeout.connect(loop.quit)
         timeout.start()
         loop.exec()
+        timer.stop()
+        timeout.stop()
+        timer.timeout.disconnect()
+        timeout.timeout.disconnect()
         self.assertTrue(condition(), f"等待桌面实时预览超时 {self.ws.errorText} {self.live.error}")
 
     def choose_song(self):
@@ -96,7 +104,15 @@ class DesktopLiveTests(unittest.TestCase):
         self.wait_for(lambda: not self.ws.scanning)
         self.assertTrue(self.win.property("showingLibrary"))
         self.factory.assert_not_called()
-        self.win.findChild(QQuickItem, "catalog").choose.emit(self.folder.name)
+        grid = self.win.findChild(QQuickItem, "library")
+        def first_card():
+            return next((item for item in grid.property("contentItem").childItems()
+                         if item.property("songKey") == self.folder.name), None)
+        self.wait_for(first_card)
+        card = first_card()
+        point = card.mapToScene(QPointF(card.width() / 2, card.height() / 2))
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, point.toPoint())
+        self.assertEqual(self.ws.selected, self.folder.name)
 
     def load(self):
         self.choose_song()
@@ -197,6 +213,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.wait_for(lambda: not self.live.busy)
         self.assertAlmostEqual(self.player.property("clockMs"), 2323.)
         QTest.keyClick(self.win, Qt.Key_B, Qt.ControlModifier)
+        self.wait_for(lambda: self.player.property("marked"))
         self.assertEqual(self.ws.preferences.bookmarks(self.folder.name, 5), [2])
         self.assertTrue(self.player.property("marked"))
         QTest.keyClick(self.win, Qt.Key_Right, Qt.AltModifier)
@@ -226,6 +243,39 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(self.player.property("chartMs"), 1250.)
         self.live.release()
         self.assertFalse(self.live._heartbeat.isActive())
+
+    def test_right_click_marks_current_point_without_restarting_viewer(self):
+        self.win.resize(1250, 800)
+        self.load()
+        self.player.jump(750)
+        self.player.setProperty("zoom", 1.5)
+        self.wait_for(lambda: not self.live.busy)
+        self.session.play.reset_mock()
+        strip = self.win.findChild(QQuickItem, "strip")
+        position = QPointF(round(strip.width() * .168), 41)
+        point = strip.mapToScene(position).toPoint()
+        self.assertEqual(strip.eventAt(position.x(), 41)["index"], 1)
+        for marked in (True, False):
+            QTest.mouseClick(self.win, Qt.RightButton, Qt.NoModifier, point)
+            self.wait_for(lambda: not self.ws.savingSweep)
+            self.assertEqual(strip.eventAt(position.x(), 41)["marked"], marked)
+            self.assertEqual(read_sweep(self.folder, 5)["markers"], int(marked))
+            self.assertEqual(self.player.property("clockMs"), 750)
+        self.assertEqual((self.folder / "maidata.txt").read_text(encoding="utf-8"), SCORE)
+        self.assertTrue(sweep_maidata_path(self.folder, 5).with_suffix(".txt.bak").exists())
+        self.session.play.assert_not_called()
+        path = sweep_maidata_path(self.folder, 5)
+        outside = path.read_text(encoding="utf-8").replace("2/3,", "2/3/S,")
+        path.write_text(outside, encoding="utf-8")
+        notices = []
+        self.ws.notice.connect(notices.append)
+        self.ws.toggleSweep(0)
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertIn("重新加载", notices[-1])
+        self.assertEqual(path.read_text(encoding="utf-8"), outside)
+        QTest.keyClick(self.win, Qt.Key_F5)
+        self.wait_for(lambda: not self.ws.loading and not self.live.busy)
+        self.assertTrue(self.ws._manifest["timing"]["rhythm_events"][1][2])
 
     def test_timing_audio_and_difficulty(self):
         self.load()

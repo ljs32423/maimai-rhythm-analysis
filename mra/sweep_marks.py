@@ -520,8 +520,8 @@ def _append_marker(group: str) -> str:
 
 
 def mark_sweeps(content: str, difficulty: int, bpm: float,
-                sweep_times: Iterable[float]) -> str:
-    """按谱面秒数插入缺少的 /S，保留源文件的其他标记和换行。"""
+                sweep_times: Iterable[float], *, remove=False) -> str:
+    """按谱面秒数增删 /S，保留其他位置的标记和换行。"""
     targets = list(sweep_times)
     if not targets:
         return content
@@ -533,6 +533,12 @@ def mark_sweeps(content: str, difficulty: int, bpm: float,
         groups = inote.split(',')
         _, times, _, _ = _inote_groups_with_positions(inote, bpm)
         for target in targets:
+            if remove:
+                # 同一事件可能有重复 /S，移除时一起清理。
+                for i, sec in enumerate(times):
+                    if abs(sec - target) <= EVENT_MATCH_TOLERANCE_SEC:
+                        groups[i] = _VALID_MARKER_RE.sub("", groups[i])
+                continue
             pos = bisect_left(times, target)
             nearest = min(range(max(0, pos - 1), min(pos + 1, len(times))),
                           key=lambda i: abs(times[i] - target), default=None)

@@ -384,6 +384,23 @@ class RhythmStrip(QQuickItem):
                  else bisect_left(points, self._position - 1.) - 1)
         return points[index] if 0 <= index < len(points) else -1.
 
+    @Slot(float, float, result="QVariantMap")
+    def eventAt(self, x, y):
+        """在缩放、变速及滚动后的实际圆点附近命中，不响应底部时值和 BPM 底板。"""
+        scene, layout = self._scene, self._readout.layout
+        if not scene or not scene.events or not layout or x < _PLATE_WIDTH * layout.scale:
+            return {}
+        unit = scene.spacing * layout.scale_x
+        target = self._beat + (x - layout.marker) / unit
+        i = bisect_left(scene.events, target, key=lambda e: e[1])
+        index = min(range(max(0, i - 1), min(i + 1, len(scene.events))),
+                    key=lambda n: abs(scene.events[n][1] - target))
+        sec, beat, marked = scene.events[index]
+        radius = layout.radius * layout.scale + 3
+        if math.hypot((beat - target) * unit, y - layout.point.y() * layout.scale) > radius:
+            return {}
+        return {"index": index, "seconds": sec, "marked": marked}
+
     @Property(str, notify=manifestPathChanged)
     def manifestPath(self):
         return self._path

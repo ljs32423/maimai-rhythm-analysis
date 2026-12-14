@@ -302,6 +302,7 @@ Item {
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     objectName: "export"
+                    enabled: !desk.savingSweep
                     readonly property bool ready: player.sameChart && desk.job.status === "completed"
                     readonly property bool failed: player.sameChart && desk.job.status === "failed"
                     text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
@@ -310,6 +311,7 @@ Item {
                 }
                 ActionButton {
                     objectName: "sourceButton"
+                    enabled: !desk.savingSweep
                     text: "播放选项"; flat: true; glyph: "settings"; font.pixelSize: 12
                     onClicked: options.open()
                 }
@@ -474,6 +476,29 @@ Item {
         height: implicitHeight
         positionMs: player.chartMs
         zoom: player.zoom
+        MouseArea {
+            id: markers
+            objectName: "stripMarkers"
+            anchors.fill: parent
+            enabled: player.active && strip.ready && !player.playing && !player.exporting
+            acceptedButtons: Qt.RightButton
+            hoverEnabled: enabled
+            readonly property var point: {
+                if (!containsMouse || !enabled || desk.savingSweep) return {}
+                // 命中区域随播放位置、缩放和窗口大小变化，即使鼠标没有移动。
+                const layout = [strip.positionMs, strip.zoom, strip.width, strip.height]
+                return strip.eventAt(mouseX, mouseY)
+            }
+            cursorShape: desk.savingSweep ? Qt.BusyCursor : point.index !== undefined ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: mouse => {
+                if (desk.savingSweep) return
+                const hit = strip.eventAt(mouse.x, mouse.y)
+                if (hit.index !== undefined) desk.toggleSweep(hit.index)
+            }
+            ToolTip.visible: point.index !== undefined
+            ToolTip.delay: 380
+            ToolTip.text: point.marked ? "右键取消扫键标记" : "右键标为扫键起点"
+        }
         Ink {
             anchors.centerIn: parent
             width: parent.width - 40

@@ -76,6 +76,7 @@ ApplicationWindow {
     Shortcut { sequence: ","; enabled: win.hotkeys && !stage.playing; onActivated: stage.jump(stage.clockMs - 1000/60) }
     Shortcut { sequence: "."; enabled: win.hotkeys && !stage.playing; onActivated: stage.jump(stage.clockMs + 1000/60) }
     Shortcut { sequence: "Ctrl+F"; enabled: !win.blocked && !stage.menuOpen; onActivated: win.home(true) }
+    Shortcut { sequence: "F5"; enabled: win.hotkeys && !desk.savingSweep && !desk.loading; onActivated: desk.reload() }
     Shortcut { sequence: "F11"; enabled: win.hotkeys; onActivated: win.fullscreen() }
     Shortcut { sequence: "Escape"; enabled: win.hotkeys; onActivated: stage.immersive ? win.fullscreen() : win.home(false) }
     Connections {

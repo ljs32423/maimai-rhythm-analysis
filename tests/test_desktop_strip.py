@@ -130,6 +130,20 @@ class RhythmStripTests(unittest.TestCase):
         self.assertEqual(self.item.nearbyTime("sweep", -1), 0)
         self.assertEqual(self.item.nearbyTime("bpm", -1), 2000)
 
+    def test_hit_test_tracks_zoom_and_ignores_plate_or_labels(self):
+        manifest, scene = sample_scene()
+        manifest["timing"]["rhythm_events"] = [(0, 0, False), (.5, 1, True), (1., 2, False)]
+        self.item.set_scene(manifest, scene)
+        self.assertEqual(self.item.eventAt(200, 23)["seconds"], .5)
+        self.assertEqual(self.item.eventAt(30, 23), {})
+        self.assertEqual(self.item.eventAt(200, 54), {})
+        self.item.zoom = 2
+        self.assertEqual(self.item.eventAt(200, 23), {})
+        self.assertTrue(self.item.eventAt(300, 23)["marked"])
+        self.item.positionMs = 500
+        self.assertTrue(self.item.eventAt(100, 23)["marked"])
+        self.assertEqual(self.item.eventAt(300, 23)["index"], 2)
+
     def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
         item = self.item
         item.set_scene(*sample_scene())

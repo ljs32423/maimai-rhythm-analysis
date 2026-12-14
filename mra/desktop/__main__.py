@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import cache
 import sys
 from pathlib import Path
 
@@ -18,8 +19,13 @@ from .strip import RhythmStrip
 from .workspace import Workspace
 
 
-def create_window(workspace: Workspace):
+@cache
+def _register_types():
     qmlRegisterType(RhythmStrip, "Mra", 1, 0, "RhythmStrip")
+
+
+def create_window(workspace: Workspace):
+    _register_types()
     engine = QQmlApplicationEngine()
     bundled_qml = PROJECT_ROOT.parent / "required-programs" / "qml"
     if bundled_qml.is_dir():
