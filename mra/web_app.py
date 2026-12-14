@@ -54,7 +54,7 @@ from .difficulty import (DIFFICULTY_NAMES, analysis_html_path,
 from .ffmpeg_capabilities import detect_capabilities, find_binary
 from .meter import MeterMap, load_meter_map
 from .simai_parser import parse_maidata, parse_maidata_content
-from .song_library import PROJECT_ROOT
+from .song_library import PROJECT_ROOT, song_files
 from .sweep_marks import (extract_sweep_difficulty, reflow_sweep_maidata,
                           sweep_maidata_semantically_equal)
 from .web_jobs import JobManager
@@ -207,17 +207,18 @@ def _sweep_baseline(song_dir: Path, difficulty: int) -> tuple[str, str, bool]:
     return extract_sweep_difficulty(source, difficulty), "maidata", False
 
 
-def _cover_path(song_dir: Path) -> Path | None:
+def _cover_entry(files: dict[str, os.DirEntry[str]]) -> os.DirEntry[str] | None:
     """按约定文件名优先级查找封面，比较时忽略大小写；无匹配时返回 None。"""
     preferred = ("bg.png", "bg.jpg", "bg.jpeg", "cover.png", "cover.jpg", "jacket.png")
-    files = {path.name.casefold(): path for path in song_dir.iterdir() if path.is_file()}
-    for name in preferred:
-        if name in files:
-            return files[name]
-    return None
+    return next((files[name] for name in preferred if name in files), None)
 
 
-def _cover_url(song_dir: Path, cover: Path | None) -> str | None:
+def _cover_path(song_dir: Path) -> Path | None:
+    cover = _cover_entry(song_files(song_dir))
+    return Path(cover.path) if cover else None
+
+
+def _cover_url(song_dir: Path, cover: Path | os.DirEntry[str] | None) -> str | None:
     """生成带文件修改时间和大小版本号的封面 URL，无封面则不生成链接。
 
     浏览器可长期缓存每个版本；图片更换后 URL 随之变化，无需关闭图片缓存。
@@ -391,7 +392,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     }
 
 
-def _song_catalog_summary(song_dir: Path) -> dict[str, Any]:
+def _song_catalog_summary(song_dir: Path, *, files: dict[str, os.DirEntry[str]] | None = None) -> dict[str, Any]:
     """返回歌曲卡片所需的最小元数据，不探测每个难度的生成产物。
 
     完整摘要会为每个难度检查多个文件和目录，在大型歌曲库中累计出大量
@@ -399,7 +400,7 @@ def _song_catalog_summary(song_dir: Path) -> dict[str, Any]:
     省略这些检查，并将结果交给目录索引复用。
     """
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
-    cover = _cover_path(song_dir)
+    cover = _cover_entry(files if files is not None else song_files(song_dir))
     levels = {
         int(match.group(1)): match.group(2).strip()
         for match in re.finditer(r"^&lv_([1-7])=(.*)$", content, re.MULTILINE)
@@ -434,9 +435,8 @@ def _song_catalog_summary(song_dir: Path) -> dict[str, Any]:
 class _SongCatalogIndex:
     """为歌曲卡片接口提供内存和临时目录中的两级元数据缓存。
 
-    缓存按歌曲根目录隔离，根目录 mtime 变化或显式 refresh 时重建。
-    该签名只反映顶层目录变化，不逐首检查 maidata 的修改时间；仅修改已有
-    歌曲内容时应通过刷新按钮强制扫描。
+    根目录未变化时直接复用整库。目录变化或导入歌曲后，逐首核对谱面和封面，
+    只重读有变化的卡片。显式 refresh 始终重新读取全部谱面。
     """
 
     VERSION = 2  # 新增 chart_type，旧缓存自动重建。
@@ -457,26 +457,31 @@ class _SongCatalogIndex:
         self._lock = threading.Lock()
         self._songs: list[dict[str, Any]] | None = None
         self._root_mtime_ns: int | None = None
+        self._stamps: dict[str, list] = {}
 
     def _root_signature(self) -> int:
         """读取根目录的纳秒级修改时间，用作低成本的目录结构签名。"""
         return self.root.stat().st_mtime_ns
 
-    def _load_persistent(self, root_mtime_ns: int) -> list[dict[str, Any]] | None:
-        """仅接受版本、根路径和目录签名全部匹配的缓存；损坏或失效返回 None。"""
+    def _load_persistent(self) -> None:
+        """加载同一曲库的缓存。根目录有变化时，仍可复用其中未变的歌曲。"""
         try:
             data = json.loads(self.cache_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
-            return None
+            return
         if (
             not isinstance(data, dict)
             or data.get("version") != self.VERSION
             or data.get("root") != str(self.root)
-            or data.get("root_mtime_ns") != root_mtime_ns
             or not isinstance(data.get("songs"), list)
+            or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                       for row in data["songs"])
         ):
-            return None
-        return data["songs"]
+            return
+        self._songs = data["songs"]
+        self._root_mtime_ns = data.get("root_mtime_ns")
+        # 兼容没有单曲签名的旧版 JSON，下一次扫描再补齐。
+        self._stamps = data["stamps"] if isinstance(data.get("stamps"), dict) else {}
 
     def _save_persistent(
         self,
@@ -493,6 +498,7 @@ class _SongCatalogIndex:
                         "version": self.VERSION,
                         "root": str(self.root),
                         "root_mtime_ns": root_mtime_ns,
+                        "stamps": self._stamps,
                         "songs": songs,
                     },
                     ensure_ascii=False,
@@ -504,22 +510,40 @@ class _SongCatalogIndex:
             # 临时目录只读或被杀毒软件短暂锁定时，仍可继续使用内存缓存。
             pass
 
-    def _build(self, on_batch: Callable[[list], None] | None = None) -> tuple[list[dict[str, Any]], int]:
+    def _build(self, on_batch: Callable[[list], None] | None = None, *,
+               refresh: bool = False) -> tuple[list[dict[str, Any]], int]:
         """扫描直接子目录，返回卡片列表和扫描结束时的根目录签名。"""
         # 若扫描中途发生歌曲复制/删除，再扫描一次，减少持久化不完整快照的机会。
         # 单首歌曲异常转成带 error 的占位记录，其他歌曲仍可正常出现在列表中。
-        songs: list[dict[str, Any]] = []
-        signature = self._root_signature()
+        previous = {} if refresh else {
+            row["id"]: row for row in self._songs or [] if "error" not in row
+        }
         for attempt in range(2):
             songs = []
+            stamps = {}
             before = self._root_signature()
-            for directory in sorted(
-                self.root.iterdir(), key=lambda path: path.name.casefold(),
-            ):
-                if not directory.is_dir() or not (directory / "maidata.txt").is_file():
-                    continue
+            with os.scandir(self.root) as entries:
+                names = sorted((entry.name for entry in entries if entry.is_dir()), key=str.casefold)
+            for name in names:
+                directory = self.root / name
                 try:
-                    songs.append(_song_catalog_summary(directory))
+                    files = song_files(directory)
+                    chart = files.get("maidata.txt")
+                    if not chart:
+                        continue
+                    info = chart.stat()
+                    stamp = [info.st_size, info.st_mtime_ns]
+                    cover = _cover_entry(files)
+                    if cover:
+                        info = cover.stat()
+                        stamp.extend((cover.name, info.st_size, info.st_mtime_ns))
+                    if name in previous and self._stamps.get(name) == stamp:
+                        songs.append(previous[name])
+                    else:
+                        songs.append(_song_catalog_summary(directory, files=files))
+                    stamps[name] = stamp
+                except FileNotFoundError:
+                    continue
                 except Exception as exc:
                     songs.append({
                         "id": directory.name,
@@ -533,28 +557,22 @@ class _SongCatalogIndex:
             signature = self._root_signature()
             if signature == before or attempt == 1:
                 break
+        self._stamps = stamps
         return songs, signature
 
-    def get(self, *, refresh: bool = False, on_batch: Callable[[list], None] | None = None) -> list[dict[str, Any]]:
-        """优先内存、其次磁盘，最后扫描歌曲库；refresh 强制绕过两级缓存。
+    def get(self, *, refresh: bool = False, recheck: bool = False,
+            on_batch: Callable[[list], None] | None = None) -> list[dict[str, Any]]:
+        """recheck 核对每首歌的文件签名，refresh 强制重读所有歌曲。
 
         整个读取与构建流程持锁，避免同时到达的请求重复扫描或写入缓存。
         """
-        root_mtime_ns = self._root_signature()
         with self._lock:
-            if (
-                not refresh
-                and self._songs is not None
-                and self._root_mtime_ns == root_mtime_ns
-            ):
+            if self._songs is None and not refresh:
+                self._load_persistent()
+            if (not refresh and not recheck and self._songs is not None
+                    and self._root_mtime_ns == self._root_signature()):
                 return self._songs
-            if not refresh:
-                persisted = self._load_persistent(root_mtime_ns)
-                if persisted is not None:
-                    self._songs = persisted
-                    self._root_mtime_ns = root_mtime_ns
-                    return persisted
-            songs, root_mtime_ns = self._build(on_batch) if on_batch else self._build()
+            songs, root_mtime_ns = self._build(on_batch, refresh=refresh)
             self._songs = songs
             self._root_mtime_ns = root_mtime_ns
             self._save_persistent(songs, root_mtime_ns)

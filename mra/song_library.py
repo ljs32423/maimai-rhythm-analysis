@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,13 @@ from .simai_parser import NoteType, parse_maidata
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SONGS_DIR_NAME = "songs"  # 默认歌曲库目录名
+
+
+def song_files(directory: Path) -> dict[str, os.DirEntry[str]]:
+    """一次枚举获取歌曲文件。Windows 的目录项已包含大小、修改时间等信息。"""
+    with os.scandir(directory) as entries:
+        return {entry.name.casefold(): entry for entry in entries if entry.is_file()}
+
 
 # Windows 文件名不允许的字符 → 全角替换
 _WINDOWS_REPLACEMENTS = str.maketrans({

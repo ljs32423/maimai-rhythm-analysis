@@ -209,7 +209,7 @@ class Workspace(QObject):
                                       cancelled=lambda: self._closed)
                 if result.added and not self._closed:
                     self._importProgress.emit("正在更新曲库…")
-                    rows = self.catalog.get(refresh=True)
+                    rows = self.catalog.get(recheck=True)
             except Exception as exc:
                 self._importReady.emit(result, None, str(exc))
             else:

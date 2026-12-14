@@ -12,7 +12,7 @@ from typing import Callable
 
 from ..difficulty import DIFFICULTY_NAMES, meter_file_path, sweep_maidata_path
 from ..simai_parser import parse_maidata_content
-from ..song_library import safe_folder_name
+from ..song_library import safe_folder_name, song_files
 
 
 @dataclass
@@ -117,8 +117,9 @@ def import_songs(source: Path, root: Path, progress: Callable[[str], None] = lam
         if cancelled():
             return result
         try:
-            chart = folder / "maidata.txt"
-            if chart.is_file() and (folder / "track.mp3").is_file():
+            files = song_files(folder)
+            chart = files.get("maidata.txt")
+            if chart and "track.mp3" in files:
                 existing[chart.stat().st_size].append(folder)
         except OSError:
             continue
