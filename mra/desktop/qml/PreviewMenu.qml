@@ -54,7 +54,7 @@ Popup {
                 id: level
                 objectName: "volume"
                 Layout.fillWidth: true
-                value: .7
+                value: prefs.initialPlayback.volume
                 onMoved: audio.muted = false
             }
             Ink { text: Math.round(level.value * 100) + "%"; Layout.preferredWidth: 40; horizontalAlignment: Text.AlignHCenter }

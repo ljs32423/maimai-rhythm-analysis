@@ -63,6 +63,14 @@ class CatalogIncrementalTests(unittest.TestCase):
         rows = self.check_reads(self.index, ["A"], recheck=True)
         self.assertEqual(rows[0]["title"], "Z")
 
+    def test_desktop_shows_cached_cards_before_background_recheck(self):
+        original = self.index.get()
+        self.song("A", "新曲名")
+        batches = []
+        rows = self.check_reads(self.new_index(), ["A"], recheck=True, on_batch=batches.append)
+        self.assertEqual(batches, [original])
+        self.assertEqual(rows[0]["title"], "新曲名")
+
     def test_chart_edit_and_cover_replacement_only_update_affected_rows(self):
         cover = self.root / "B" / "bg.png"
         cover.write_bytes(b"first")

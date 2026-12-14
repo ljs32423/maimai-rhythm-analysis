@@ -543,7 +543,16 @@ class _SongCatalogIndex:
             if (not refresh and not recheck and self._songs is not None
                     and self._root_mtime_ns == self._root_signature()):
                 return self._songs
+            # 仅修改子目录中的文件不会影响根目录时间。桌面先显示已有卡片，再核对
+            # 文件签名，避免扫描过程中用不完整的前缀替换用户正在浏览的整库。
+            if recheck and not refresh and self._songs and on_batch:
+                on_batch(self._songs)
+                on_batch = None
+            previous_stamps = self._stamps
             songs, root_mtime_ns = self._build(on_batch, refresh=refresh)
+            if (not refresh and previous_stamps == self._stamps and songs == self._songs
+                    and self._root_mtime_ns == root_mtime_ns):
+                return self._songs
             self._songs = songs
             self._root_mtime_ns = root_mtime_ns
             self._save_persistent(songs, root_mtime_ns)

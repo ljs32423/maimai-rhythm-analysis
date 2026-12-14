@@ -9,6 +9,10 @@ Item {
     implicitHeight: 18
     readonly property var paths: ({
         grid: "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
+        star: "M12 2 L15 8.6 L22 9.4 L16.8 14.4 L18 21.4 L12 18 L6 21.4 L7.2 14.4 L2 9.4 L9 8.6 Z",
+        favorite: "M12 2 L15 8.6 L22 9.4 L16.8 14.4 L18 21.4 L12 18 L6 21.4 L7.2 14.4 L2 9.4 L9 8.6 Z",
+        filter: "M3 5 H21 L14 13 V19 L10 21 V13 Z",
+        bookmark: "M6 3 H18 V21 L12 17 L6 21 Z",
         folder: "M3 6 Q3 4 5 4 H10 L12 7 H19 Q21 7 21 9 V17 Q21 20 19 20 H5 Q3 20 3 18 Z M3 10 H21",
         settings: "M3 6 H8 M12 6 H21 M3 12 H15 M19 12 H21 M3 18 H5 M9 18 H21 M12 6 A2 2 0 1 1 8 6 A2 2 0 1 1 12 6 M19 12 A2 2 0 1 1 15 12 A2 2 0 1 1 19 12 M9 18 A2 2 0 1 1 5 18 A2 2 0 1 1 9 18",
         download: "M12 3 V15 M7 10 L12 15 L17 10 M4 15 V19 Q4 21 6 21 H18 Q20 21 20 19 V15",
@@ -29,7 +33,7 @@ Item {
             strokeColor: icon.tint
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
-            fillColor: ["play","back","next"].includes(icon.symbol) ? icon.tint : "transparent"
+            fillColor: ["play","back","next","favorite"].includes(icon.symbol) ? icon.tint : "transparent"
             PathSvg { path: icon.paths[icon.symbol] || "" }
         }
     }

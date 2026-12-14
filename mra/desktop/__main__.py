@@ -27,6 +27,7 @@ def create_window(workspace: Workspace):
     context = engine.rootContext()
     context.setContextProperty("desk", workspace)
     context.setContextProperty("library", workspace.library)
+    context.setContextProperty("prefs", workspace.preferences)
     context.setContextProperty("liveView", workspace.live)
     workspace.editor = Editor(workspace.root, workspace)
     context.setContextProperty("editor", workspace.editor)

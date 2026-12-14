@@ -21,13 +21,32 @@ Item {
     readonly property int batch: 120
     property int limit: batch
     property string query: ""
+    property string collection: ""
+    readonly property bool menuOpen: filters.visible
+    readonly property bool restricted: !!collection || !!query || !!filters.summary
+
+    function showCollection(name) {
+        collection = name
+        limit = batch
+        library.showCollection(name)
+        grid.positionViewAtBeginning()
+    }
+    function resetSearch() {
+        showCollection("")
+        filters.reset()
+        if (grid.headerItem) grid.headerItem.clearSearch()
+    }
+    LibraryFilters {
+        id: filters
+        onFiltered: { page.limit = page.batch; grid.positionViewAtBeginning() }
+    }
 
     function focusSearch() {
         grid.positionViewAtBeginning()
         if (grid.headerItem) grid.headerItem.focusSearch()
     }
     function showImported() {
-        if (grid.headerItem) grid.headerItem.clearSearch()
+        resetSearch()
         grid.positionViewAtBeginning()
     }
     function openSong(key) {
@@ -111,6 +130,7 @@ Item {
             required property string songBpm
             required property string artwork
             required property var badges
+            required property bool favorite
             width: grid.cellWidth - 16
             height: grid.cellHeight - 16
             readonly property bool lit: hover.hovered || activeFocus
@@ -118,7 +138,10 @@ Item {
             Accessible.name: songName + "  " + chartType + "  " + artistName
             Accessible.onPressAction: page.openSong(songKey)
             HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: page.openSong(card.songKey) }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: page.openSong(card.songKey)
+            }
             Rectangle {
                 width: parent.width; height: parent.height
                 y: card.lit ? -3 : 0
@@ -134,6 +157,7 @@ Item {
                 Image {
                     anchors.fill: parent
                     source: card.artwork
+                    cache: false
                     asynchronous: true
                     sourceSize: Qt.size(480, 320)
                     fillMode: Image.PreserveAspectCrop
@@ -184,8 +208,8 @@ Item {
                             }
                         }
                     }
-                    Ink { width: parent.width; color: page.muted; text: card.artistName || "未知艺术家" }
-                    Ink { width: parent.width; color: page.muted; text: "BPM " + card.songBpm }
+                    Ink { width: parent.width - 36; color: page.muted; text: card.artistName || "未知艺术家" }
+                    Ink { width: parent.width - 36; color: page.muted; text: "BPM " + card.songBpm }
                     Item {
                         width: 1
                         height: Math.max(0, Math.min(23, card.height - parent.y - y - pills.height - 15))
@@ -215,6 +239,15 @@ Item {
                         }
                     }
                 }
+                ActionButton {
+                    objectName: "favoriteButton"
+                    anchors.right: parent.right; anchors.rightMargin: 19; y: 53
+                    width: 32; height: 32; flat: true
+                    glyph: card.favorite ? "favorite" : "star"
+                    hint: card.favorite ? "取消收藏" : "收藏歌曲"
+                    ink: card.favorite ? "#ffcc62" : hovered ? "white" : "#b4bed0"
+                    onClicked: prefs.toggleFavorite(card.songKey)
+                }
             }
         }
     }
@@ -239,7 +272,7 @@ Item {
         Keys.onEnterPressed: if (currentItem) page.openSong(currentItem.songKey)
         header: Item {
             width: grid.width - 16
-            height: heading.y + heading.height + 16
+            height: heading.y + heading.height + (filters.summary ? 56 : 16)
             onHeightChanged: if (grid.contentY < 0) Qt.callLater(grid.positionViewAtBeginning)
             function focusSearch() { search.forceActiveFocus(); search.selectAll() }
             function clearSearch() { search.clear() }
@@ -282,7 +315,7 @@ Item {
                         id: search
                         objectName: "search"
                         Layout.fillWidth: true; Layout.preferredHeight: 42
-                        placeholderText: "搜索歌曲、艺术家或谱面类型"
+                        placeholderText: "搜索曲名、艺术家、谱面，如 DX 14.5"
                         placeholderTextColor: "#80838f"; color: "#f5f7fb"
                         leftPadding: 12; rightPadding: 36
                         font.pixelSize: 16
@@ -314,20 +347,48 @@ Item {
             }
             Column {
                 id: heading
-                x: 2; y: toolbar.y + toolbar.height + 34
+                x: 2; y: toolbar.y + toolbar.height + 24
                 spacing: 8
                 Eyebrow { text: "SONG LIBRARY" }
                 Ink { text: "歌曲库"; color: "#f5f7fb"; font.pixelSize: 26; font.bold: true }
             }
-            Ink {
-                anchors.left: heading.right; anchors.leftMargin: 16
-                anchors.right: parent.right; anchors.rightMargin: 2
-                anchors.bottom: heading.bottom
-                horizontalAlignment: Text.AlignRight
-                color: desk.importing ? page.cyan : page.muted; font.pixelSize: 16
-                text: desk.importing ? desk.importStatus : desk.scanning ? "正在加载歌曲…"
-                    : grid.count < songs.items.count ? "已显示 " + grid.count + " / " + songs.items.count + " 首"
-                    : grid.count + " 首"
+            RowLayout {
+                anchors.left: heading.right; anchors.leftMargin: 22
+                anchors.right: parent.right; anchors.bottom: heading.bottom
+                spacing: 5
+                Repeater {
+                    model: [["", "全部"], ["favorites", "收藏"], ["played", "最近播放"], ["imports", "最近导入"]]
+                    ActionButton {
+                        required property var modelData
+                        text: modelData[1]; checked: page.collection === modelData[0]
+                        flat: !checked; accent: page.cyan
+                        onClicked: page.showCollection(modelData[0])
+                    }
+                }
+                Ink {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    Layout.rightMargin: 10
+                    color: desk.importing ? page.cyan : page.muted
+                    text: desk.importing ? desk.importStatus : desk.scanning ? "正在加载歌曲…"
+                        : grid.count < songs.items.count ? grid.count + " / " + songs.items.count + " 首"
+                        : grid.count + " 首"
+                }
+                ActionButton {
+                    objectName: "filterSongs"
+                    glyph: "filter"; text: "筛选"; checked: !!filters.summary
+                    onClicked: filters.open()
+                }
+            }
+            Row {
+                visible: !!filters.summary
+                anchors.left: parent.left; anchors.top: heading.bottom; anchors.topMargin: 9
+                spacing: 12
+                Ink { text: filters.summary; color: page.cyan; height: 32 }
+                ActionButton {
+                    text: "清除筛选"; flat: true; height: 32; iconSize: 13; glyph: "close"
+                    onClicked: filters.reset()
+                }
             }
         }
         footer: Item {
@@ -351,7 +412,16 @@ Item {
                         color: page.muted; font.pixelSize: 16
                         text: desk.importing ? "正在将歌曲复制到曲库…" : desk.scanning ? "正在加载歌曲…"
                             : page.query ? "没有匹配「" + page.query + "」的歌曲"
+                            : filters.summary ? "没有符合筛选条件的歌曲"
+                            : page.collection === "favorites" ? "点歌曲卡片上的星标，即可加入收藏"
+                            : page.collection === "played" ? "播放过的歌曲会显示在这里"
+                            : page.collection === "imports" ? "新导入的歌曲会显示在这里"
                             : desk.errorText || "歌曲库为空"
+                    }
+                    ActionButton {
+                        visible: page.restricted && !desk.scanning
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "显示全部歌曲"; onClicked: page.resetSearch()
                     }
                     Ink {
                         visible: actions.visible && !desk.errorText
@@ -360,7 +430,7 @@ Item {
                     }
                     Row {
                         id: actions
-                        visible: !desk.scanning && !desk.importing && !page.query
+                        visible: !desk.scanning && !desk.importing && !page.restricted
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 12
                         ImportButton { visible: !desk.errorText }

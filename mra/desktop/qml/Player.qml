@@ -16,10 +16,12 @@ Item {
     readonly property bool hasMedia: !!song.track || recorded
     property real shift: 0
     property real clockMs: 0
-    property real speed: 7.5
-    property real zoom: 1
-    property real rate: 1
-    property bool viewerKeys: true
+    property real speed: prefs.initialPlayback.speed
+    property real zoom: prefs.initialPlayback.zoom
+    property real rate: prefs.initialPlayback.rate
+    property bool viewerKeys: prefs.initialPlayback.keys
+    property bool initialized: false
+    property var versions: []
     property string preparing: ""
     readonly property real level: sound.muted ? 0 : options.volume
     property bool awaitingAudio: false
@@ -41,10 +43,23 @@ Item {
         if (!exporting) prepareViewer()
         else if (!nativeView) media.pause()
     }
-    onRateChanged: if (nativeView) liveView.timing(rate, speed)
-    onSpeedChanged: if (nativeView) liveView.timing(rate, speed)
+    function remember() {
+        if (initialized) prefs.updatePlayback({rate, speed, zoom, volume: options.volume,
+                                               muted: sound.muted, keys: viewerKeys})
+    }
+    onRateChanged: { remember(); if (nativeView) liveView.timing(rate, speed) }
+    onSpeedChanged: { remember(); if (nativeView) liveView.timing(rate, speed) }
+    onZoomChanged: remember()
     onLevelChanged: if (nativeView) liveView.audio(level, viewerKeys)
-    onViewerKeysChanged: if (nativeView) liveView.audio(level, viewerKeys)
+    onViewerKeysChanged: { remember(); if (nativeView) liveView.audio(level, viewerKeys) }
+    onPlayingChanged: if (playing && song.key) prefs.recordPlay(song.key)
+    function refreshVersions() {
+        versions = song.key ? library.alternatives(song.key) : []
+    }
+    Connections {
+        target: library
+        function onCatalogChanged() { player.refreshVersions() }
+    }
 
     function stamp(ms) {
         const s = Math.floor(Math.max(0,ms) / 1000)
@@ -100,12 +115,15 @@ Item {
                 player.reset()
             }
             player.song = incoming
+            player.refreshVersions()
             if (player.nativeView) player.prepareViewer()
             else liveView.release()
         }
     }
     Component.onCompleted: {
         song = desk.song
+        initialized = true
+        refreshVersions()
         prepareViewer()
     }
 
@@ -113,7 +131,12 @@ Item {
         id: media
         objectName: "media"
         source: player.song.track || player.song.video || ""
-        audioOutput: AudioOutput { id: sound; volume: options.volume }
+        audioOutput: AudioOutput {
+            id: sound
+            volume: options.volume
+            muted: prefs.initialPlayback.muted
+            onMutedChanged: player.remember()
+        }
         videoOutput: video
         playbackRate: player.rate
         onErrorOccurred: (error, reason) => player.message("无法播放媒体：" + reason)
@@ -156,7 +179,7 @@ Item {
         }
     }
 
-    readonly property bool menuOpen: options.visible || difficultyList.visible
+    readonly property bool menuOpen: options.visible || difficultyList.visible || versionsList.visible
     readonly property bool editing: controls.editing
     readonly property var transport: player
     readonly property var stripModel: strip
@@ -281,39 +304,71 @@ Item {
                 }
                 Item { width: 1; height: 7 }
                 Row {
-                    id: difficulty
-                    objectName: "difficulty"
-                    spacing: 6
-                    Ink {
-                        text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
-                        color: diffHover.hovered ? "#f1f4ff" : "#a9adb8"
-                        font.bold: true; font.letterSpacing: .52
+                    spacing: 10
+                    ActionButton {
+                        objectName: "switchVersion"
+                        height: 25
+                        implicitWidth: player.versions.length ? 66 : 45
+                        text: (player.song.chartType || "") + (player.versions.length ? "  ⇄" : "")
+                        font.pixelSize: 12; checked: true
+                        accent: player.song.chartType === "DX" ? "#ffb563" : "#78d6ff"
+                        hint: player.versions.length ? "切换同名歌曲的标准谱和 DX 谱" : "谱面类型"
+                        onClicked: {
+                            if (player.versions.length === 1) desk.select(player.versions[0].key, player.song.difficulty)
+                            else if (player.versions.length) versionsList.open()
+                        }
+                        Popup {
+                            id: versionsList
+                            y: parent.height + 5; padding: 6
+                            background: Rectangle { color: "#11121a"; radius: 11; border.color: "#343745" }
+                            contentItem: Column {
+                                Repeater {
+                                    model: player.versions
+                                    ActionButton {
+                                        required property var modelData
+                                        text: modelData.type + "  " + modelData.key
+                                        onClicked: { versionsList.close(); desk.select(modelData.key, player.song.difficulty) }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Ink {
-                        visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
-                        color: "#949aaa"; text: "▾"
-                    }
-                    HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: difficultyList.open() }
-                    Popup {
-                        id: difficultyList
-                        objectName: "difficultyList"
-                        y: parent.height + 5
-                        padding: 5
-                        background: Rectangle { color: "#11121a"; border.color: "#343745"; radius: 11 }
-                        contentItem: Column {
-                            spacing: 3
-                            Repeater {
-                                model: player.song.charts || []
-                                ActionButton {
-                                    required property var modelData
-                                    width: 182; implicitHeight: 32; flat: true
-                                    text: modelData.name + "  " + modelData.level
-                                    checked: player.song.difficulty === modelData.number
-                                    accent: ["","#45c8ff","#9ade51","#ffd54f","#ff7d7d","#cf8bff","#f2ecff","#49d7ff"][modelData.number]
-                                    onClicked: {
-                                        difficultyList.close()
-                                        if (!checked) desk.select(player.song.key, modelData.number)
+                    Row {
+                        id: difficulty
+                        objectName: "difficulty"
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Ink {
+                            text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
+                            color: diffHover.hovered ? "#f1f4ff" : "#a9adb8"
+                            font.bold: true; font.letterSpacing: .52
+                        }
+                        Ink {
+                            visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
+                            color: "#949aaa"; text: "▾"
+                        }
+                        HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: difficultyList.open() }
+                        Popup {
+                            id: difficultyList
+                            objectName: "difficultyList"
+                            y: parent.height + 5
+                            padding: 5
+                            background: Rectangle { color: "#11121a"; border.color: "#343745"; radius: 11 }
+                            contentItem: Column {
+                                spacing: 3
+                                Repeater {
+                                    model: player.song.charts || []
+                                    ActionButton {
+                                        required property var modelData
+                                        width: 182; implicitHeight: 32; flat: true
+                                        text: modelData.name + "  " + modelData.level
+                                        checked: player.song.difficulty === modelData.number
+                                        accent: ["","#45c8ff","#9ade51","#ffd54f","#ff7d7d","#cf8bff","#f2ecff","#49d7ff"][modelData.number]
+                                        onClicked: {
+                                            difficultyList.close()
+                                            if (!checked) desk.select(player.song.key, modelData.number)
+                                        }
                                     }
                                 }
                             }
@@ -368,6 +423,7 @@ Item {
             }
             PreviewMenu {
                 id: options
+                onVolumeChanged: player.remember()
                 x: info.padding
                 y: 50
                 width: details.width

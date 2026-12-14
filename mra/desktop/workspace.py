@@ -7,7 +7,7 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
-from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property,
+from PySide6.QtCore import (QObject, Property,
                             QStandardPaths, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices
 
@@ -16,12 +16,10 @@ from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT, chart_type
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
+from .library import Library, file_url
 from .live import LiveViewer
+from .preferences import Preferences
 from .song_import import import_songs
-
-
-def file_url(path: Path | None) -> str:
-    return QUrl.fromLocalFile(str(path)).toString(QUrl.FullyEncoded) if path else ""
 
 
 def load_chart(root: Path, key: str, requested: int):
@@ -69,80 +67,6 @@ def load_chart(root: Path, key: str, requested: int):
     return info, manifest, scene
 
 
-class Library(QAbstractListModel):
-    """只为 GridView 已实例化的卡片获取封面路径。"""
-    roles = {257: b"songKey", 258: b"songName", 259: b"artistName", 260: b"artwork",
-             261: b"songBpm", 262: b"badges", 263: b"chartType"}
-
-    def __init__(self, root, parent=None):
-        super().__init__(parent)
-        self.root = root
-        self.rows, self.all_rows, self.covers = [], [], {}
-        self.query = ""
-
-    def roleNames(self):
-        return self.roles
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def data(self, index, role):
-        if not index.isValid() or not 0 <= index.row() < len(self.rows):
-            return None
-        song = self.rows[index.row()]
-        key = song["id"]
-        if role == 257:
-            return key
-        if role == 258:
-            return song.get("title") or key
-        if role == 259:
-            return song.get("artist", "")
-        if role == 260:
-            if key not in self.covers:
-                try:
-                    self.covers[key] = file_url(_cover_path(self.root / key))
-                except OSError:
-                    self.covers[key] = ""
-            return self.covers[key]
-        if role == 261:
-            value = song.get("bpm") or "—"
-            return f"{value:g}" if isinstance(value, (int, float)) else str(value)
-        if role == 262:
-            return song.get("difficulties", [])
-        if role == 263:
-            return song.get("chart_type", "")
-
-    def replace(self, rows):
-        self.all_rows = rows
-        self.search(self.query)
-
-    @Slot(str)
-    def search(self, text):
-        query = text.strip().casefold()
-        rows = [r for r in self.all_rows if not query
-                or query in r["id"].casefold()
-                or query in r.get("artist", "").casefold()
-                or query in f'{r.get("title", "")} {r.get("chart_type", "")}'.casefold()]
-        n = len(self.rows)
-        if query == self.query and n < len(rows) and rows[:n] == self.rows:
-            self.beginInsertRows(QModelIndex(), n, len(rows) - 1)
-            self.rows = rows
-            self.endInsertRows()
-        else:
-            self.beginResetModel()
-            self.rows = rows
-            self.query = query
-            self.endResetModel()
-
-    @Slot(str, result=int)
-    def indexOf(self, key):
-        return next((i for i, r in enumerate(self.rows) if r["id"] == key), -1)
-
-    @Slot(int, result=str)
-    def keyAt(self, index):
-        return self.rows[index]["id"] if 0 <= index < len(self.rows) else ""
-
-
 class Workspace(QObject):
     stateChanged = Signal()
     songChanged = Signal()
@@ -160,7 +84,9 @@ class Workspace(QObject):
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
         self.root = root.resolve()
-        self.library = Library(self.root, self)
+        self.preferences = Preferences(self.root, self)
+        self.preferences.warning.connect(self.notice)
+        self.library = Library(self.root, self, preferences=self.preferences)
         self.live = LiveViewer(self.root, self)
         self.catalog = _SongCatalogIndex(self.root)
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="desktop")
@@ -230,6 +156,7 @@ class Workspace(QObject):
         if rows is not None:
             # 仅本次在列表顶部显示新歌，保留索引本身的排序。
             added = set(result.added)
+            self.preferences.record_import(result.added)
             self.library.covers.clear()
             self._catalog(sorted(rows, key=lambda row: row["id"] not in added), True, "")
             self.imported.emit(result.added[0])
@@ -251,7 +178,8 @@ class Workspace(QObject):
         def scan():
             try:
                 self.root.mkdir(parents=True, exist_ok=True)
-                rows = self.catalog.get(refresh=refresh, on_batch=batch if not refresh else None)
+                rows = self.catalog.get(refresh=refresh, recheck=not refresh,
+                                        on_batch=batch if not refresh else None)
                 self._catalogReady.emit(rows, True, "")
             except Exception as exc:
                 self._catalogReady.emit([], True, str(exc))
@@ -424,6 +352,7 @@ class Workspace(QObject):
     def close(self):
         if not self._closed:
             self._closed = True
+            self.preferences.flush()
             self._timer.stop()
             self.live.close()
             self._jobs.shutdown()

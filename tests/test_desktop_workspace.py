@@ -129,6 +129,74 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(ws.library.keyAt(0), expected)
         ws.library.search("39")
         self.assertEqual(ws.library.rowCount(), 2)
+        self.assertEqual(ws.library.alternatives(self.folder.name), [{"key": "另一个版本", "type": "DX"}])
+        ws.library.search("DX 39 MASTER 13+")
+        self.assertEqual([r["id"] for r in ws.library.rows], ["另一个版本"])
+        win.openSong("另一个版本")
+        wait_for(lambda: not ws.loading)
+        self.assertEqual(ws.song["chartType"], "DX")
+        win.findChild(QQuickItem, "switchVersion").clicked.emit()
+        wait_for(lambda: not ws.loading)
+        self.assertEqual(ws.song["chartType"], "标准")
+        self.assertEqual(ws.song["difficulty"], 5)
+        win.close()
+        del win, engine
+
+    def test_filter_by_matching_chart_and_bpm(self):
+        (self.folder / "maidata.txt").write_text(
+            SCORE.replace("13+", "14.5") + "&inote_6=(120){4}1,2,E\n&lv_6=14.8\n", encoding="utf-8")
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        ws.scan()
+        wait_for(lambda: not ws.scanning)
+        ws.library.search("14.5 试听 MASTER")
+        self.assertEqual(ws.library.rowCount(), 1)
+        ws.library.search("MASTER 14.8")
+        self.assertEqual(ws.library.rowCount(), 0)
+        ws.library.search("")
+        ws.library.setFilters(dict(difficulty=6, levelMin="14.7", bpmMin="120", bpmMax="125"))
+        self.assertEqual(ws.library.matchedDifficulty(self.folder.name), 6)
+        self.assertEqual(ws.library.rowCount(), 1)
+        ws.library.setFilters(dict(difficulty=5, levelMin="14.7"))
+        self.assertEqual(ws.library.rowCount(), 0)
+        ws.library.setFilters(dict(bpmMax="119"))
+        self.assertEqual(ws.library.rowCount(), 0)
+
+    def test_personal_history_and_playback_survive_restart_in_same_library_only(self):
+        ws = Workspace(self.root)
+        engine, win = create_window(ws)
+        player = win.findChild(QObject, "player")
+        for name, value in (("speed", 6.5), ("rate", .8), ("zoom", 1.3), ("viewerKeys", False)):
+            player.setProperty(name, value)
+        win.findChild(QQuickItem, "volume").setProperty("value", .4)
+        key = self.folder.name
+        ws.preferences.toggleFavorite(key)
+        ws.preferences.recordPlay(key)
+        ws.preferences.record_import([key])
+        ws.preferences.toggleBookmark(key, 5, 2)
+        win.close()
+        ws.close()
+        del win, engine
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        engine, win = create_window(ws)
+        player = win.findChild(QObject, "player")
+        for name, value in (("speed", 6.5), ("rate", .8), ("zoom", 1.3), ("viewerKeys", False)):
+            self.assertEqual(player.property(name), value)
+        self.assertAlmostEqual(win.findChild(QQuickItem, "volume").property("value"), .4)
+        self.assertEqual(ws.preferences.bookmarks(key, 5), [2])
+        self.assertEqual(ws.preferences.bookmarks(key, 4), [])
+        ws.scan()
+        wait_for(lambda: not ws.scanning)
+        for collection in ("played", "imports", "favorites"):
+            ws.library.showCollection(collection)
+            self.assertEqual(ws.library.keyAt(0), key)
+        ws.preferences.toggleFavorite(key)
+        self.assertEqual(ws.library.rowCount(), 0)
+        other = Workspace(self.root / "另一曲库")
+        self.addCleanup(other.close)
+        self.assertEqual(other.preferences.played, [])
+        self.assertEqual(other.preferences.bookmarks(key, 5), [])
         win.close()
         del win, engine
 
@@ -157,10 +225,10 @@ class DesktopTests(unittest.TestCase):
         ws.notice.connect(notices.append)
         selected = QUrl.fromLocalFile(str(source))
 
-        def open_picker():
+        def open_picker(window=win):
             button.clicked.emit()
-            self.assertTrue(win.property("blocked"))
-            return next(dialog for dialog in win.findChildren(QObject, "importFolderDialog")
+            self.assertTrue(window.property("blocked"))
+            return next(dialog for dialog in window.findChildren(QObject, "importFolderDialog")
                         if dialog.property("visible"))
 
         open_picker().reject()

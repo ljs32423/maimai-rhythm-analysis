@@ -18,12 +18,14 @@ ApplicationWindow {
     property bool forceExit: false
     property bool wasMax: false
     readonly property var song: desk.song
-    readonly property bool blocked: editorDialog.visible || settingsDialog.visible || exports.visible
+    readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible
                                     || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
     function openSong(key) {
-        if (key !== desk.selected || !song.key) desk.select(key, 0)
+        const preferred = library.matchedDifficulty(key)
+        if (key !== desk.selected || !song.key || (preferred && song.difficulty !== preferred))
+            desk.select(key, preferred)
         showingLibrary = false
         stage.forceActiveFocus()
     }
@@ -86,7 +88,7 @@ ApplicationWindow {
         visible: win.showingLibrary
         canReturn: !!win.song.key
         onChoose: key => win.openSong(key)
-        onBrowse: win.openSong(win.song.key)
+        onBrowse: { win.showingLibrary = false; stage.forceActiveFocus() }
         onSettings: settingsDialog.open()
         onImportRequested: importFolder.active = true
     }
