@@ -44,6 +44,9 @@ class LiveViewer(QObject):
         self._heartbeat.timeout.connect(self._keep_alive)
         self._mixer = QTimer(self, interval=100, singleShot=True)
         self._mixer.timeout.connect(self._mix)
+        self._seek_timer = QTimer(self, interval=70, singleShot=True)
+        self._seek_timer.timeout.connect(lambda: self._submit("load"))
+        self._last_seek = 0.
 
     playing = Property(bool, lambda self: self._playing, notify=changed)
     busy = Property(bool, lambda self: self._busy, notify=changed)
@@ -94,7 +97,8 @@ class LiveViewer(QObject):
         self._volume, self._keys = volume, keys
         self._playing = False
         self._error = ""
-        self.seek(ms)
+        self._last_seek = 0.
+        self._load_at(ms)
 
     @Slot(float, float)
     def timing(self, rate, speed):
@@ -106,6 +110,20 @@ class LiveViewer(QObject):
     def seek(self, ms):
         if self._closed or not self._key:
             return
+        now = time.monotonic()
+        repeat = now - self._last_seek < .1
+        self._last_seek = now
+        if repeat and self._session:
+            # 按住方向键时即时更新位置，忽略已在途的旧帧，停下后只请求最后一个目标。
+            self._revision += 1
+            self._busy = True
+            self._clock = ViewerClock(max(0., ms))
+            self._seek_timer.start()
+            self.changed.emit()
+            return
+        self._load_at(ms)
+
+    def _load_at(self, ms):
         self._clock = ViewerClock(max(0., ms))
         if self._session is None:
             self._abort = Event()
@@ -131,7 +149,7 @@ class LiveViewer(QObject):
             self._mixer.start()
 
     def _mix(self):
-        if self._session is not None:
+        if self._session is not None and not self._seek_timer.isActive():
             self._submit("mix")
 
     def _keep_alive(self):
@@ -139,6 +157,8 @@ class LiveViewer(QObject):
             self._submit("heartbeat")
 
     def _submit(self, action):
+        if action == "load":
+            self._seek_timer.stop()
         foreground = action not in ("mix", "heartbeat")
         if foreground:
             self._revision += 1
@@ -212,6 +232,7 @@ class LiveViewer(QObject):
         self._revision += 1
         self._abort.set()
         self._mixer.stop()
+        self._seek_timer.stop()
         self._watch.stop()
         self._heartbeat.stop()
         self._thumbnail.hide()

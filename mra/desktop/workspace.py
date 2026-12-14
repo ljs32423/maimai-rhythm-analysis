@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import math
 from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
-from PySide6.QtCore import (QObject, Property,
-                            QStandardPaths, QTimer, QUrl, Signal, Slot)
+from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from ..difficulty import default_target_difficulties, difficulty_name, find_preview_video, movie_path
+from ..difficulty import (DIFFICULTY_NAMES, default_target_difficulties, difficulty_name,
+                          find_preview_video, meter_file_path, movie_path, sweep_maidata_path)
 from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT, chart_type
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
@@ -20,6 +21,7 @@ from .library import Library, file_url
 from .live import LiveViewer
 from .preferences import Preferences
 from .song_import import import_songs
+from .strip import _Scene
 
 
 def load_chart(root: Path, key: str, requested: int):
@@ -67,6 +69,30 @@ def load_chart(root: Path, key: str, requested: int):
     return info, manifest, scene
 
 
+def _chart_stamp(folder: Path, requested: int):
+    """切回最近谱面时仍检查源谱、封面、原曲及对应难度的人工文件。"""
+    paths = [folder / "maidata.txt", folder / "track.mp3", _cover_path(folder)]
+    if (folder / "outputs").is_dir():
+        for n in ([requested] if requested else DIFFICULTY_NAMES):
+            paths.extend((meter_file_path(folder, n), sweep_maidata_path(folder, n)))
+    signature = []
+    for path in paths:
+        if path:
+            try:
+                stat = path.stat()
+                signature.append((path, stat.st_size, stat.st_mtime_ns))
+            except FileNotFoundError:
+                pass
+    return tuple(signature)
+
+
+def _prepare_chart(root, key, difficulty, stamp):
+    info, manifest, scene = load_chart(root, key, difficulty)
+    if scene:
+        scene = _Scene(manifest, scene, lazy=True)
+    return info, manifest, scene
+
+
 class Workspace(QObject):
     stateChanged = Signal()
     songChanged = Signal()
@@ -89,6 +115,7 @@ class Workspace(QObject):
         self.library = Library(self.root, self, preferences=self.preferences)
         self.live = LiveViewer(self.root, self)
         self.catalog = _SongCatalogIndex(self.root)
+        self._cached_chart = lru_cache(maxsize=4)(_prepare_chart)
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="desktop")
         self._jobs = JobManager(PROJECT_ROOT)
         self._job = self._pending = self._handoff = None
@@ -167,6 +194,8 @@ class Workspace(QObject):
         if self._closed or self._scanning or self.importing:
             return
         self._scanning = True
+        if refresh:
+            self._cached_chart.cache_clear()
         self.library.covers.clear()
         self.stateChanged.emit()
 
@@ -220,7 +249,12 @@ class Workspace(QObject):
 
         def load():
             try:
-                result = load_chart(self.root, key, difficulty)
+                folder = _safe_song(self.root, quote(key, safe=""))
+                if (folder / "track.mp3").is_file():
+                    result = self._cached_chart(self.root, key, difficulty, _chart_stamp(folder, difficulty))
+                else:
+                    # 旧预览视频及其偏移文件有多种兼容路径，始终重新查找。
+                    result = _prepare_chart(self.root, key, difficulty, None)
                 self._chartReady.emit(revision, result, "")
             except Exception as exc:
                 self._chartReady.emit(revision, None, str(getattr(exc, "detail", exc)))
@@ -242,6 +276,7 @@ class Workspace(QObject):
     @Slot()
     def reload(self):
         if self._song:
+            self._cached_chart.cache_clear()
             self.select(self._song["key"], self._song["difficulty"])
 
     @Slot(result=QUrl)
@@ -357,3 +392,4 @@ class Workspace(QObject):
             self.live.close()
             self._jobs.shutdown()
             self._pool.shutdown(wait=True, cancel_futures=True)
+            self._cached_chart.cache_clear()

@@ -317,3 +317,22 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(ws.errorText)
         self.assertFalse(ws.song)
         self.assertEqual(scenes[-1], ({}, {}))
+
+    def test_recent_chart_cache_invalidates_when_meter_changes(self):
+        from mra.difficulty import meter_file_path
+
+        (self.folder / "track.mp3").write_bytes(b"audio")
+        ws = Workspace(self.root)
+        self.addCleanup(ws.close)
+        for _ in range(2):
+            ws.select(self.folder.name, 5)
+            wait_for(lambda: not ws.loading)
+        self.assertEqual(ws._cached_chart.cache_info().hits, 1)
+        path = meter_file_path(self.folder, 5)
+        path.parent.mkdir(parents=True)
+        path.write_text('{"default":"2/4","sections":[{"start_beat":0,"signature":"2/4"}]}',
+                        encoding="utf-8")
+        ws.select(self.folder.name, 5)
+        wait_for(lambda: not ws.loading)
+        self.assertEqual(ws._cached_chart.cache_info().misses, 2)
+        self.assertGreater(ws.song["measureCount"], 2)

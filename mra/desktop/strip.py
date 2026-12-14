@@ -151,9 +151,9 @@ def _glyph(p):
 
 
 class _Scene:
-    """只在切歌时解析图元，播放时从横向索引获取可见内容。"""
+    """为本地生成的场景先建横向索引，按视口构造矢量路径。"""
 
-    def __init__(self, manifest, scene):
+    def __init__(self, manifest, scene, *, lazy=False):
         if manifest["schema_version"] != 1 or scene["schema_version"] != 1:
             raise ValueError("不支持的播放器数据版本")
         self.height = _number(scene["height"])
@@ -171,26 +171,42 @@ class _Scene:
         self.meters = [(_number(m["start_beat"]), str(m["signature"]))
                        for m in timing["meter_sections"]] or [(0, "4/4")]
 
-        self.glyphs = []
+        self.glyphs: list[_Glyph | dict] = []
         spans = []
         self.max_span = 0
         self.backgrounds = []
         self.center_y = self.height * 23 / 60
         for record in sorted(scene["primitives"], key=lambda p: p["order"]):
-            g = _glyph(record)
-            box = g.path.boundingRect()
-            if record["type"] == "rect" and g.x == 0 and box.width() >= scene["width"]:
+            kind = record["type"]
+            if kind == "rect" and record["x"] == 0 and record["width"] >= scene["width"]:
                 # 整行底色延伸至视口边缘，起始和结束处不会露出空白。
+                g = _glyph(record)
                 if g.y == 0:
-                    self.center_y = box.height() / 2
-                self.backgrounds.append((g.y, box.height(), g.brush))
+                    self.center_y = record["height"] / 2
+                self.backgrounds.append((g.y, record["height"], g.brush))
                 continue
-            margin = g.pen.widthF() + 2
-            left = g.x + box.left() - margin
-            right = g.x + box.right() + margin
+            if lazy:
+                # 仅用于工作线程刚生成的数据。文字按最大字宽预留，line.x1 为起点。
+                if kind == "text":
+                    margin = record["font_size"] * (len(record["text"]) + 1)
+                    left, right = record["x"] - margin, record["x"] + margin
+                elif kind == "line":
+                    margin = record["stroke_width"] + 2
+                    left = min(record["x1"], record["x2"]) - margin
+                    right = max(record["x1"], record["x2"]) + margin
+                else:
+                    left, right = record["x0"] - 2, record["x1"] + 2
+                self.glyphs.append(record)
+            else:
+                # 外部文件仍在加载时完整校验，不能让无效数据进入绘制回调。
+                g = _glyph(record)
+                box = g.path.boundingRect()
+                margin = g.pen.widthF() + 2
+                left = g.x + box.left() - margin
+                right = g.x + box.right() + margin
+                self.glyphs.append(g)
             self.max_span = max(self.max_span, right - left)
-            spans.append((left, right, len(self.glyphs)))
-            self.glyphs.append(g)
+            spans.append((left, right, len(self.glyphs) - 1))
         self.spans = sorted(spans)
         self.starts = [s[0] for s in self.spans]
 
@@ -199,7 +215,11 @@ class _Scene:
         start = bisect_left(self.starts, left - self.max_span)
         end = bisect_right(self.starts, right)
         indices = sorted(i for _, x2, i in self.spans[start:end] if x2 >= left)
-        return (self.glyphs[i] for i in indices)
+        for i in indices:
+            item = self.glyphs[i]
+            if isinstance(item, dict):
+                item = self.glyphs[i] = _glyph(item)
+            yield item
 
     def paint_tile(self, painter: QPainter, x, width, height, zoom):
         """在桌面纹理和导出视频中按同一比例、相同的覆盖顺序绘制一段。"""
@@ -346,7 +366,7 @@ class RhythmStrip(QQuickItem):
     def manifestPath(self, value):
         self._load(value, {}, {})
 
-    def set_scene(self, manifest: dict, scene: dict):
+    def set_scene(self, manifest: dict, scene: dict | _Scene):
         """在 GUI 线程接收后台直接生成的场景，传入两个空字典即可清空。"""
         self._load("", manifest, scene)
 
@@ -361,7 +381,7 @@ class RhythmStrip(QQuickItem):
                 scene_path = source.parent / manifest["scene"]["path"]
                 scene = json.loads(scene_path.read_text(encoding="utf-8"))
             if path or manifest or scene:
-                self._scene = _Scene(manifest, scene)
+                self._scene = scene if isinstance(scene, _Scene) else _Scene(manifest, scene)
         except (OSError, LookupError, ValueError, TypeError, AttributeError,
                 OverflowError, RecursionError) as exc:
             self._error = f"无法加载节奏图：{exc}"

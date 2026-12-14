@@ -161,6 +161,20 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(self.player.property("clockMs"), 1500)
         self.factory.assert_called_once()
 
+    def test_rapid_seek_updates_clock_and_only_reloads_latest_target(self):
+        self.load()
+        self.session.play.reset_mock()
+        for ms in range(1000, 1600, 20):
+            self.player.jump(ms)
+            self.assertEqual(self.player.property("clockMs"), ms)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertLessEqual(self.session.play.call_count, 2)
+        self.assertEqual(self.session.play.call_args.args[2], 1580)
+        self.player.jump(1700)
+        self.player.jump(1750)
+        self.live.release()
+        self.assertFalse(self.live._seek_timer.isActive())
+
     def test_paused_audio_clock_applies_first_and_manual_delay_once(self):
         self.load()
         self.player.setProperty("shift", 73.)

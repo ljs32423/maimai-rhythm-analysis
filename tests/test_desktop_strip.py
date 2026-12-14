@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 
-from mra.desktop.strip import RhythmStrip
+from mra.desktop.strip import RhythmStrip, _Scene
 from mra.export_player import _serialize_primitive, export_player, player_scene
 from mra.make_html import SVG_SCALE
 from mra.simai_parser import parse_maidata
@@ -147,6 +147,23 @@ class RhythmStripTests(unittest.TestCase):
         item.setWidth(500)
         self.assertLess(len(item._tiles), len(pool))
         self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
+
+    def test_indexed_scene_is_pixel_identical_and_defers_offscreen_glyphs(self):
+        manifest, scene = sample_scene()
+        scene["primitives"].append(_serialize_primitive(
+            ("text", 1800, 18, "BPM 200", "#ffff33", 10, "bold", "normal", "start"), 5))
+        self.item.set_scene(manifest, scene)
+        regular = self.render()
+        self.item.positionMs = 15000
+        end = self.render()
+        self.item.positionMs = 0
+        lazy = _Scene(manifest, scene, lazy=True)
+        self.item.set_scene(manifest, lazy)
+        self.assertEqual(regular, self.render())
+        self.assertIsInstance(lazy.glyphs[-1], dict)
+        self.item.positionMs = 15000
+        self.assertEqual(end, self.render())
+        self.assertNotIsInstance(lazy.glyphs[-1], dict)
 
     def test_web_scale_pentagon_bpm_and_play_marker(self):
         item = self.item
