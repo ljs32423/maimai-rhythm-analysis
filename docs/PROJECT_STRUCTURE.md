@@ -23,6 +23,8 @@
 实际实现代码都在 `mra/`：
 
 - `mra/desktop/`：PySide6 原生界面，`qml/Main.qml` 管理卡片曲库和分析页面之间的导航
+- `qml/GlassBackdrop.qml` 提供共享背景和弹窗打开时的静态快照。分析页只取右侧控件区域，避免读取谱面和节奏条。`GlassPane.qml` 负责折射和高光，`GlassPopup.qml` 统一弹窗外观，`Artwork.qml` 显示封面。软件渲染或选择轻量模式时使用普通 Qt Quick 控件。
+- `qml/shaders/` 同时保存 GLSL 源码和预编译的 `.qsb`。修改 `.frag` 后在仓库根目录运行 `python tools/build_shaders.py` 并一同提交生成文件。使用 `requirements-runtime.txt` 锁定版本的 PySide6 时，可运行 `python tools/build_shaders.py --check` 检查两者是否一致。
 - `qml/LibraryPage.qml`、`LibraryFilters.qml` 和 `mra/desktop/library.py` 负责卡片、组合检索、筛选与分页。`preferences.py` 按曲库保存收藏、近期记录、小节书签和播放设置。
 - `Player.qml`、`AnalysisControls.qml` 组织谱面、曲目信息和播放控件。`PreviewMenu.qml` 提供附加播放选项，`NavigationPopup.qml` 支持按小节、变速点、扫键起点和书签定位。
 - `mra/desktop/workspace.py` 负责后台扫描与导入、谱面缓存与加载、节奏条扫键编辑和单曲导出。`batch.py`、`qml/BatchDialog.qml` 管理多谱面选择、顺序录制、停止与重试，两种导出共用 `web_jobs.JobManager`。

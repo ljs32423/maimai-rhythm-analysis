@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -13,8 +13,6 @@ Popup {
     padding: 24
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
-    background: Rectangle { color: "#151a24"; border.color: "#303743"; radius: 16 }
-    Overlay.modal: Rectangle { color: "#ab05080e" }
     palette.base: "#10151e"
     palette.button: "#202836"
     palette.window: "#202836"
@@ -24,6 +22,7 @@ Popup {
     palette.highlight: "#286054"
     palette.highlightedText: "#f1f4fa"
 
+    required property bool glassSupported
     property string revision
     property string error
     property string notice
@@ -66,7 +65,7 @@ Popup {
     component Caption: Text {
         font.family: "Microsoft YaHei UI"
         font.pixelSize: 13
-        color: "#949fb3"
+        color: "#bbcee7"
         textFormat: Text.PlainText
     }
 
@@ -81,9 +80,9 @@ Popup {
         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}/ }
         onTextEdited: panel.notice = ""
         background: Rectangle {
-            color: "#10151e"
-            radius: 7
-            border.color: parent.activeFocus ? "#65e6cc" : "#303743"
+            color: "#84051327"
+            radius: 10
+            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
         }
     }
 
@@ -94,15 +93,39 @@ Popup {
         font.pixelSize: 14
         onActivated: panel.notice = ""
         background: Rectangle {
-            color: "#10151e"
-            radius: 7
-            border.color: parent.activeFocus ? "#65e6cc" : "#303743"
+            color: "#84051327"
+            radius: 10
+            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
         }
     }
 
     contentItem: ColumnLayout {
-        spacing: 18
+        spacing: 16
         Caption { text: "运行设置"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 7
+            ColumnLayout {
+                spacing: 4
+                Layout.fillWidth: true
+                Ink { text: "界面外观"; font.bold: true; font.pixelSize: 14 }
+                Caption { text: panel.glassSupported ? "立即生效，自动保存到当前曲库" : "当前图形后端仅支持轻量模式" }
+            }
+            ActionButton {
+                objectName: "glassMode"
+                text: "液态玻璃"
+                enabled: panel.glassSupported
+                checked: prefs.glass && enabled
+                onClicked: prefs.glass = true
+            }
+            ActionButton {
+                objectName: "liteMode"
+                text: "轻量模式"
+                checked: !prefs.glass || !panel.glassSupported
+                onClicked: prefs.glass = false
+            }
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#419dbfe4" }
         GridLayout {
             columns: 2
             rowSpacing: 8
@@ -149,12 +172,12 @@ Popup {
                 text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "桌面直录固定为 1080p、60 fps。上方宽高和帧率仅用于独立预览视频。"
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#303743" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#419dbfe4" }
         RowLayout {
             spacing: 10
             Caption {
                 Layout.fillWidth: true
-                color: panel.error ? "#ff979d" : "#65e6cc"
+                color: panel.error ? "#ff979d" : "#86e8ff"
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight

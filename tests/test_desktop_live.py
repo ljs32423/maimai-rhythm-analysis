@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
-from mra.difficulty import sweep_maidata_path
+from mra.difficulty import DIFFICULTY_NAMES, sweep_maidata_path
 from mra.web_app import read_sweep
 
 
@@ -187,6 +187,57 @@ class DesktopLiveTests(unittest.TestCase):
         self.wait_for(self.viewport.isVisible)
         self.assertEqual(self.player.property("clockMs"), 1500)
         self.factory.assert_called_once()
+
+    def test_appearance_controls_follow_renderer_and_ignore_recording_settings(self):
+        panel = self.win.findChild(QObject, "settingsDialog")
+        glass = panel.findChild(QQuickItem, "glassMode")
+        lite = panel.findChild(QQuickItem, "liteMode")
+        with patch.object(self.ws.editor, "saveSettings") as save:
+            panel.open()
+            self.wait_for(lambda: panel.property("opened"))
+            available = self.win.property("glassAvailable")
+            self.assertEqual(glass.isEnabled(), available)
+            self.assertEqual(glass.property("checked"), available)
+            self.assertEqual(lite.property("checked"), not available)
+            lite.clicked.emit()
+            self.assertFalse(self.win.property("glassEnabled"))
+            self.assertFalse(self.ws.preferences.glass)
+            self.assertTrue(lite.property("checked"))
+            self.ws.preferences.glass = True
+            self.assertEqual(self.win.property("glassEnabled"), available)
+            panel.close()
+            save.assert_not_called()
+        self.assertFalse(self.win.property("blocked"))
+
+    def test_all_seven_difficulties_fit_in_one_card_at_column_breakpoint(self):
+        self.win.resize(1280, 660)
+        row = dict(id="all", title="较长的歌曲名称" * 12, artist="A" * 90, chart_type="DX",
+                   difficulties=[dict(id=n, name=name, level="14.5") for n, name in DIFFICULTY_NAMES.items()])
+        self.ws.library.replace([row])
+        grid = self.win.findChild(QQuickItem, "library")
+
+        def first_card():
+            return next((item for item in grid.property("contentItem").childItems()
+                         if item.property("songKey") == "all"), None)
+
+        def badges(item):
+            for child in item.childItems():
+                if child.objectName().startswith("difficultyBadge"):
+                    yield child
+                yield from badges(child)
+
+        self.wait_for(first_card)
+        card = first_card()
+        self.wait_for(lambda: len(list(badges(card))) == len(DIFFICULTY_NAMES))
+        self.wait_for(lambda: len({b.mapToScene(QPointF()).x() for b in badges(card)}) == len(DIFFICULTY_NAMES))
+        edge = 0
+        for badge in badges(card):
+            top_left = badge.mapToItem(card, QPointF())
+            self.assertGreaterEqual(top_left.x(), edge)
+            self.assertGreaterEqual(badge.width(), 30)
+            edge = top_left.x() + badge.width()
+            self.assertLessEqual(top_left.y() + badge.height(), card.height())
+        self.assertLessEqual(edge, card.width())
 
     def test_rapid_seek_updates_clock_and_only_reloads_latest_target(self):
         self.load()

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     objectName: "exportDialog"
     parent: Overlay.overlay
@@ -16,8 +16,6 @@ Popup {
     readonly property bool completed: job.status === "completed"
     readonly property bool failed: job.status === "failed"
     readonly property int elapsed: job.elapsed || 0
-    background: Rectangle { color: "#151b25"; radius: 14; border.color: "#343d4b" }
-    Overlay.modal: Rectangle { color: "#9904070e" }
     contentItem: ColumnLayout {
         spacing: 18
         RowLayout {
@@ -32,12 +30,10 @@ Popup {
         }
         RowLayout {
             spacing: 14
-            Image {
+            Artwork {
                 visible: !!panel.job.cover
                 source: panel.job.cover || ""
                 Layout.preferredWidth: 58; Layout.preferredHeight: 58
-                sourceSize.width: 144; sourceSize.height: 144
-                fillMode: Image.PreserveAspectCrop
             }
             ColumnLayout {
                 spacing: 5
@@ -49,13 +45,13 @@ Popup {
                 Ink {
                     Layout.fillWidth: true
                     text: (panel.job.chartType || "") + "  " + (panel.job.difficultyName || "") + "   ·   1080p   ·   60 fps   ·   MP4"
-                    color: "#a3afc2"
+                    color: "#c5d5eb"
                 }
             }
             Ink {
                 visible: panel.running || panel.completed
                 text: "用时 " + Math.floor(panel.elapsed / 60) + ":" + String(panel.elapsed % 60).padStart(2, "0")
-                color: "#a3afc2"
+                color: "#c5d5eb"
             }
         }
         ColumnLayout {
@@ -69,20 +65,20 @@ Popup {
                 }
                 Ink {
                     text: Math.floor((panel.job.progress || 0) * 100) + "%"
-                    font.bold: true; color: "#65e6cc"
+                    font.bold: true; color: "#86e8ff"
                 }
             }
             Rectangle {
                 Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: "#323c4b"
                 Rectangle {
                     width: parent.width * (panel.job.progress || 0)
-                    height: parent.height; color: "#65e6cc"; radius: 3
+                    height: parent.height; color: "#86e8ff"; radius: 3
                 }
             }
             Ink {
                 Layout.fillWidth: true
                 text: "导出到 " + panel.job.outputDir
-                color: "#a3afc2"; elide: Text.ElideMiddle
+                color: "#c5d5eb"; elide: Text.ElideMiddle
             }
         }
         ScrollView {
@@ -97,7 +93,7 @@ Popup {
                 font.pixelSize: 13; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
                 padding: 12
                 onTextChanged: cursorPosition = 0
-                background: Rectangle { color: "#0c111b"; radius: 7 }
+                background: Rectangle { color: "#84051327"; radius: 10 }
             }
         }
         RowLayout {

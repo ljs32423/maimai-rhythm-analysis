@@ -12,20 +12,21 @@ Slider {
         width: control.availableWidth
         height: 4
         y: (control.height - height) / 2
-        color: "#3a4353"
+        color: "#55b8cce7"
         radius: 2
         Rectangle {
             width: parent.width * control.visualPosition
             height: parent.height
             radius: 2
-            color: "#65e6cc"
+            color: "#84e7ff"
         }
     }
     handle: Rectangle {
         x: control.leftPadding + control.availableWidth * control.visualPosition - width/2
         y: (control.height - height)/2
-        width: control.pressed || control.hovered ? 13 : 10
+        width: control.pressed || control.hovered ? 15 : 12
         height: width; radius: width/2
-        color: "#e0fff9"
+        color: "#ffffff"; border.color: "#aeeeff"
+        Behavior on width { NumberAnimation { duration: 120 } }
     }
 }

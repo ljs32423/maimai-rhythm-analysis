@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     objectName: "batchDialog"
     parent: Overlay.overlay
@@ -16,8 +16,8 @@ Popup {
     readonly property bool selecting: batchExport.mode === "selecting"
     readonly property bool running: batchExport.running
     readonly property var stats: batchExport.state
-    readonly property color muted: "#a3afc2"
-    readonly property color accent: "#65e6cc"
+    readonly property color muted: "#c5d5eb"
+    readonly property color accent: "#86e8ff"
     readonly property color error: "#ff92a2"
     readonly property var labels: ({waiting: "待导出", running: "导出中", completed: "已完成",
                                     skipped: "已跳过", cancelled: "已取消", failed: "失败"})
@@ -46,8 +46,6 @@ Popup {
     }
     readonly property int current: stats.current ?? -1
     onCurrentChanged: follow()
-    background: Rectangle { color: "#151b25"; radius: 14; border.color: "#343d4b" }
-    Overlay.modal: Rectangle { color: "#9904070e" }
     contentItem: ColumnLayout {
         spacing: 14
         RowLayout {
@@ -119,7 +117,7 @@ Popup {
         }
         Rectangle {
             Layout.fillWidth: true; Layout.fillHeight: true
-            color: "#0c111b"; radius: 10
+            color: "#84051327"; radius: 10
             ListView {
                 id: queue
                 objectName: "queueList"
@@ -136,7 +134,7 @@ Popup {
                     required property string taskStatus
                     required property string detail
                     width: queue.width - 8; height: 62
-                    radius: 7
+                    radius: 10
                     color: taskStatus === "running" ? "#163033"
                         : index === panel.failure ? "#3b212a" : index % 2 ? "#131a26" : "transparent"
                     RowLayout {

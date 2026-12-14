@@ -196,6 +196,8 @@ class DesktopTests(unittest.TestCase):
         for name, value in (("speed", 6.5), ("rate", .8), ("zoom", 1.3), ("viewerKeys", False)):
             player.setProperty(name, value)
         win.findChild(QQuickItem, "volume").setProperty("value", .4)
+        self.assertTrue(ws.preferences.glass)
+        ws.preferences.glass = False
         key = self.folder.name
         ws.preferences.toggleFavorite(key)
         ws.preferences.recordPlay(key)
@@ -211,6 +213,8 @@ class DesktopTests(unittest.TestCase):
         for name, value in (("speed", 6.5), ("rate", .8), ("zoom", 1.3), ("viewerKeys", False)):
             self.assertEqual(player.property(name), value)
         self.assertAlmostEqual(win.findChild(QQuickItem, "volume").property("value"), .4)
+        self.assertFalse(ws.preferences.glass)
+        self.assertFalse(win.property("glassEnabled"))
         self.assertEqual(ws.preferences.bookmarks(key, 5), [2])
         self.assertEqual(ws.preferences.bookmarks(key, 4), [])
         ws.scan()
@@ -222,6 +226,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ws.library.rowCount(), 0)
         other = Workspace(self.root / "另一曲库")
         self.addCleanup(other.close)
+        self.assertTrue(other.preferences.glass)
         self.assertEqual(other.preferences.played, [])
         self.assertEqual(other.preferences.bookmarks(key, 5), [])
         win.close()

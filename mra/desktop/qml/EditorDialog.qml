@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -14,8 +14,6 @@ Popup {
     padding: 24
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
-    background: Rectangle { color: "#151a24"; border.color: "#303743"; radius: 16 }
-    Overlay.modal: Rectangle { color: "#ab05080e" }
     palette.highlight: "#286054"
     palette.highlightedText: "#f1f4fa"
     palette.text: "#f1f4fa"
@@ -129,7 +127,7 @@ Popup {
 
     component Caption: Text {
         font.family: "Microsoft YaHei UI"
-        color: "#949fb3"
+        color: "#bbcee7"
         font.pixelSize: 13
         textFormat: Text.PlainText
     }
@@ -144,9 +142,9 @@ Popup {
         font.pixelSize: 16
         selectByMouse: true
         background: Rectangle {
-            color: "#10151e"
-            border.color: parent.activeFocus ? "#65e6cc" : "#303743"
-            radius: 7
+            color: "#84051327"
+            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
+            radius: 10
         }
     }
 
@@ -161,7 +159,7 @@ Popup {
                 elide: Text.ElideRight
                 text: panel.songTitle
             }
-            Caption { text: panel.difficultyLabel; color: "#65e6cc"; font.bold: true }
+            Caption { text: panel.difficultyLabel; color: "#86e8ff"; font.bold: true }
         }
         RowLayout {
             spacing: 8
@@ -245,9 +243,9 @@ Popup {
             visible: panel.tab === 1 && !!panel.revision
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#10151e"
+            color: "#84051327"
             radius: 9
-            border.color: sweep.activeFocus ? "#65e6cc" : "#303743"
+            border.color: sweep.activeFocus ? "#86e8ff" : "#419dbfe4"
             Item {
                 id: gutter
                 anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 6 }
@@ -296,7 +294,7 @@ Popup {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                color: panel.error ? "#ff979d" : panel.dirty ? "#f4c574" : "#65e6cc"
+                color: panel.error ? "#ff979d" : panel.dirty ? "#f4c574" : "#86e8ff"
                 text: panel.error || (panel.dirty ? "有未保存的修改" : panel.notice)
             }
             ActionButton { text: "关闭"; onClicked: panel.leave(-1) }
@@ -311,15 +309,13 @@ Popup {
 
     Shortcut { sequences: [StandardKey.Save]; enabled: panel.opened && !confirmDiscard.visible; onActivated: panel.save() }
     Shortcut { sequence: "Escape"; enabled: panel.opened && panel.dirty && !confirmDiscard.visible; onActivated: panel.leave(-1) }
-    Popup {
+    GlassPopup {
         id: confirmDiscard
         parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
         focus: true
         padding: 20
-        background: Rectangle { color: "#1d2330"; radius: 12; border.color: "#303743" }
-        Overlay.modal: Rectangle { color: "#9805080e" }
         contentItem: ColumnLayout {
             spacing: 18
             Caption { text: "放弃本次未保存的修改？"; color: "#f1f4fa"; font.pixelSize: 16 }

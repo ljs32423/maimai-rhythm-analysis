@@ -11,13 +11,18 @@ ApplicationWindow {
     minimumWidth: 1040
     minimumHeight: 660
     title: !showingLibrary && song.title ? song.title + " — 节奏解析" : "Maimai Rhythm Analysis"
-    color: "#000000"
+    color: "#0c1424"
     font.family: "Microsoft YaHei"
     font.pixelSize: 13
     property bool showingLibrary: true
     property bool forceExit: false
     property bool wasMax: false
     readonly property var song: desk.song
+    readonly property alias glassAvailable: backdrop.available
+    readonly property alias glassEnabled: backdrop.effects
+    readonly property alias glassTexture: backdrop.backgroundTexture
+    readonly property alias dialogTexture: backdrop.dialogTexture
+    function disableGlass() { backdrop.failed = true }
     readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible
                                     || queue.visible || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
@@ -90,6 +95,12 @@ ApplicationWindow {
         }
     }
 
+    GlassBackdrop {
+        id: backdrop
+        anchors.fill: parent
+        analyzing: !win.showingLibrary
+        panel: win.blocked || stage.menuOpen ? (win.showingLibrary ? catalog : stage.controlSurface) : null
+    }
     LibraryPage {
         id: catalog
         objectName: "catalog"
@@ -145,7 +156,7 @@ ApplicationWindow {
         }
     }
     EditorDialog { id: editorDialog; objectName: "editorDialog"; onSaved: desk.reload() }
-    SettingsDialog { id: settingsDialog; objectName: "settingsDialog" }
+    SettingsDialog { id: settingsDialog; objectName: "settingsDialog"; glassSupported: win.glassAvailable }
     ExportDialog {
         id: exports
         sameChart: stage.sameChart
@@ -192,13 +203,12 @@ ApplicationWindow {
             }
         }
     }
-    Popup {
+    GlassPopup {
         id: confirmOverwrite
         objectName: "confirmOverwrite"
         property url folder
         property string path
         anchors.centerIn: parent; padding: 22; width: 480; modal: true; focus: true
-        background: Rectangle { color: "#19202c"; radius: 12; border.color: "#364052" }
         contentItem: ColumnLayout {
             spacing: 16
             Ink { text: "已有同名视频，要覆盖吗？"; font.pixelSize: 16; font.bold: true }
@@ -227,10 +237,9 @@ ApplicationWindow {
             }
         }
     }
-    Popup {
+    GlassPopup {
         id: confirmQuit
         anchors.centerIn: parent; padding: 22; modal: true; focus: true
-        background: Rectangle { color: "#19202c"; radius: 12; border.color: "#364052" }
         contentItem: ColumnLayout {
             spacing: 20
             Ink { text: "导出还在进行中。要停止任务并退出吗？"; font.pixelSize: 15 }
@@ -240,14 +249,14 @@ ApplicationWindow {
             }
         }
     }
-    Rectangle {
+    GlassPane {
         // 分析页避开圆盘的原生窗口和正在编辑的节奏条。
         x: win.showingLibrary ? (parent.width - width) / 2 : parent.width - width - 40
         y: parent.height - (win.showingLibrary ? 82 : stage.stripModel.height + 58)
         visible: toastTimer.running
-        color: "#253e41"; border.color: "#3e716c"; radius: 9
+        tint: "#083243"; density: .85
         width: Math.min(win.showingLibrary ? parent.width - 60 : 380, toastLabel.implicitWidth + 36); height: 44
-        Ink { id: toastLabel; anchors.centerIn: parent; width: parent.width - 36; color: "#bcf9ea" }
+        Ink { id: toastLabel; anchors.centerIn: parent; width: parent.width - 36; color: "#d3fcff" }
         Timer { id: toastTimer; interval: 3600 }
     }
 }

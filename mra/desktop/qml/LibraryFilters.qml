@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     objectName: "libraryFilters"
     parent: Overlay.overlay
@@ -16,8 +16,6 @@ Popup {
     readonly property var charts: ["不限", "EASY", "BASIC", "ADVANCED", "EXPERT", "MASTER", "Re:MASTER", "UTOPIA"]
     readonly property bool validRange: (!levelMin.text || !levelMax.text || Number(levelMin.text) <= Number(levelMax.text))
                                       && (!bpmMin.text || !bpmMax.text || Number(bpmMin.text) <= Number(bpmMax.text))
-    background: Rectangle { color: "#151b25"; radius: 16; border.color: "#343d4b" }
-    Overlay.modal: Rectangle { color: "#9904070e" }
 
     function load(values) {
         typeBox.currentIndex = Math.max(0, types.indexOf(values.type))
@@ -63,8 +61,8 @@ Popup {
         color: "#edf2fa"; placeholderTextColor: "#778599"
         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}(\.[0-9]{1,2})?/ }
         background: Rectangle {
-            radius: 8; color: "#10151e"
-            border.color: parent.activeFocus ? "#49d7ff" : "#303743"
+            radius: 8; color: "#84051327"
+            border.color: parent.activeFocus ? "#84e7ff" : "#419dbfe4"
         }
     }
     component Choice: ComboBox {
@@ -74,7 +72,7 @@ Popup {
         leftPadding: 12
         palette.buttonText: "#edf2fa"; palette.text: "#edf2fa"
         palette.base: "#1e2836"; palette.window: "#1e2836"; palette.highlight: "#315268"
-        background: Rectangle { radius: 8; color: "#10151e"; border.color: "#303743" }
+        background: Rectangle { radius: 8; color: "#84051327"; border.color: "#419dbfe4" }
     }
     contentItem: ColumnLayout {
         spacing: 18

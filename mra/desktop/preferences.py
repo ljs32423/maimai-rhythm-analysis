@@ -38,6 +38,7 @@ class Preferences(QObject):
     warning = Signal(str)
     collectionChanged = Signal(str, str)
     bookmarksChanged = Signal()
+    appearanceChanged = Signal()
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -60,6 +61,7 @@ class Preferences(QObject):
         self.played = keys("played")[:100]
         self.imports = keys("imports")
         self._playback = _playback(data.get("playback"))
+        self._glass = data.get("glass", True) is not False
         bookmarks = data.get("bookmarks")
         self._marks = {}
         if isinstance(bookmarks, dict):
@@ -68,6 +70,17 @@ class Preferences(QObject):
 
     # 播放控件只在创建时读取一次，后续写回不打断滑块拖动。
     initialPlayback = Property("QVariantMap", lambda self: dict(self._playback), constant=True)
+
+    @Property(bool, notify=appearanceChanged)
+    def glass(self):
+        return self._glass
+
+    @glass.setter
+    def glass(self, enabled):
+        if self._glass != enabled:
+            self._glass = enabled
+            self._schedule()
+            self.appearanceChanged.emit()
 
     @Slot("QVariantMap")
     def updatePlayback(self, data):
@@ -123,7 +136,8 @@ class Preferences(QObject):
         if not self._dirty:
             return
         payload = json.dumps(dict(favorites=sorted(self.favorites), played=self.played,
-                                  imports=self.imports, playback=self._playback, bookmarks=self._marks),
+                                  imports=self.imports, playback=self._playback, bookmarks=self._marks,
+                                  glass=self._glass),
                              ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

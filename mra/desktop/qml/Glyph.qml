@@ -9,6 +9,11 @@ Item {
     implicitHeight: 18
     readonly property var paths: ({
         grid: "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
+        search: "M17 10.5 A6.8 6.8 0 1 1 3.4 10.5 A6.8 6.8 0 1 1 17 10.5 M15.3 15.4 L21 21",
+        recent: "M3 11 A9 9 0 1 1 5 18.2 M3 5 V11 H8 M12 7 V12 L15.5 14",
+        refresh: "M20 10 A8 8 0 0 0 5.2 7.5 M20 4 V10 H14 M4 14 A8 8 0 0 0 18.8 16.5 M4 20 V14 H10",
+        wave: "M2 10 V14 M7 6 V18 M12 3 V21 M17 8 V16 M22 10 V14",
+        return: "M20 12 H4 M11 5 L4 12 L11 19",
         star: "M12 2 L15 8.6 L22 9.4 L16.8 14.4 L18 21.4 L12 18 L6 21.4 L7.2 14.4 L2 9.4 L9 8.6 Z",
         favorite: "M12 2 L15 8.6 L22 9.4 L16.8 14.4 L18 21.4 L12 18 L6 21.4 L7.2 14.4 L2 9.4 L9 8.6 Z",
         filter: "M3 5 H21 L14 13 V19 L10 21 V13 Z",
@@ -19,6 +24,7 @@ Item {
         edit: "M4 16 L16 4 Q17 3 18 4 L20 6 Q21 7 20 8 L8 20 L3 21 Z M14 6 L18 10 M13 20 H21",
         expand: "M3 9 V4 H9 M15 4 H21 V9 M21 15 V20 H15 M9 20 H3 V15",
         minus: "M5 12 H19", plus: "M5 12 H19 M12 5 V19", close: "M6 6 L18 18 M18 6 L6 18",
+        pause: "M7 5H10V19H7Z M14 5H17V19H14Z",
         play: "M7 4 L20 12 L7 20 Z",
         back: "M5 5 V19 M19 5 L8 12 L19 19 Z", next: "M19 5 V19 M5 5 L16 12 L5 19 Z",
         volume: "M3 9 H7 L12 5 V19 L7 15 H3 Z M15 9 Q18 12 15 15 M18 6 Q24 12 18 18",
@@ -33,7 +39,7 @@ Item {
             strokeColor: icon.tint
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
-            fillColor: ["play","back","next","favorite"].includes(icon.symbol) ? icon.tint : "transparent"
+            fillColor: ["play","pause","back","next","favorite"].includes(icon.symbol) ? icon.tint : "transparent"
             PathSvg { path: icon.paths[icon.symbol] || "" }
         }
     }

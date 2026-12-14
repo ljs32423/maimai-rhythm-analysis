@@ -5,10 +5,10 @@ Button {
     id: control
     property string glyph: ""
     property string hint: ""
-    property color accent: "#65e6cc"
-    property color ink: highlighted ? "#0a2527" : checked ? accent : flat && !hovered ? "#a3afc2" : "#e8edf6"
+    property color accent: "#85e6ff"
+    property color ink: highlighted ? "#062337" : checked ? accent : flat && !hovered ? "#bfd0e7" : "#f3f8ff"
     property int iconSize: 17
-    property real rounding: 8
+    property real rounding: height / 2
     implicitWidth: text ? contentItem.implicitWidth + 28 : implicitHeight
     implicitHeight: 36
     leftPadding: 0
@@ -16,7 +16,10 @@ Button {
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
     font.pixelSize: 13
-    opacity: enabled ? 1 : .38
+    opacity: enabled ? 1 : .46
+    scale: down ? .965 : 1
+    Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
+    HoverHandler { cursorShape: Qt.PointingHandCursor }
     Accessible.name: text || hint
     ToolTip.visible: hint && hovered
     ToolTip.delay: 400
@@ -46,14 +49,22 @@ Button {
         }
     }
     background: Rectangle {
+        id: surface
         radius: control.rounding
-        color: control.highlighted ? (control.down ? Qt.darker(control.accent,1.2) :
-                                      control.hovered ? Qt.lighter(control.accent,1.12) : control.accent)
-              : control.checked ? Qt.alpha(control.accent,.12)
-              : control.down ? "#384352" : control.hovered ? "#2a3342"
-              : control.flat ? "transparent" : "#202734"
-        border.color: control.visualFocus ? "#e7f5ff" : control.checked ? Qt.alpha(control.accent,.38)
-                      : control.highlighted || control.flat ? "transparent" : "#323c4c"
-        Behavior on color { ColorAnimation { duration: 100 } }
+        property color base: control.highlighted ? (control.down ? Qt.darker(control.accent, 1.15)
+                                        : control.hovered ? Qt.lighter(control.accent, 1.1) : control.accent)
+                             : control.checked ? Qt.alpha(control.accent, control.hovered ? .25 : .16)
+                             : control.down ? "#3d9ebbe4" : control.hovered ? "#33d1e8ff"
+                             : control.flat ? "transparent" : "#17bddaff"
+        Behavior on base { ColorAnimation { duration: 110 } }
+        gradient: Gradient {
+            GradientStop { position: 0; color: control.highlighted ? Qt.lighter(surface.base, 1.18)
+                : Qt.tint(surface.base, control.flat ? "transparent" : "#0effffff") }
+            GradientStop { position: 1; color: surface.base }
+        }
+        border.color: control.visualFocus ? "#e7f5ff" : control.checked ? Qt.alpha(control.accent,.55)
+                      : control.highlighted ? "#a8ffffff" : control.flat ? "transparent"
+                      : control.hovered ? "#64d7eeff" : "#36d7eeff"
+        border.width: control.visualFocus ? 2 : 1
     }
 }

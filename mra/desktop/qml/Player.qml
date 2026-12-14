@@ -173,7 +173,7 @@ Item {
         videoOutput: video
         playbackRate: player.rate
         onErrorOccurred: (error, reason) => player.message("无法播放媒体：" + reason)
-        onPositionChanged: {
+        onPositionChanged: (position) => {
             if (player.nativeView) return
             // Qt 后端间歇发布音频位置。两次通知之间由帧时钟插值，两张图使用同一时间。
             if (player.awaitingAudio || !player.playing || Math.abs(position - player.clockMs) > 90) {
@@ -214,6 +214,7 @@ Item {
 
     readonly property bool menuOpen: options.visible || difficultyList.visible || versionsList.visible || controls.navigating
     readonly property bool editing: controls.editing
+    readonly property alias controlSurface: info
     readonly property var transport: player
     readonly property var stripModel: strip
     readonly property var clockSource: media
@@ -233,6 +234,7 @@ Item {
                 anchors.centerIn: parent
                 width: Math.min(parent.width, parent.height)
                 height: width
+                Rectangle { anchors.fill: parent; color: "black" }
                 Item {
                     objectName: "viewerViewport"
                     anchors.fill: parent
@@ -282,42 +284,46 @@ Item {
         Item {
             id: info
             anchors.right: parent.right
-            anchors.rightMargin: Math.min(56, Math.max(24, player.width * .04))
+            anchors.rightMargin: Math.min(48, Math.max(16, player.width * .02))
             width: Math.max(430, Math.min(820, player.width * .34))
             height: parent.height
-            readonly property real padding: Math.min(44, Math.max(24, player.width * .022))
-            readonly property bool compact: height < 580
+            readonly property real padding: Math.min(24, Math.max(10, player.width * .01))
+            readonly property bool compact: height < 640
 
-            // 桌面入口留在右栏上沿。全屏时只保留网页版原有的信息与控制。
-            RowLayout {
+            GlassPane {
+                id: toolbar
                 anchors.left: details.left; anchors.right: details.right
-                anchors.top: parent.top; anchors.topMargin: info.compact ? 5 : 13
+                anchors.top: parent.top; anchors.topMargin: info.compact ? 10 : 20
                 visible: !player.immersive
-                spacing: 1
-                ActionButton {
-                    objectName: "toLibrary"
-                    text: "歌曲库"; flat: true; glyph: "grid"; font.pixelSize: 12
-                    hint: "返回歌曲库  Esc"; onClicked: player.home()
-                }
-                Item { Layout.fillWidth: true }
-                ActionButton {
-                    objectName: "export"
-                    enabled: !desk.savingSweep
-                    readonly property bool ready: player.sameChart && desk.job.status === "completed"
-                    readonly property bool failed: player.sameChart && desk.job.status === "failed"
-                    text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
-                    flat: true; glyph: "download"; font.pixelSize: 12
-                    onClicked: player.showExport(!player.exporting && !ready && !failed)
-                }
-                ActionButton {
-                    objectName: "sourceButton"
-                    enabled: !desk.savingSweep
-                    text: "播放选项"; flat: true; glyph: "settings"; font.pixelSize: 12
-                    onClicked: options.open()
-                }
-                ActionButton {
-                    hint: "全屏  F11"; flat: true; glyph: "expand"
-                    onClicked: player.expand()
+                height: 48; radius: 24
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
+                    spacing: 1
+                    ActionButton {
+                        objectName: "toLibrary"
+                        text: "歌曲库"; flat: true; glyph: "grid"; font.pixelSize: 13
+                        hint: "返回歌曲库  Esc"; onClicked: player.home()
+                    }
+                    Item { Layout.fillWidth: true }
+                    ActionButton {
+                        objectName: "export"
+                        enabled: !desk.savingSweep
+                        readonly property bool ready: player.sameChart && desk.job.status === "completed"
+                        readonly property bool failed: player.sameChart && desk.job.status === "failed"
+                        text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
+                        flat: true; glyph: "download"; font.pixelSize: 13
+                        onClicked: player.showExport(!player.exporting && !ready && !failed)
+                    }
+                    ActionButton {
+                        objectName: "sourceButton"
+                        enabled: !desk.savingSweep
+                        text: "播放选项"; flat: true; glyph: "settings"; font.pixelSize: 13
+                        onClicked: options.open()
+                    }
+                    ActionButton {
+                        hint: "全屏  F11"; flat: true; glyph: "expand"
+                        onClicked: player.expand()
+                    }
                 }
             }
 
@@ -325,128 +331,146 @@ Item {
                 id: details
                 width: parent.width - info.padding * 2
                 anchors.centerIn: parent
-                Ink {
-                    id: title
+                anchors.verticalCenterOffset: toolbar.visible ? 26 : 0
+                spacing: info.compact ? 12 : 18
+                GlassPane {
                     width: parent.width
-                    text: player.song.title || ""
-                    font.pixelSize: Math.max(23, Math.min(36, player.width * .02))
-                    font.weight: Font.ExtraBold; color: "#f5f5f7"
-                    wrapMode: Text.Wrap
-                    maximumLineCount: info.compact ? 2 : Math.max(2, Math.floor((info.height - 450) / 48))
-                    ToolTip.visible: truncated && songHover.hovered
-                    ToolTip.text: text
-                    HoverHandler { id: songHover }
-                }
-                Item { width: 1; height: 7 }
-                Row {
-                    spacing: 10
-                    ActionButton {
-                        objectName: "switchVersion"
-                        height: 25
-                        implicitWidth: player.versions.length ? 66 : 45
-                        text: (player.song.chartType || "") + (player.versions.length ? "  ⇄" : "")
-                        font.pixelSize: 12; checked: true
-                        accent: player.song.chartType === "DX" ? "#ffb563" : "#78d6ff"
-                        hint: player.versions.length ? "切换同名歌曲的标准谱和 DX 谱" : "谱面类型"
-                        onClicked: {
-                            if (player.versions.length === 1) desk.select(player.versions[0].key, player.song.difficulty)
-                            else if (player.versions.length) versionsList.open()
+                    height: metadata.y + metadata.height + (info.compact ? 12 : 20)
+                    readonly property int inset: info.compact ? 16 : 22
+                    Artwork {
+                        id: jacket
+                        x: parent.inset; y: parent.inset
+                        width: info.compact ? 73 : 88; height: width
+                        source: player.song.cover || ""
+                    }
+                    Column {
+                        id: label
+                        anchors.left: jacket.right; anchors.leftMargin: 16
+                        anchors.right: parent.right; anchors.rightMargin: parent.inset
+                        y: jacket.y + Math.max(0, (jacket.height - height) / 2)
+                        spacing: info.compact ? 7 : 10
+                        Ink {
+                            width: parent.width
+                            text: player.song.title || ""
+                            font.pixelSize: info.compact ? 20 : Math.max(22, Math.min(32, player.width * .018))
+                            font.weight: Font.ExtraBold; color: "#ffffff"
+                            wrapMode: Text.Wrap; maximumLineCount: info.height >= 740 ? 3 : 2
+                            ToolTip.visible: truncated && songHover.hovered
+                            ToolTip.text: text
+                            HoverHandler { id: songHover }
                         }
-                        Popup {
-                            id: versionsList
-                            y: parent.height + 5; padding: 6
-                            background: Rectangle { color: "#11121a"; radius: 11; border.color: "#343745" }
-                            contentItem: Column {
-                                Repeater {
-                                    model: player.versions
-                                    ActionButton {
-                                        required property var modelData
-                                        text: modelData.type + "  " + modelData.key
-                                        onClicked: { versionsList.close(); desk.select(modelData.key, player.song.difficulty) }
+                        Row {
+                            spacing: 10
+                            ActionButton {
+                                objectName: "switchVersion"
+                                height: 25
+                                implicitWidth: player.versions.length ? 66 : 45
+                                text: (player.song.chartType || "") + (player.versions.length ? "  ⇄" : "")
+                                font.pixelSize: 12; checked: true
+                                accent: player.song.chartType === "DX" ? "#ffb563" : "#78d6ff"
+                                hint: player.versions.length ? "切换同名歌曲的标准谱和 DX 谱" : "谱面类型"
+                                onClicked: {
+                                    if (player.versions.length === 1) desk.select(player.versions[0].key, player.song.difficulty)
+                                    else if (player.versions.length) versionsList.open()
+                                }
+                                GlassPopup {
+                                    id: versionsList
+                                    y: parent.height + 5; padding: 6
+                                    contentItem: Column {
+                                        Repeater {
+                                            model: player.versions
+                                            ActionButton {
+                                                required property var modelData
+                                                text: modelData.type + "  " + modelData.key
+                                                onClicked: { versionsList.close(); desk.select(modelData.key, player.song.difficulty) }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-                    Row {
-                        id: difficulty
-                        objectName: "difficulty"
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-                        Ink {
-                            text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
-                            color: diffHover.hovered ? "#f1f4ff" : "#a9adb8"
-                            font.bold: true; font.letterSpacing: .52
-                        }
-                        Ink {
-                            visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
-                            color: "#949aaa"; text: "▾"
-                        }
-                        HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: difficultyList.open() }
-                        Popup {
-                            id: difficultyList
-                            objectName: "difficultyList"
-                            y: parent.height + 5
-                            padding: 5
-                            background: Rectangle { color: "#11121a"; border.color: "#343745"; radius: 11 }
-                            contentItem: Column {
-                                spacing: 3
-                                Repeater {
-                                    model: player.song.charts || []
-                                    ActionButton {
-                                        required property var modelData
-                                        width: 182; implicitHeight: 32; flat: true
-                                        text: modelData.name + "  " + modelData.level
-                                        checked: player.song.difficulty === modelData.number
-                                        accent: ["","#45c8ff","#9ade51","#ffd54f","#ff7d7d","#cf8bff","#f2ecff","#49d7ff"][modelData.number]
-                                        onClicked: {
-                                            difficultyList.close()
-                                            if (!checked) desk.select(player.song.key, modelData.number)
+                            Row {
+                                id: difficulty
+                                objectName: "difficulty"
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Ink {
+                                    text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
+                                    color: diffHover.hovered ? "#f1f4ff" : "#deeaff"
+                                    font.bold: true; font.pixelSize: 13
+                                }
+                                Ink {
+                                    visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
+                                    color: "#bfdbef"; text: "▾"
+                                }
+                                HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler { onTapped: difficultyList.open() }
+                                GlassPopup {
+                                    id: difficultyList
+                                    objectName: "difficultyList"
+                                    y: parent.height + 5
+                                    padding: 5
+                                    contentItem: Column {
+                                        spacing: 3
+                                        Repeater {
+                                            model: player.song.charts || []
+                                            ActionButton {
+                                                required property var modelData
+                                                width: 182; implicitHeight: 32; flat: true
+                                                text: modelData.name + "  " + modelData.level
+                                                checked: player.song.difficulty === modelData.number
+                                                accent: ["","#45c8ff","#9ade51","#ffd54f","#ff7d7d","#cf8bff","#f2ecff","#84e7ff"][modelData.number]
+                                                onClicked: {
+                                                    difficultyList.close()
+                                                    if (!checked) desk.select(player.song.key, modelData.number)
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                Item { width: 1; height: info.compact ? 12 : 18 }
-                Rectangle { width: parent.width; height: 1; color: "#1c1c1c" }
-                Item { width: 1; height: info.compact ? 8 : 12 }
-                Grid {
-                    id: metadata
-                    width: parent.width
-                    columns: 2; columnSpacing: 22
-                    Repeater {
-                        model: [
-                            ["艺术家", player.song.artist], ["谱师", player.song.designer],
-                            ["BPM 范围", player.song.bpmRange], ["谱面时长", player.song.chartDuration],
-                            ["分类", player.song.genre], ["版本", player.song.version]
-                        ]
-                        Item {
-                            required property var modelData
-                            width: (metadata.width - metadata.columnSpacing) / 2
-                            height: info.compact ? 46 : 54
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width; spacing: 3
-                                Ink {
-                                    text: modelData[0]; color: "#737786"; font.bold: true
-                                    font.pixelSize: 10; font.letterSpacing: .8
+                    Rectangle {
+                        id: rule
+                        x: parent.inset; width: parent.width - 2 * x
+                        y: Math.max(jacket.y + jacket.height, label.y + label.height) + (info.compact ? 12 : 20)
+                        height: 1; color: "#38c9e7ff"
+                    }
+                    Grid {
+                        id: metadata
+                        x: parent.inset; y: rule.y + (info.compact ? 4 : 8)
+                        width: parent.width - 2 * x
+                        columns: 2; columnSpacing: 22
+                        Repeater {
+                            model: [
+                                ["艺术家", player.song.artist], ["谱师", player.song.designer],
+                                ["BPM 范围", player.song.bpmRange], ["谱面时长", player.song.chartDuration],
+                                ["分类", player.song.genre], ["版本", player.song.version]
+                            ]
+                            Item {
+                                required property var modelData
+                                width: (metadata.width - metadata.columnSpacing) / 2
+                                height: info.compact ? 44 : 56
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width; spacing: 3
+                                    Ink {
+                                        text: modelData[0]; color: "#b4c9df"; font.bold: true
+                                        font.pixelSize: 11; font.letterSpacing: .5
+                                    }
+                                    Ink {
+                                        text: modelData[1] || "—"; color: "#f6faff"; font.bold: true; font.pixelSize: 14
+                                        width: parent.width
+                                        ToolTip.visible: truncated && detailHover.hovered
+                                        ToolTip.text: text
+                                        HoverHandler { id: detailHover }
+                                    }
                                 }
-                                Ink {
-                                    text: modelData[1] || "—"; color: "#e3e4ea"; font.bold: true
-                                    width: parent.width
-                                    ToolTip.visible: truncated && detailHover.hovered
-                                    ToolTip.text: text
-                                    HoverHandler { id: detailHover }
-                                }
+
                             }
-                            Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: "#131313" }
                         }
                     }
                 }
-                Item { width: 1; height: Math.max(14, Math.min(24, player.width * .014)) }
                 AnalysisControls {
                     id: controls
                     objectName: "analysisControls"
@@ -460,7 +484,7 @@ Item {
                 id: options
                 onVolumeChanged: player.remember()
                 x: info.padding
-                y: 50
+                y: toolbar.y + toolbar.height + 8
                 width: details.width
                 player: transport
                 audio: sound

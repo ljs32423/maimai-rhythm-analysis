@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     objectName: "navigationPopup"
     required property var player
@@ -10,11 +10,10 @@ Popup {
     readonly property int count: player.song.measureCount || 0
     focus: true; padding: 16
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    background: Rectangle { color: "#121621"; border.color: "#354052"; radius: 14 }
 
-    onOpened: {
+    onAboutToShow: {
         target.text = String(strip.measure)
-        target.forceActiveFocus()
+        target.focus = true
         target.selectAll()
     }
     onClosed: player.forceActiveFocus()
@@ -39,7 +38,7 @@ Popup {
         RowLayout {
             Ink { text: "小节定位"; font.pixelSize: 16; font.bold: true }
             Item { Layout.fillWidth: true }
-            Ink { text: "Shift + ← / →  前后小节"; color: "#99a7bc"; font.pixelSize: 12 }
+            Ink { text: "Shift + ← / →  前后小节"; color: "#b7cbe7"; font.pixelSize: 12 }
             ActionButton { glyph: "close"; hint: "关闭"; flat: true; implicitHeight: 28; onClicked: panel.close() }
         }
         RowLayout {
@@ -55,11 +54,11 @@ Popup {
                 validator: IntValidator { bottom: 1; top: Math.max(1, panel.count) }
                 onAccepted: if (acceptableInput) panel.go(Number(text))
                 background: Rectangle {
-                    color: "#090e16"; radius: 8
-                    border.color: !target.acceptableInput ? "#e47f88" : target.activeFocus ? "#49d7ff" : "#343e52"
+                    color: "#84051327"; radius: 8
+                    border.color: !target.acceptableInput ? "#e47f88" : target.activeFocus ? "#84e7ff" : "#343e52"
                 }
             }
-            Ink { text: "/  " + panel.count; color: "#a3afc2" }
+            Ink { text: "/  " + panel.count; color: "#c5d5eb" }
             ActionButton {
                 text: "跳转"; highlighted: true; enabled: target.acceptableInput
                 onClicked: panel.go(Number(target.text))
@@ -72,7 +71,7 @@ Popup {
             Jump { text: "上个扫键"; kind: "sweep"; direction: -1; hint: "Alt + ←" }
             Jump { text: "下个扫键"; kind: "sweep"; direction: 1; hint: "Alt + →" }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#283142" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#40a6bcd6" }
         RowLayout {
             Ink { text: "小节书签"; font.bold: true }
             Item { Layout.fillWidth: true }
@@ -109,7 +108,7 @@ Popup {
         }
         Ink {
             visible: !panel.player.bookmarks.length
-            color: "#99a7bc"; text: "按 Ctrl + B 标记当前小节，再点书签返回。"
+            color: "#b7cbe7"; text: "按 Ctrl + B 标记当前小节，再点书签返回。"
         }
     }
 }

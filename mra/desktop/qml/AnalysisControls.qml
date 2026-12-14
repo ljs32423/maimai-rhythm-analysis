@@ -3,8 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 与 make_html.py 的分析页共用布局断点、单位和数值范围。
-Rectangle {
+GlassPane {
     id: controls
     required property var player
     required property var strip
@@ -16,52 +15,29 @@ Rectangle {
     function openNavigation() {
         if (enabled && strip.ready && media.seekable) navigation.open()
     }
-    readonly property bool compact: player.width <= 700 || player.height <= 620
-    readonly property bool narrow: player.width <= 1400 || width < 420
-    readonly property int gap: compact ? 5 : 10
-    readonly property int padX: compact ? 9 : 13
-    readonly property int padY: compact ? 8 : 12
+    readonly property bool compact: player.height < 748
+    readonly property bool narrow: width < 455
+    readonly property int gap: compact ? 8 : 12
+    readonly property int padX: compact ? 14 : 18
+    readonly property int padY: compact ? 12 : 18
     readonly property real inner: width - 2 * padX
-    readonly property bool wrapSeek: inner < status.width + gap + (compact ? 190 : 250)
+    readonly property bool wrapSeek: inner < status.width + gap + 280
     implicitHeight: timing.y + timing.height + padY
-    radius: 14
-    color: "#9e070911"
-    border.color: "#247e88aa"
+    density: .59
     enabled: player.active && player.hasMedia && !(player.nativeView && player.exporting)
 
-    component ControlButton: Button {
-        id: button
-        required property string hint
-        width: controls.compact ? 24 : 26
+    component ControlButton: ActionButton {
+        width: controls.compact ? 34 : 38
         height: width
-        padding: 0
-        hoverEnabled: true
-        focusPolicy: Qt.TabFocus
+        iconSize: 18
         onPressed: controls.forceActiveFocus()
-        opacity: enabled ? 1 : 0.35
-        Accessible.name: hint
-        ToolTip.visible: hovered
-        ToolTip.delay: 450
-        ToolTip.text: hint
-        background: Rectangle {
-            radius: width / 2
-            color: button.hovered ? "#e62a2c3e" : "#b8141622"
-            border.color: button.visualFocus ? "#4fc3f7" : button.hovered ? "#b8787c90" : "#526e748c"
-        }
-        contentItem: Text {
-            text: button.text
-            color: "#f5ebedf4"
-            font.family: "Segoe UI Symbol"
-            font.pixelSize: 11
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
     }
 
     component Status: Rectangle {
         id: badge
         property bool meter: false
-        height: controls.compact ? 26 : 28
+        height: controls.compact ? 30 : 32
+        anchors.verticalCenter: parent.verticalCenter
         width: Math.max(content.width + (controls.compact ? 18 : 22),
                         meter ? (controls.compact ? 62 : 68) : (controls.compact ? 72 : 82))
         radius: height / 2
@@ -78,7 +54,7 @@ Rectangle {
             Text {
                 Layout.alignment: Qt.AlignBaseline
                 text: badge.meter ? "拍号" : "小节"
-                font.pixelSize: 9
+                font.pixelSize: 11
                 font.bold: true
                 color: "#e6e2e5f0"
             }
@@ -95,7 +71,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignBaseline
                 visible: !badge.meter
                 text: "/ " + (controls.player.song.measureCount || "—")
-                color: "#adbfc3d3"
+                color: "#bfd2e8"
                 font: number.font
             }
         }
@@ -106,8 +82,8 @@ Rectangle {
         readonly property bool hot: hover.hovered || dragging
         HoverHandler { id: hover }
         radius: height / 2
-        color: hot ? "#a30e0e18" : "#6b141622"
-        border.color: hot ? "#805c6074" : "#38666a7e"
+        color: hot ? "#99101f38" : "#6107152b"
+        border.color: hot ? "#77a8ddff" : "#3f9ec3e6"
     }
 
     component Track: Slider {
@@ -123,9 +99,9 @@ Rectangle {
         background: Rectangle {
             y: (track.height - height) / 2
             width: track.width
-            height: track.expanded ? 6 : 2
+            height: track.expanded ? 6 : 4
             radius: 3
-            color: "#526c7084"
+            color: "#55b8cce7"
             Behavior on height { NumberAnimation { duration: 150 } }
             Rectangle {
                 x: Math.min(track.visualPosition, track.origin) * parent.width
@@ -139,9 +115,10 @@ Rectangle {
             x: track.visualPosition * (track.width - width)
             y: (track.height - height) / 2
             width: 12; height: 12; radius: 6
-            color: "#f5f5f7"
-            border.color: "#11131a"
-            scale: track.expanded ? 1.08 : 1
+            color: "#ffffff"
+            border.color: Qt.lighter(track.accent, 1.2)
+            scale: track.expanded ? 1.22 : 1
+            Behavior on scale { NumberAnimation { duration: 120 } }
         }
     }
 
@@ -151,17 +128,17 @@ Rectangle {
         y: controls.padY
         spacing: controls.gap
         Row {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
+            spacing: 6
             ControlButton {
                 objectName: "play"
-                text: controls.player.playing ? "Ⅱ" : "▶"
+                glyph: controls.player.playing ? "pause" : "play"
+                highlighted: true
                 hint: controls.player.playing ? "暂停" : "播放"
                 onClicked: controls.player.toggle()
             }
             ControlButton {
                 objectName: "rewind"
-                text: "↺"
+                glyph: "recent"
                 hint: "回到开头"
                 enabled: controls.media.seekable
                 onClicked: {
@@ -182,8 +159,8 @@ Rectangle {
         ActionButton {
             objectName: "bookmark"
             anchors.verticalCenter: parent.verticalCenter
-            width: height; height: controls.compact ? 26 : 28; flat: true
-            glyph: "bookmark"; iconSize: 15
+            width: height; height: controls.compact ? 32 : 36; flat: true
+            glyph: "bookmark"; iconSize: 18
             checked: controls.player.marked; accent: "#ffcc62"
             enabled: controls.strip.ready
             hint: (checked ? "移除书签" : "标记当前小节") + "  Ctrl + B"
@@ -204,7 +181,7 @@ Rectangle {
         y: controls.wrapSeek ? status.y + status.height + controls.gap
                              : status.y + (status.height - height) / 2
         width: controls.width - x - controls.padX
-        height: controls.compact ? 20 : 24
+        height: controls.compact ? 30 : 34
         dragging: seek.pressed
         Track {
             id: seek
@@ -215,7 +192,7 @@ Rectangle {
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
-            accent: "#4fc3f7"
+            accent: "#84e7ff"
             expanded: seekBox.hot
             enabled: controls.media.seekable
             Accessible.name: "播放进度"
@@ -253,12 +230,12 @@ Rectangle {
             anchors.right: parent.right
             anchors.rightMargin: controls.compact ? 7 : 9
             anchors.verticalCenter: parent.verticalCenter
-            width: controls.compact ? 86 : 92
+            width: controls.compact ? 90 : 100
             text: controls.player.stamp(controls.player.position) + " / " + controls.player.stamp(controls.media.duration)
             horizontalAlignment: Text.AlignHCenter
             color: "#e6d6d9e3"
             font.family: "Consolas"
-            font.pixelSize: controls.compact ? 9 : 10
+            font.pixelSize: controls.compact ? 11 : 12
             font.bold: true
         }
     }
@@ -269,8 +246,8 @@ Rectangle {
         readonly property bool editing: spin.activeFocus
         readonly property int factor: delay ? 1 : 100
         readonly property string label: delay ? "微调延迟（毫秒）" : "播放倍速"
-        height: controls.compact ? 30 : 34
-        width: controls.narrow ? (controls.inner - timing.spacing) / 2 : delay ? 195 : 186
+        height: controls.compact ? 34 : 38
+        width: (controls.inner - timing.spacing) / 2
         dragging: slider.pressed
         function apply(number) {
             if (delay) controls.player.shift = number
@@ -283,7 +260,7 @@ Rectangle {
             spacing: controls.compact ? 5 : 6
             Text {
                 text: box.delay ? "延迟" : "倍速"
-                font.pixelSize: 10
+                font.pixelSize: 11
                 color: "#ebd6d9e3"
                 font.bold: true
             }
@@ -311,7 +288,7 @@ Rectangle {
             SpinBox {
                 id: spin
                 objectName: box.delay ? "delayInput" : "speedInput"
-                Layout.preferredWidth: (controls.narrow ? 50 : 58) - (box.delay ? 2 : 0)
+                Layout.preferredWidth: controls.narrow ? 53 : 58
                 Layout.preferredHeight: 24
                 padding: 1
                 rightPadding: 14
@@ -335,9 +312,9 @@ Rectangle {
                 contentItem: TextInput {
                     text: spin.displayText
                     font.family: "Consolas"
-                    font.pixelSize: 10
+                    font.pixelSize: 11
                     font.bold: true
-                    color: "#f2d6d9e3"
+                    color: "#ffffff"
                     selectByMouse: true
                     validator: spin.validator
                     // 确认输入后把焦点交回播放器，恢复空格和方向键快捷操作。
@@ -349,7 +326,7 @@ Rectangle {
                 }
                 background: Rectangle {
                     radius: 6
-                    color: "#ad080a12"
+                    color: "#90051b38"
                     border.color: spin.activeFocus ? slider.accent : "#6b6e748c"
                 }
                 up.indicator: Text {
@@ -370,7 +347,7 @@ Rectangle {
             Text {
                 visible: box.delay
                 text: "ms"
-                font.pixelSize: 10
+                font.pixelSize: 11
                 font.bold: true
                 color: "#b3d6d9e3"
             }

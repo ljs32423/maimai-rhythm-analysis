@@ -73,6 +73,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $pythonSource "python.exe") -PathTyp
         throw "构建嵌入式 Python 运行时失败，退出码 $LASTEXITCODE"
     }
 }
+# 离屏启动检查不绘制着色器，使用随包的 Qt 额外检查预编译文件。
+& (Join-Path $pythonSource "python.exe") -X utf8 (Join-Path $PSScriptRoot "build_shaders.py") --check
+if ($LASTEXITCODE -ne 0) {
+    throw "桌面着色器检查失败。请用 requirements-runtime.txt 指定的 PySide6 运行 python tools/build_shaders.py。"
+}
 if (Test-Path -LiteralPath $stageRoot) {
     # 暂存目录可重复构建，但递归清理前必须确认它仍位于本次发行目录内。
     $resolvedStage = [System.IO.Path]::GetFullPath($stageRoot)

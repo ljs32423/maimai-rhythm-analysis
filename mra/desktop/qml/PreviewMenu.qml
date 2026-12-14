@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Popup {
+GlassPopup {
     id: panel
     objectName: "playbackOptions"
     required property var player
@@ -11,13 +11,12 @@ Popup {
     padding: 15
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    background: Rectangle { color: "#11121a"; border.color: "#303342"; radius: 14 }
 
     component Choice: ActionButton {
         Layout.fillWidth: true
         font.pixelSize: 12
         implicitHeight: 32
-        accent: "#49d7ff"
+        accent: "#84e7ff"
     }
     component StepButton: ActionButton {
         flat: true
@@ -27,7 +26,7 @@ Popup {
     component Separator: Rectangle {
         Layout.fillWidth: true
         height: 1
-        color: "#272a38"
+        color: "#40a6bcd6"
     }
 
     contentItem: ColumnLayout {
@@ -38,7 +37,7 @@ Popup {
             Ink {
                 visible: player.nativeView
                 text: "MajdataViewX"
-                color: "#49d7ff"
+                color: "#84e7ff"
                 font.pixelSize: 12
             }
             Item { Layout.fillWidth: true }
