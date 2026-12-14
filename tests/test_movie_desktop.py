@@ -7,10 +7,11 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, QTimer, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
 
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
@@ -24,6 +25,8 @@ class MovieDesktopTests(unittest.TestCase):
     def setUpClass(cls):
         os.environ.setdefault("QT_QUICK_BACKEND", "software")
         cls.app = QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
+        cls.addClassCleanup(cls.app.setQuitOnLastWindowClosed, cls.app.quitOnLastWindowClosed())
+        cls.app.setQuitOnLastWindowClosed(False)
         QQuickStyle.setStyle("Basic")
 
     def setUp(self):
@@ -66,6 +69,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.win.close()
         self.engine.deleteLater()
         QCoreApplication.sendPostedEvents(self.engine, QEvent.DeferredDelete)
+        QCoreApplication.processEvents()
 
     def wait_for(self, predicate):
         loop = QEventLoop()
@@ -77,6 +81,10 @@ class MovieDesktopTests(unittest.TestCase):
         timeout.start()
         if not predicate():
             loop.exec()
+        check.stop()
+        timeout.stop()
+        check.timeout.disconnect()
+        timeout.timeout.disconnect()
         self.assertTrue(predicate(), f"等待操作超时 {self.ws.errorText} {self.ws.job}")
 
     def click(self, name, dialog=None):
@@ -110,6 +118,58 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertTrue(self.ws.live.ready)
         self.viewer.close.assert_not_called()
         self.submit.assert_not_called()
+
+    def test_select_multiple_difficulties_and_resume_preview_only_after_queue(self):
+        batch = self.ws.batch
+        batch._timer.setInterval(10)
+        self.ws.catalog.cache_path = self.root / "index.json"
+        self.win.home(False)
+        self.ws.scan()
+        self.wait_for(lambda: not self.ws.scanning)
+        grid = self.win.findChild(QQuickItem, "library")
+        header = grid.property("headerItem")
+        header.findChild(QQuickItem, "batchButton").clicked.emit()
+        self.assertEqual(batch.mode, "selecting")
+        card = next(c for c in grid.property("contentItem").childItems() if c.property("songKey"))
+        badge = next(c for c in self._children(card) if c.objectName() == "difficultyBadge4")
+        point = badge.mapToScene(QPointF(badge.width() / 2, badge.height() / 2))
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, point.toPoint())
+        self.assertEqual(batch.picked(self.folder.name), [4])
+        self.win.findChild(QQuickItem, "addResults").clicked.emit()
+        self.assertEqual(batch.picked(self.folder.name), [4, 5])
+        self.assertTrue(self.win.property("showingLibrary"))
+        self.win.findChild(QQuickItem, "showQueue").clicked.emit()
+        panel = self.win.findChild(QObject, "batchDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertTrue(panel.property("skipExisting"))
+        self.click("保留两份", panel)
+        self.assertFalse(panel.property("skipExisting"))
+        self.click("选择目录并导出", panel)
+        first = AnalysisJob("first", self.folder, 4, False, status="running", movie=True)
+        self.submit.side_effect = [first, self.job]
+        self.choose(self.output)
+        self.wait_for(lambda: self.submit.call_count == 1)
+        self.assertFalse(self.ws.live.ready)
+        self.assertFalse(self.ws.export(QUrl.fromLocalFile(str(self.output)), False))
+        self.click("后台导出", panel)
+        self.assertFalse(panel.property("visible"))
+        first.status = "failed"
+        first.error = "模拟失败"
+        self.wait_for(lambda: self.submit.call_count == 2)
+        self.assertFalse(self.ws.live.ready)
+        self.viewer.close.assert_called_once()
+        self.win.findChild(QQuickItem, "showQueue").clicked.emit()
+        self.job.status = "completed"
+        self.wait_for(lambda: not batch.running and self.ws.live.ready)
+        self.assertEqual(batch.state["failed"], 1)
+        self.assertEqual(batch.state["completed"], 1)
+        self.assertTrue(panel.findChild(QObject, "retryFailed").property("visible"))
+        self.assertEqual([c.args[1] for c in self.submit.call_args_list], [4, 5])
+
+    def _children(self, item):
+        for child in item.childItems():
+            yield child
+            yield from self._children(child)
 
     def test_movie_in_selected_directory_can_be_left_in_background_and_opened(self):
         player = self.win.findChild(QQuickItem, "player")

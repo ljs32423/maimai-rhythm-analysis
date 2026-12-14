@@ -11,6 +11,8 @@ Item {
     signal settings()
     signal browse()
     signal importRequested()
+    signal showQueue()
+    signal showExport()
 
     readonly property color line: "#2e8d97b5"
     readonly property color muted: "#98a0b7"
@@ -24,6 +26,8 @@ Item {
     property string collection: ""
     readonly property bool menuOpen: filters.visible
     readonly property bool restricted: !!collection || !!query || !!filters.summary
+    readonly property bool selecting: batchExport.mode === "selecting"
+    readonly property bool hasQueue: batchExport.running || batchExport.mode === "finished"
 
     function showCollection(name) {
         collection = name
@@ -51,7 +55,8 @@ Item {
     }
     function openSong(key) {
         grid.forceActiveFocus()
-        page.choose(key)
+        if (selecting) batchExport.toggle(key, 0)
+        else page.choose(key)
     }
 
     component Eyebrow: Ink {
@@ -134,6 +139,7 @@ Item {
             width: grid.cellWidth - 16
             height: grid.cellHeight - 16
             readonly property bool lit: hover.hovered || activeFocus
+            readonly property var picks: page.selecting && batchExport.count ? batchExport.picked(songKey) : []
             Accessible.role: Accessible.Button
             Accessible.name: songName + "  " + chartType + "  " + artistName
             Accessible.onPressAction: page.openSong(songKey)
@@ -169,7 +175,8 @@ Item {
                 }
                 Rectangle {
                     anchors.fill: parent; radius: 18
-                    border.color: card.lit ? "#7349d7ff" : page.line
+                    border.color: card.picks.length ? page.cyan : card.lit ? "#7349d7ff" : page.line
+                    border.width: card.picks.length ? 2 : 1
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
                         GradientStop { position: 0; color: "#f7080a10" }
@@ -223,17 +230,26 @@ Item {
                             model: card.badges
                             Rectangle {
                                 required property var modelData
+                                objectName: "difficultyBadge" + modelData.id
                                 readonly property color tint: page.colors[modelData.id] || page.cyan
+                                readonly property bool selected: card.picks.includes(modelData.id)
                                 width: tag.implicitWidth + (pills.compact ? 7 : 16)
                                 height: 25; radius: height / 2
-                                color: Qt.alpha(tint, .14)
+                                color: selected ? tint : Qt.alpha(tint, .14)
+                                border.color: page.selecting ? Qt.alpha(tint, .65) : "transparent"
                                 Ink {
                                     id: tag
                                     anchors.centerIn: parent
                                     text: modelData.name + " · " + modelData.level
-                                    color: parent.tint
+                                    color: parent.selected ? "#08101d" : parent.tint
                                     font.pixelSize: pills.compact ? 10 : 11
                                     font.weight: Font.ExtraBold
+                                }
+                                MouseArea {
+                                    enabled: page.selecting
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: batchExport.toggle(card.songKey, parent.modelData.id)
                                 }
                             }
                         }
@@ -259,7 +275,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: 8
         width: Math.max(1, Math.min(1496, parent.width - 32))
-        height: parent.height
+        height: parent.height - (selectionBar.visible ? selectionBar.height : 0)
         cellWidth: Math.floor(width / columns)
         cellHeight: 230
         model: songs
@@ -379,6 +395,18 @@ Item {
                     glyph: "filter"; text: "筛选"; checked: !!filters.summary
                     onClicked: filters.open()
                 }
+                ActionButton {
+                    objectName: "batchButton"
+                    glyph: "download"; accent: page.cyan
+                    checked: page.selecting || desk.exporting
+                    text: desk.exporting ? "导出中" : page.hasQueue ? "导出结果"
+                        : page.selecting ? "退出多选" : "批量导出"
+                    onClicked: {
+                        if (desk.exporting && !batchExport.running) page.showExport()
+                        else if (page.hasQueue) page.showQueue()
+                        else batchExport.selectMode(!page.selecting)
+                    }
+                }
             }
             Row {
                 visible: !!filters.summary
@@ -440,6 +468,58 @@ Item {
                         }
                     }
                 }
+            }
+        }
+    }
+    Rectangle {
+        id: selectionBar
+        anchors.bottom: parent.bottom
+        visible: page.selecting || batchExport.running
+        width: page.width; height: 76
+        color: "#151b28"
+        Rectangle { width: parent.width; height: 1; color: "#344258" }
+        RowLayout {
+            anchors.centerIn: parent
+            width: grid.width - 24; spacing: 10
+            ColumnLayout {
+                spacing: 4; Layout.fillWidth: true
+                Ink {
+                    Layout.fillWidth: true; font.bold: true; font.pixelSize: 15
+                    text: batchExport.running ? "批量导出   " + (batchExport.state.done || 0) + " / " + batchExport.count
+                        : "已选 " + batchExport.songCount + " 首歌曲  ·  " + batchExport.count + " 张谱面"
+                }
+                Ink {
+                    Layout.fillWidth: true; color: page.muted; font.pixelSize: 12
+                    text: batchExport.running ? (batchExport.state.stopping ? "正在停止…" : batchExport.state.step || "")
+                        : "点击卡片选择匹配难度（默认 MASTER），点击难度标签可多选。"
+                }
+            }
+            ActionButton {
+                visible: page.selecting; text: "清空"; flat: true
+                enabled: !!batchExport.count
+                onClicked: batchExport.clear()
+            }
+            ActionButton {
+                objectName: "addResults"
+                visible: page.selecting; text: "全选搜索结果"
+                enabled: !!songs.items.count && !desk.scanning
+                hint: "包含未展开的歌曲，每首选择一张匹配的谱面"
+                onClicked: batchExport.addResults()
+            }
+            ActionButton {
+                visible: page.selecting; text: "退出多选"
+                onClicked: batchExport.selectMode(false)
+            }
+            Ink {
+                visible: batchExport.running; color: page.cyan; font.bold: true
+                text: Math.floor(100 * (batchExport.state.progress || 0)) + "%"
+            }
+            ActionButton {
+                objectName: "showQueue"
+                text: batchExport.running ? "查看进度" : "确认队列"; highlighted: true
+                enabled: !!batchExport.count && (!desk.exporting || batchExport.running)
+                accent: page.cyan
+                onClicked: page.showQueue()
             }
         }
     }

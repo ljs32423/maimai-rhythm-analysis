@@ -17,6 +17,7 @@ from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT, chart_type
 from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
 from ..web_jobs import JobManager
+from .batch import BatchExport
 from .editor import edit_sweep_at, sweep_revision
 from .library import Library, file_url
 from .live import LiveViewer
@@ -125,6 +126,9 @@ class Workspace(QObject):
         self._jobs = JobManager(PROJECT_ROOT)
         self._job = self._pending = self._handoff = None
         self._snapshot, self._song = {}, {}
+        self.last_export_dir = None
+        self.batch = BatchExport(self)
+        self.batch.modeChanged.connect(self.jobChanged)
         self._key = self._error = ""
         self._import_status = ""
         self._scanning = self._loading = self._closed = False
@@ -148,7 +152,7 @@ class Workspace(QObject):
     selected = Property(str, lambda self: self._key, notify=stateChanged)
     song = Property("QVariantMap", lambda self: self._song, notify=songChanged)
     job = Property("QVariantMap", lambda self: self._snapshot, notify=jobChanged)
-    exporting = Property(bool, lambda self: self._snapshot.get("status") in ("queued", "running"),
+    exporting = Property(bool, lambda self: self.batch.running or self._snapshot.get("status") in ("queued", "running"),
                          notify=jobChanged)
 
     @Slot(str)
@@ -333,11 +337,10 @@ class Workspace(QObject):
 
     @Slot(result=QUrl)
     def exportFolder(self):
-        previous = self._snapshot.get("outputDir")
         movies = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
-        for directory in (previous, movies):
+        for directory in (self.last_export_dir, movies):
             if directory and Path(directory).is_dir():
-                return QUrl.fromLocalFile(directory)
+                return QUrl.fromLocalFile(str(directory))
         return QUrl.fromLocalFile(str(Path.home()))
 
     @Slot(QUrl, bool, result=bool)
@@ -358,6 +361,7 @@ class Workspace(QObject):
             self.overwriteRequested.emit(folder, str(target))
             return False
         # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
+        self.last_export_dir = directory
         self._job = None
         self._started = monotonic()
         self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName", "chartType")}
@@ -405,7 +409,7 @@ class Workspace(QObject):
 
     @Slot()
     def cancel(self):
-        if not self.exporting or self._snapshot.get("stopping"):
+        if self.batch.running or not self.exporting or self._snapshot.get("stopping"):
             return
         if self._job is None:
             self._timer.stop()
@@ -430,6 +434,8 @@ class Workspace(QObject):
         path = self.root
         if which == "output" and self._snapshot.get("moviePath"):
             path = Path(self._snapshot["moviePath"]).parent
+        elif which == "batch" and self.batch.state.get("outputDir"):
+            path = Path(self.batch.state["outputDir"])
         elif which == "song" and self._song:
             path = self.root / self._song["key"]
         if not path.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
@@ -441,6 +447,7 @@ class Workspace(QObject):
             self._closed = True
             self.preferences.flush()
             self._timer.stop()
+            self.batch.close()
             self.live.close()
             self._jobs.shutdown()
             self._pool.shutdown(wait=True, cancel_futures=True)

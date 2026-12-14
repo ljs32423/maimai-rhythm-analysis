@@ -19,7 +19,7 @@ ApplicationWindow {
     property bool wasMax: false
     readonly property var song: desk.song
     readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible
-                                    || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
+                                    || queue.visible || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
     function openSong(key) {
@@ -100,6 +100,8 @@ ApplicationWindow {
         onBrowse: { win.showingLibrary = false; stage.forceActiveFocus() }
         onSettings: settingsDialog.open()
         onImportRequested: importFolder.active = true
+        onShowQueue: queue.open()
+        onShowExport: exports.open()
     }
     Player {
         id: stage
@@ -113,7 +115,8 @@ ApplicationWindow {
         onSkip: step => win.skip(step)
         onEdit: tab => editorDialog.show(win.song.key,win.song.difficulty,win.song.title,tab)
         onShowExport: chooseFolder => {
-            if (chooseFolder) exportFolder.active = true
+            if (batchExport.running) queue.open()
+            else if (chooseFolder) exportFolder.choose(false)
             else exports.open()
         }
         onMessage: text => win.tell(text)
@@ -146,7 +149,11 @@ ApplicationWindow {
     ExportDialog {
         id: exports
         sameChart: stage.sameChart
-        onChooseFolder: exportFolder.active = true
+        onChooseFolder: exportFolder.choose(false)
+    }
+    BatchDialog {
+        id: queue
+        onChooseFolder: exportFolder.choose(true)
     }
     Loader {
         id: importFolder
@@ -168,16 +175,19 @@ ApplicationWindow {
     Loader {
         id: exportFolder
         active: false
+        property bool batchMode: false
+        function choose(batch) { batchMode = batch; active = true }
         onLoaded: item.open()
         sourceComponent: Dialogs.FolderDialog {
             objectName: "exportFolderDialog"
-            title: "选择视频导出目录"
+            title: exportFolder.batchMode ? "选择批量导出目录" : "选择视频导出目录"
             currentFolder: desk.exportFolder()
             acceptLabel: "导出到此目录"
             rejectLabel: "取消"
             onRejected: exportFolder.active = false
             onAccepted: {
-                if (desk.export(selectedFolder, false)) exports.open()
+                if (exportFolder.batchMode) batchExport.start(selectedFolder, queue.skipExisting)
+                else if (desk.export(selectedFolder, false)) exports.open()
                 exportFolder.active = false
             }
         }

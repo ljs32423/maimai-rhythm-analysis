@@ -35,6 +35,9 @@ class DesktopLiveTests(unittest.TestCase):
     def setUpClass(cls):
         os.environ.setdefault("QT_QUICK_BACKEND", "software")
         cls.app = QGuiApplication.instance() or QGuiApplication(["test", "-platform", "offscreen"])
+        # 各用例复用同一个应用。关闭上一扇窗口不应让下一个事件循环提前退出。
+        cls.addClassCleanup(cls.app.setQuitOnLastWindowClosed, cls.app.quitOnLastWindowClosed())
+        cls.app.setQuitOnLastWindowClosed(False)
         QQuickStyle.setStyle("Basic")
 
     def setUp(self):
@@ -105,9 +108,11 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertTrue(self.win.property("showingLibrary"))
         self.factory.assert_not_called()
         grid = self.win.findChild(QQuickItem, "library")
+
         def first_card():
             return next((item for item in grid.property("contentItem").childItems()
                          if item.property("songKey") == self.folder.name), None)
+
         self.wait_for(first_card)
         card = first_card()
         point = card.mapToScene(QPointF(card.width() / 2, card.height() / 2))
