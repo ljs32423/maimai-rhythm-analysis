@@ -1,4 +1,5 @@
 """离屏检查桌面成片入口。模拟录制进程及预览窗口，不使用真实端口。"""
+import gc
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,10 +67,14 @@ class MovieDesktopTests(unittest.TestCase):
         self.confirm = self.win.findChild(QObject, "confirmOverwrite")
 
     def dispose_window(self):
+        self.ws.close()
         self.win.close()
         self.engine.deleteLater()
         QCoreApplication.sendPostedEvents(self.engine, QEvent.DeferredDelete)
+        self.ws.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         QCoreApplication.processEvents()
+        gc.collect()
 
     def wait_for(self, predicate):
         loop = QEventLoop()
@@ -130,7 +135,13 @@ class MovieDesktopTests(unittest.TestCase):
         header = grid.property("headerItem")
         header.findChild(QQuickItem, "batchButton").clicked.emit()
         self.assertEqual(batch.mode, "selecting")
-        card = next(c for c in grid.property("contentItem").childItems() if c.property("songKey"))
+
+        def first_card():
+            return next((c for c in grid.property("contentItem").childItems()
+                         if c.property("songKey") == self.folder.name), None)
+
+        self.wait_for(first_card)
+        card = first_card()
         badge = next(c for c in self._children(card) if c.objectName() == "difficultyBadge4")
         point = badge.mapToScene(QPointF(badge.width() / 2, badge.height() / 2))
         QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, point.toPoint())

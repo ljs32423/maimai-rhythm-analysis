@@ -1,4 +1,5 @@
 """离屏加载桌面 QML 和曲库。仅模拟 Windows 预览进程与 DWM 窗口。"""
+import gc
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -80,10 +81,15 @@ class DesktopLiveTests(unittest.TestCase):
         return patcher.start()
 
     def dispose_window(self):
+        # 和桌面应用退出时相同，先停止后台会话，再销毁 QML 和上下文。
+        self.ws.close()
         self.win.close()
         self.engine.deleteLater()
         QCoreApplication.sendPostedEvents(self.engine, QEvent.DeferredDelete)
+        self.ws.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         QCoreApplication.processEvents()
+        gc.collect()
 
     def wait_for(self, condition):
         if condition():
