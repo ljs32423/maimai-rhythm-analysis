@@ -68,7 +68,7 @@ from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
 SVG_SCALE = 1.8
 # 播放器渲染器版本：写入 HTML 的 data-renderer-version 属性并计入缓存指纹。
 # 前端播放/滚动/分段拼接逻辑有结构性变化时手动递增，使旧页面与旧缓存一并失效。
-PLAYER_RENDERER_VERSION = 17
+PLAYER_RENDERER_VERSION = 18
 
 
 # 生成页面旁的本地服务器脚本：根目录覆盖同难度的 HTML 与媒体输出目录。
@@ -643,12 +643,22 @@ body {{
 }}
 /* 视频区 */
 .video-area {{
+    --preview-inset: clamp(4px, 0.5vw, 8px);
+    --info-inset: clamp(24px, 4vw, 56px);
+    --info-width: clamp(430px, 34vw, 820px);
+    --info-padding: clamp(24px, 2.2vw, 44px);
+    /* 两栏共用同一偏移。圆盘占满预览栏宽时，左侧没有多余空间。 */
+    --preview-width: calc(100vw - var(--preview-inset) - var(--info-width) - var(--info-inset));
+    --free-width: max(0px, var(--preview-width) - (100vh - var(--rhythm-height)));
+    --left-gap: calc(var(--preview-inset) + var(--free-width) / 2);
+    --right-gap: calc(var(--info-inset) + var(--info-padding));
+    right: clamp(0px, (var(--left-gap) - var(--right-gap)) / 2, 3vw);
     position: relative; width: 100vw; height: calc(100vh - var(--rhythm-height));
     min-height: 0;
-    padding-left: clamp(4px, 0.5vw, 8px);
-    padding-right: clamp(24px, 4vw, 56px);
+    padding-left: var(--preview-inset);
+    padding-right: var(--info-inset);
     background: #000;
-    display: grid; grid-template-columns: minmax(0, 1fr) clamp(430px, 34vw, 820px);
+    display: grid; grid-template-columns: minmax(0, 1fr) var(--info-width);
     overflow: hidden;
 }}
 .video-area::before {{
@@ -683,7 +693,7 @@ body {{
 .info-pane {{
     position: relative; z-index: 1; min-width: 0; min-height: 0;
     display: flex; flex-direction: column; justify-content: center;
-    padding: clamp(24px, 2.2vw, 44px);
+    padding: var(--info-padding);
     background: transparent;
 }}
 .song-meta {{
@@ -1071,7 +1081,8 @@ body {{
 }}
 @media (max-width: 700px), (max-height: 620px) {{
     :root {{ --play-position: 20%; }}
-    .info-pane {{ padding: 18px; justify-content: safe center; overflow-y: auto; }}
+    .video-area {{ --info-padding: 18px; }}
+    .info-pane {{ justify-content: safe center; overflow-y: auto; }}
     .song-meta {{ padding-bottom: 12px; }}
     .song-title {{ font-size: 18px; }}
     .song-difficulty {{ font-size: 11px; }}
@@ -1097,6 +1108,7 @@ body {{
 /* 窄屏将信息移到预览下方，圆形直径取预览栏的短边。 */
 @media (max-width: 700px) and (min-height: 540px), (max-width: 500px) {{
     .video-area {{
+        right: 0;
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: minmax(140px, 1fr) max-content;
         padding-inline: 8px;

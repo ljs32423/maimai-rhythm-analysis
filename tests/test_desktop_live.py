@@ -203,6 +203,34 @@ class DesktopLiveTests(unittest.TestCase):
         self.thumbnail.show.assert_called()
         self.assertEqual(self.thumbnail.show.call_args.args[2:], expected)
 
+    def test_preview_and_controls_shift_together_without_moving_the_strip(self):
+        self.win.resize(1440, 810)
+        self.load()
+        controls = self.win.findChild(QQuickItem, "analysisControls")
+        strip = self.win.findChild(QQuickItem, "strip")
+        for width, height in ((1440, 810), (1420, 930), (1040, 660), (1040, 930), (1920, 810)):
+            with self.subTest(width=width, height=height):
+                self.win.resize(width, height)
+                QCoreApplication.processEvents()
+                left = self.viewport.mapToScene(QPointF()).x()
+                card = controls.mapToScene(QPointF()).x()
+                right = width - card - controls.width()
+                self.assertGreaterEqual(left, 4)
+                self.assertGreater(card, left + self.viewport.width())
+                self.assertEqual(strip.mapToScene(QPointF()).x(), 0)
+                self.assertEqual(strip.width(), width)
+                if width == 1440:
+                    # 1440 × 810 的原始圆盘与卡片分别从 x=132 和 x=937 开始。
+                    self.assertAlmostEqual(left, 89, delta=1)
+                    self.assertAlmostEqual(card, 894, delta=1)
+                    self.assertEqual(self.viewport.width(), 664)
+                elif width == 1420:
+                    self.assertAlmostEqual(left, right, delta=2)
+                elif width == 1040:
+                    self.assertAlmostEqual(right, 31, delta=1)
+                else:
+                    self.assertAlmostEqual(right, width * .06, delta=1)
+
     def test_strip_height_drag_reset_and_rate_do_not_move_the_clock(self):
         self.win.resize(1440, 810)
         self.load()

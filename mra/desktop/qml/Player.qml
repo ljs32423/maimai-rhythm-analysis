@@ -223,15 +223,26 @@ Item {
 
     // 两条播放路径共用内接圆的边界。实时预览的四角由 DWM 在 Qt 场景上方裁切。
     Item {
+        id: analysis
         width: parent.width
         height: parent.height - strip.height
+        readonly property real panelMargin: Math.min(48, Math.max(16, width * .02))
+        // 用移动前的圆盘和卡片外沿计算留白差。两栏等量左移，窄窗口保留原位。
+        readonly property int leftShift: {
+            const left = preview.x + Math.max(0, preview.width - height) / 2
+            const right = panelMargin + info.padding
+            return Math.round(Math.max(0, Math.min(width * .03, (left - right) / 2)))
+        }
         Item {
+            id: preview
             anchors.left: parent.left
             anchors.leftMargin: Math.max(4, Math.min(8, player.width * .005))
-            anchors.right: info.left
+            anchors.right: parent.right
+            anchors.rightMargin: info.width + analysis.panelMargin
             height: parent.height
             Item {
                 anchors.centerIn: parent
+                anchors.horizontalCenterOffset: -analysis.leftShift
                 width: Math.min(parent.width, parent.height)
                 height: width
                 Rectangle { anchors.fill: parent; color: "black" }
@@ -288,7 +299,7 @@ Item {
         Item {
             id: info
             anchors.right: parent.right
-            anchors.rightMargin: Math.min(48, Math.max(16, player.width * .02))
+            anchors.rightMargin: analysis.panelMargin + analysis.leftShift
             width: Math.max(430, Math.min(820, player.width * .34))
             height: parent.height
             readonly property real padding: Math.min(24, Math.max(10, player.width * .01))
