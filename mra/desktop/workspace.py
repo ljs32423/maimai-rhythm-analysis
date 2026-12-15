@@ -13,7 +13,8 @@ from PySide6.QtGui import QDesktopServices
 
 from ..analysis_layout import DIFFICULTY_COLORS, analysis_layout, chart_details
 from ..difficulty import (DIFFICULTY_NAMES, default_target_difficulties, difficulty_name,
-                          find_preview_video, meter_file_path, movie_path, sweep_json_path, sweep_source_path)
+                          find_preview_video, meter_file_path, movie_cover_paths, movie_path,
+                          sweep_json_path, sweep_source_path)
 from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT
 from ..strip_sizing import export_height
@@ -90,10 +91,16 @@ def _prepare_chart(root, key, difficulty, stamp):
     return info, manifest, scene
 
 
+def _cover_urls(paths):
+    return {ratio: file_url(Path(path)) for ratio, path in paths.items()}
+
+
 class Workspace(QObject):
     stateChanged = Signal()
     songChanged = Signal()
     jobChanged = Signal()
+    coverJobChanged = Signal()
+    _coversReady = Signal(object, str)
     notice = Signal(str)
     importChanged = Signal()
     imported = Signal(str)
@@ -119,7 +126,7 @@ class Workspace(QObject):
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="desktop")
         self._jobs = JobManager(PROJECT_ROOT)
         self._job = self._pending = self._handoff = None
-        self._snapshot, self._song = {}, {}
+        self._snapshot, self._cover_job, self._song = {}, {}, {}
         self.last_export_dir = None
         self.batch = BatchExport(self)
         self.batch.modeChanged.connect(self.jobChanged)
@@ -137,6 +144,7 @@ class Workspace(QObject):
         self._catalogReady.connect(self._catalog)
         self._chartReady.connect(self._chart)
         self._sweepReady.connect(self._finish_sweep)
+        self._coversReady.connect(self._finish_covers)
         self._importProgress.connect(self._set_import_status)
         self._importReady.connect(self._finish_import)
 
@@ -149,6 +157,7 @@ class Workspace(QObject):
     selected = Property(str, lambda self: self._key, notify=stateChanged)
     song = Property("QVariantMap", lambda self: self._song, notify=songChanged)
     job = Property("QVariantMap", lambda self: self._snapshot, notify=jobChanged)
+    coverJob = Property("QVariantMap", lambda self: self._cover_job, notify=coverJobChanged)
     exporting = Property(bool, lambda self: self.batch.running or self._snapshot.get("status") in ("queued", "running"),
                          notify=jobChanged)
 
@@ -412,6 +421,44 @@ class Workspace(QObject):
                 return QUrl.fromLocalFile(str(directory))
         return QUrl.fromLocalFile(str(Path.home()))
 
+    @Slot(QUrl, result=bool)
+    def exportCovers(self, folder: QUrl):
+        """后台补封面。保留上次成片的查看入口，也无需让出播放器。"""
+        if (self._closed or self.exporting or self._loading or self._saving_sweep or not self._song
+                or self._cover_job.get("status") == "running"):
+            return False
+        directory = Path(folder.toLocalFile())
+        if not directory.is_absolute() or not directory.is_dir():
+            self.notice.emit("封面保存目录不可用，请重新选择")
+            return False
+        key, difficulty = self._song["key"], self._song["difficulty"]
+        self.last_export_dir = directory
+        self._cover_job = {name: self._song[name] for name in ("title", "cover", "difficultyName", "chartType")}
+        self._cover_job.update(status="running", outputDir=str(directory))
+        self.coverJobChanged.emit()
+
+        def run():
+            try:
+                from ..export_movie import export_covers
+                source = _safe_song(self.root, quote(key, safe=""))
+                paths = export_covers(source, difficulty, directory, keep_both=True)
+            except Exception as exc:
+                self._coversReady.emit({}, str(exc))
+            else:
+                self._coversReady.emit({key: str(path) for key, path in paths.items()}, "")
+
+        self._pool.submit(run)
+        return True
+
+    @Slot(object, str)
+    def _finish_covers(self, paths, error):
+        if self._closed:
+            return
+        self._cover_job.update(status="failed" if error else "completed", error=error,
+                               coverPaths=paths, coverUrls=_cover_urls(paths))
+        self.coverJobChanged.emit()
+        self.notice.emit(f'{self._cover_job["title"]} · ' + ("封面导出失败" if error else "已导出两张封面"))
+
     @Slot(QUrl, bool, result=bool)
     @Slot(QUrl, bool, bool, result=bool)
     def export(self, folder: QUrl, overwrite: bool, keep_both: bool = False):
@@ -423,11 +470,13 @@ class Workspace(QObject):
             return False
         target = movie_path(self.root / self._song["key"], self._song["difficulty"],
                             self._song["title"], output_dir=directory, kind=self._song["chartType"])
-        if target.is_dir():
+        outputs = (target, *movie_cover_paths(target).values())
+        if any(path.is_dir() for path in outputs) and not keep_both:
             self.notice.emit("目录中已有同名文件夹，请选择其他导出目录")
             return False
-        if target.exists() and not overwrite and not keep_both:
-            self.overwriteRequested.emit(folder, str(target))
+        existing = next((path for path in outputs if path.exists()), None)
+        if existing and not overwrite and not keep_both:
+            self.overwriteRequested.emit(folder, str(existing))
             return False
         # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
         self.last_export_dir = directory
@@ -469,6 +518,7 @@ class Workspace(QObject):
         snapshot["elapsed"] = int(monotonic() - self._started)
         snapshot["stopping"] = self._snapshot.get("stopping", False)
         snapshot["logs"] = snapshot["logs"][-80:]
+        snapshot["coverUrls"] = _cover_urls(snapshot.get("coverPaths", {}))
         if snapshot == self._snapshot:
             return
         self._snapshot = snapshot
@@ -476,7 +526,9 @@ class Workspace(QObject):
             self._timer.stop()
         self.jobChanged.emit()
         if snapshot["status"] == "completed":
-            self.notice.emit(f'{snapshot["title"]} · 节奏解析视频已导出')
+            result = ("视频已导出，请检查封面" if snapshot.get("coverWarning") else
+                      "视频和两张封面已导出" if snapshot["coverUrls"] else "节奏解析视频已导出")
+            self.notice.emit(f'{snapshot["title"]} · {result}')
         elif snapshot["status"] == "failed":
             self.notice.emit("视频导出失败，请查看详情")
 
@@ -503,10 +555,24 @@ class Workspace(QObject):
             self.notice.emit("无法播放视频，请打开输出目录")
 
     @Slot(str)
+    @Slot(str, bool)
+    def openCover(self, ratio, covers_only=False):
+        job = self._cover_job if covers_only else self._snapshot
+        if job.get("status") != "completed":
+            return
+        path = Path(job.get("coverPaths", {}).get(ratio, ""))
+        if not path.is_file() or path.suffix.lower() != ".jpg":
+            self.notice.emit("未找到这张封面，请检查导出目录")
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.notice.emit("无法打开封面，请打开导出目录")
+
+    @Slot(str)
     def openFolder(self, which):
         path = self.root
         if which == "output" and self._snapshot.get("moviePath"):
             path = Path(self._snapshot["moviePath"]).parent
+        elif which == "covers" and self._cover_job.get("outputDir"):
+            path = Path(self._cover_job["outputDir"])
         elif which == "batch" and self.batch.state.get("outputDir"):
             path = Path(self.batch.state["outputDir"])
         elif which == "song" and self._song:

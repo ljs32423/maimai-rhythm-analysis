@@ -55,6 +55,15 @@ class ViewerClockTests(unittest.TestCase):
         self.assertIsNone(clock_ms(timestamp("0:60.0000")))
         self.assertIsNone(clock_ms(timestamp("0.22.5549")))
 
+    def test_bright_effect_widens_the_edge_of_the_time_display(self):
+        image = timestamp("0:34.0291")
+        # 左侧数字 0 本来 16 列宽。特效使右边缘在原阈值下变成第 17 列。
+        pixels = np.frombuffer(image.bits(), np.uint8).reshape(27, -1)
+        pixels[9:13, 33] = 170
+        self.assertAlmostEqual(clock_ms(image), 34029.1)
+        pixels[9:13, 33] = 255
+        self.assertIsNone(clock_ms(image))
+
     def test_no_advance_in_buffer_period_at_any_rate(self):
         for rate in (.5, 1., 1.5, 2.):
             running = ViewerClock(4000).play(1., rate)

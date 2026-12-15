@@ -136,6 +136,24 @@ class BatchExportTests(unittest.TestCase):
         self.assertTrue(self.jobs[1].output_name.endswith(" (2).mp4"))
         self.assertTrue(self.jobs[1].keep_both)
 
+    def test_failed_cover_warns_without_repeating_a_successful_recording(self):
+        self.q.addResults()
+        self.start()
+        self.jobs[-1].cover_warning = "封面被占用"
+        self.complete()
+        self.assertIn("封面被占用", self.q.data(self.q.index(0), 260))
+        self.complete("failed")
+        self.complete()
+        self.assertEqual(self.q.state["completed"], 2)
+        self.assertEqual(self.q.state["coverWarnings"], 1)
+        self.q.retry("failed")
+        self.q._checking.result(timeout=3)
+        self.q._poll()
+        self.complete()
+        self.assertEqual(self.q.state["completed"], 3)
+        self.assertEqual(self.q.state["coverWarnings"], 1)
+        self.assertEqual(len(self.jobs), 4)
+
     def test_stop_does_not_start_next_and_resume_preserves_success(self):
         self.q.addResults()
         self.start()

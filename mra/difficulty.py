@@ -42,6 +42,7 @@ DIFFICULTY_FILE_STEMS = {
 DEFAULT_ANALYSIS_DIFFICULTIES = (5, 6)
 # 每首歌曲产物根目录名（位于歌曲目录之下，其下再按难度划分）。
 OUTPUTS_DIR = "outputs"
+MOVIE_COVER_SIZES = {"16x9": (1920, 1080), "4x3": (1440, 1080)}
 
 
 def difficulty_name(difficulty_id: int) -> str:
@@ -103,6 +104,11 @@ def movie_path(song_dir: str | Path, difficulty: int, title: str,
     if output_dir is not None:
         return Path(output_dir) / name
     return difficulty_output_path(song_dir, difficulty, "movie", name)
+
+
+def movie_cover_paths(movie: Path) -> dict[str, Path]:
+    """封面跟随最终成片的文件名，包括同名版本和「保留两份」产生的编号。"""
+    return {ratio: movie.with_name(f"{movie.stem}_封面_{ratio}.jpg") for ratio in MOVIE_COVER_SIZES}
 
 
 def offset_file_path(song_dir: str | Path, difficulty_id: int) -> Path:

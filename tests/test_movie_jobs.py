@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from mra import movie_job
 from mra import export_movie as composer
+from mra.difficulty import movie_cover_paths
 from mra.movie_capture import _regulate_playback, _resample, live_frames
 from mra.web_jobs import JobManager
 
@@ -67,6 +68,28 @@ class MovieQueueTests(unittest.TestCase):
         self.assertEqual(list(self.output.iterdir()), [target])
         self.assertFalse((self.song / "outputs").exists())
 
+    def test_only_report_verified_covers_for_the_published_movie(self):
+        self.output.mkdir()
+        target = self.output / "解析视频 (2).mp4"
+        target.write_bytes(b"movie")
+        images = movie_cover_paths(target)
+        for path in images.values():
+            path.write_bytes(b"image")
+        paths = {key: str(path) for key, path in images.items()}
+        with patch("mra.web_jobs.subprocess.Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            for missing in (False, True):
+                if missing:
+                    images["4x3"].unlink()
+                popen.return_value.stdout = [
+                    json.dumps({"event": "completed", "moviePath": str(target), "coverPaths": paths})]
+                job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output)
+                job.future.result(timeout=5)
+                data = job.to_dict()
+                self.assertEqual(data["status"], "completed")
+                self.assertEqual(data["coverPaths"], {"16x9": paths["16x9"]} if missing else paths)
+                self.assertEqual(bool(data["coverWarning"]), missing)
+
     def test_missing_result_is_not_reported_as_completed(self):
         with patch("mra.web_jobs.subprocess.Popen") as popen:
             popen.return_value.stdout = []
@@ -102,6 +125,7 @@ class MovieQueueTests(unittest.TestCase):
         stop.assert_called_once_with(process)
         self.assertEqual(job.status, "cancelled")
         self.assertIsNone(job.to_dict()["moviePath"])
+        self.assertEqual(job.to_dict()["coverPaths"], {})
         self.assertFalse(work.exists())
         self.assertEqual(list(self.output.iterdir()), [])
         self.assertFalse((self.song / "outputs").exists())
@@ -140,7 +164,7 @@ class MovieSourceTests(unittest.TestCase):
         cached.write_bytes(b"old")
         movie = self.song / "成片.mp4"
 
-        def direct(folder, difficulty, progress, output_dir):
+        def direct(folder, difficulty, progress, output_dir, on_cover_warning):
             self.assertEqual((folder, difficulty), (self.song, 5))
             self.assertIsNone(output_dir)
             progress(.5, "正在录制解析界面")
@@ -155,7 +179,8 @@ class MovieSourceTests(unittest.TestCase):
         record.assert_not_called()
         self.assertEqual(cached.read_bytes(), b"old")
         emit.assert_any_call("progress", value=.5, step="正在录制解析界面")
-        emit.assert_called_with("completed", moviePath=str(movie))
+        emit.assert_called_with("completed", moviePath=str(movie),
+                                coverPaths={k: str(v) for k, v in movie_cover_paths(movie).items()})
 
     def test_backend_passes_selected_directory_to_exporter(self):
         output = self.song / "投稿 #2"
@@ -167,7 +192,22 @@ class MovieSourceTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(export.call_args.kwargs["output_dir"], output)
         self.assertEqual(export.call_args.kwargs["strip_zoom"], 1.625)
-        emit.assert_called_once_with("completed", moviePath=str(movie))
+        emit.assert_called_once_with("completed", moviePath=str(movie),
+                                     coverPaths={k: str(v) for k, v in movie_cover_paths(movie).items()})
+
+    def test_warning_does_not_report_old_cover_as_a_new_one(self):
+        movie = self.song / "成片.mp4"
+        movie_cover_paths(movie)["16x9"].write_bytes(b"previous")
+
+        def direct(*args, on_cover_warning, **kwargs):
+            on_cover_warning("图片被占用")
+            return movie
+
+        with patch.object(movie_job, "export_movie", side_effect=direct), \
+                patch.object(movie_job, "emit") as emit:
+            code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5"])
+        self.assertEqual(code, 0)
+        emit.assert_called_once_with("completed", moviePath=str(movie), coverWarning="图片被占用")
 
     def test_nearest_source_frame_uses_audio_time_and_rejects_stalls(self):
         frames = iter([(0., 0), (.015, 1), (.024, 2), (.051, 3), (.067, 4)])

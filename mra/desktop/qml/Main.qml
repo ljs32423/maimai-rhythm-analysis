@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property alias glassEnabled: backdrop.effects
     readonly property alias dialogTexture: backdrop.dialogTexture
     function disableGlass() { backdrop.failed = true }
-    readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible
+    readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible || covers.visible
                                     || queue.visible || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
@@ -124,6 +124,7 @@ ApplicationWindow {
         onHome: win.home(false)
         onSkip: step => win.skip(step)
         onEditMeter: editorDialog.show(win.song.key, win.song.difficulty, win.song.title)
+        onExportCovers: exportFolder.choose(false, true)
         onShowExport: chooseFolder => {
             if (batchExport.running) queue.open()
             else if (chooseFolder) exportFolder.choose(false)
@@ -161,6 +162,11 @@ ApplicationWindow {
         sameChart: stage.sameChart
         onChooseFolder: exportFolder.choose(false)
     }
+    ExportDialog {
+        id: covers
+        coversOnly: true
+        sameChart: false
+    }
     BatchDialog {
         id: queue
         onChooseFolder: exportFolder.choose(true)
@@ -186,17 +192,22 @@ ApplicationWindow {
         id: exportFolder
         active: false
         property bool batchMode: false
-        function choose(batch) { batchMode = batch; active = true }
+        property bool coversOnly: false
+        function choose(batch, images = false) { batchMode = batch; coversOnly = images; active = true }
         onLoaded: item.open()
         sourceComponent: Dialogs.FolderDialog {
             objectName: "exportFolderDialog"
-            title: exportFolder.batchMode ? "选择批量导出目录" : "选择视频导出目录"
+            title: exportFolder.batchMode ? "选择批量导出目录"
+                 : exportFolder.coversOnly ? "选择封面保存目录（同名自动编号）" : "选择视频和封面的导出目录"
             currentFolder: desk.exportFolder()
             acceptLabel: "导出到此目录"
             rejectLabel: "取消"
             onRejected: exportFolder.active = false
             onAccepted: {
                 if (exportFolder.batchMode) batchExport.start(selectedFolder, queue.skipExisting)
+                else if (exportFolder.coversOnly) {
+                    if (desk.exportCovers(selectedFolder)) covers.open()
+                }
                 else if (desk.export(selectedFolder, false)) exports.open()
                 exportFolder.active = false
             }
@@ -210,11 +221,16 @@ ApplicationWindow {
         anchors.centerIn: parent; padding: 22; width: 480; modal: true; focus: true
         contentItem: ColumnLayout {
             spacing: 16
-            Ink { text: "已有同名视频，要覆盖吗？"; font.pixelSize: 16; font.bold: true }
+            Ink { text: "已有同名视频或封面，要覆盖吗？"; font.pixelSize: 16; font.bold: true }
             Ink {
                 Layout.fillWidth: true
                 text: confirmOverwrite.path; color: confirmOverwrite.muted
                 wrapMode: Text.WrapAnywhere; elide: Text.ElideNone
+            }
+            Ink {
+                Layout.fillWidth: true; color: confirmOverwrite.muted
+                text: "覆盖会更新视频和两张投稿封面，保留两份会为它们统一编号。"
+                wrapMode: Text.Wrap
             }
             RowLayout {
                 Item { Layout.fillWidth: true }

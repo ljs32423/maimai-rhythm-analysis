@@ -25,9 +25,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $appRoot "mra\web_app.py") -PathType
 if (-not (Test-Path -LiteralPath $desktop -PathType Leaf)) {
     throw "Desktop launcher not found: $desktop"
 }
-# 离屏测试不加载 Windows 窗口插件，也不解码歌曲，另行确认这两个运行时文件。
+# 离屏启动测试不加载 Windows 窗口、歌曲解码和投稿封面编码插件。
 $plugins = Join-Path (Split-Path -Parent $python) "Lib\site-packages\PySide6\plugins"
-foreach ($plugin in @("platforms\qwindows.dll", "multimedia\ffmpegmediaplugin.dll")) {
+foreach ($plugin in @("platforms\qwindows.dll", "multimedia\ffmpegmediaplugin.dll", "imageformats\qjpeg.dll")) {
     if (-not (Test-Path -LiteralPath (Join-Path $plugins $plugin) -PathType Leaf)) {
         throw "Qt plugin missing from runtime: $plugin"
     }

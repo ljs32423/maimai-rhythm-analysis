@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QImageReader, QLinearGradient, QPainter,
                           QPainterPath, QPen, QTextLayout, QTextOption)
 
 from .analysis_layout import DIFFICULTY_COLORS
@@ -70,11 +70,19 @@ def _glass(width: int, height: int, density: float) -> QImage:
     return QImage(pixels.data, width, height, pixels.strides[0], QImage.Format_RGB32).copy()
 
 
-def _artwork(painter, path: Path | None):
+def read_artwork(path: Path | None) -> QImage:
+    """同一次导出只读取一次曲绘，录制期间更换图片也不会改变投稿封面。"""
+    if not path:
+        return QImage()
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    return reader.read()
+
+
+def _artwork(painter, cover: QImage):
     rect = QRectF(_INSET, _INSET, _JACKET, _JACKET)
     clip = QPainterPath()
     clip.addRoundedRect(rect, 19, 19)
-    cover = QImage(str(path)) if path else QImage()
     painter.save()
     painter.setClipPath(clip)
     if not cover.isNull():
@@ -91,10 +99,10 @@ def _artwork(painter, path: Path | None):
     painter.restore()
 
 
-def _title_lines(title: str, width: int) -> tuple[list[str], int]:
-    """按字体度量换行，优先保留完整单词。极长曲名缩小后最多三行。"""
+def _title_lines(title: str, width: int, *, sizes=(34, 31, 28, 25), max_lines=3) -> tuple[list[str], int]:
+    """按字体度量换行，优先保留完整单词。成片信息卡和投稿封面共用。"""
     title = " ".join(title.split())
-    for size in (34, 31, 28, 25):
+    for size in sizes:
         font = _font(size)
         layout = QTextLayout(title, font)
         options = QTextOption()
@@ -102,7 +110,7 @@ def _title_lines(title: str, width: int) -> tuple[list[str], int]:
         layout.setTextOption(options)
         layout.beginLayout()
         lines = []
-        while len(lines) < 3:
+        while len(lines) < max_lines:
             line = layout.createLine()
             if not line.isValid():
                 break
@@ -112,11 +120,11 @@ def _title_lines(title: str, width: int) -> tuple[list[str], int]:
             stop = start + line.textLength() * 2
             raw = title.encode("utf-16-le")
             lines.append(raw[start:stop].decode("utf-16-le").strip())
-        remaining = layout.createLine().isValid() if len(lines) == 3 else False
+        remaining = len(lines) == max_lines and layout.createLine().isValid()
         layout.endLayout()
         if not remaining:
             break
-        if size == 25:
+        if size == sizes[-1]:
             lines[-1] = QFontMetricsF(font).elidedText(
                 raw[start:].decode("utf-16-le"), Qt.ElideRight, width,
             )
@@ -180,6 +188,7 @@ class MoviePanel:
         self._total = measures
         self._duration = duration
         self._last = None
+        self.jacket = read_artwork(cover)
         self.width = width
         lines, size = _title_lines(details["title"], width - _INSET * 2 - _JACKET - 20)
         header_end = _INSET + max(_JACKET, (size + 10) * len(lines) + 48)
@@ -197,7 +206,7 @@ class MoviePanel:
         with QPainter(self._frame) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.drawImage(0, 0, _glass(width, card_height, .49))
-            _header(painter, details, cover, width, lines, size, header_end)
+            _header(painter, details, self.jacket, width, lines, size, header_end)
 
     def frame(self, elapsed: float, measure: int, signature: str) -> memoryview:
         """缓冲区在下一帧复用。调用方在继续绘制之前将它写入编码器。"""

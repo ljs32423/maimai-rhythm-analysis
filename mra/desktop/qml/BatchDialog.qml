@@ -73,6 +73,11 @@ GlassPopup {
         }
         ColumnLayout {
             visible: !panel.selecting; spacing: 9
+            Ink {
+                visible: !!panel.stats.coverWarnings
+                Layout.fillWidth: true; color: "#ffcd87"
+                text: (panel.stats.coverWarnings || 0) + " 项视频已保存，但封面未完整导出。请查看下方列表。"
+            }
             RowLayout {
                 Ink {
                     Layout.fillWidth: true
@@ -131,6 +136,7 @@ GlassPopup {
                     required property string chartLabel
                     required property string taskStatus
                     required property string detail
+                    required property bool coverWarning
                     width: queue.width - 8; height: 62
                     radius: 10
                     color: taskStatus === "running" ? "#163033"
@@ -153,9 +159,10 @@ GlassPopup {
                         }
                         Ink {
                             visible: !panel.selecting
-                            text: task.taskStatus === "running" ? "录制中  " + Math.floor(100 * (panel.stats.currentProgress || 0)) + "%"
+                            text: task.coverWarning ? "封面异常"
+                                : task.taskStatus === "running" ? "录制中  " + Math.floor(100 * (panel.stats.currentProgress || 0)) + "%"
                                 : panel.labels[task.taskStatus] || ""
-                            color: task.taskStatus === "failed" ? panel.error
+                            color: task.coverWarning ? "#ffcd87" : task.taskStatus === "failed" ? panel.error
                                 : ["running", "completed"].includes(task.taskStatus) ? panel.accent : panel.muted
                         }
                         ActionButton {
@@ -173,7 +180,7 @@ GlassPopup {
         }
         Ink {
             Layout.fillWidth: true; color: panel.muted; elide: Text.ElideMiddle
-            text: panel.selecting ? "按当前轨道比例依次导出原速 1080p 60 fps 视频。录制期间暂停实时预览，失败后继续下一项。"
+            text: panel.selecting ? "按当前轨道比例导出 1080p 60 fps 视频和两张封面（16:9、4:3）。录制期间暂停实时预览。"
                 : "导出到 " + (panel.stats.outputDir || "")
         }
         RowLayout {

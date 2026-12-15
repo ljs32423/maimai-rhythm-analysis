@@ -17,6 +17,7 @@ from typing import Any
 
 from .difficulty import (
     DIFFICULTY_NAMES,
+    MOVIE_COVER_SIZES,
     default_target_difficulties,
     find_preview_video,
     legacy_difficulty_path,
@@ -74,8 +75,10 @@ def _find_cover(song_dir: Path) -> Path | None:
     for name in preferred:
         if name in files:
             return files[name]
-    for path in song_dir.iterdir():
-        if path.is_file() and path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}:
+    # 导出到歌曲本身的目录时，不能把上一次的投稿封面当成原曲绘。
+    generated = tuple(f"_封面_{ratio}.jpg" for ratio in MOVIE_COVER_SIZES)
+    for name, path in files.items():
+        if not name.endswith(generated) and path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}:
             return path
     return None
 

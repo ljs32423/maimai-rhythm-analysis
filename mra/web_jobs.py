@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .difficulty import difficulty_output_dir
+from .difficulty import difficulty_output_dir, movie_cover_paths
 
 
 def _now() -> str:
@@ -56,6 +56,8 @@ class AnalysisJob:
     charts_only: bool = False
     movie: bool = False
     movie_path: str | None = None
+    cover_paths: dict[str, str] = field(default_factory=dict)
+    cover_warning: str = ""
     output_dir: Path | None = None
     output_name: str | None = None
     keep_both: bool = False
@@ -76,7 +78,9 @@ class AnalysisJob:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "manifest": self.manifest,
-            **({"moviePath": self.movie_path if self.status == "completed" else None}
+            **({"moviePath": self.movie_path if self.status == "completed" else None,
+                "coverPaths": dict(self.cover_paths) if self.status == "completed" else {},
+                "coverWarning": self.cover_warning if self.status == "completed" else ""}
                if self.movie else {}),
             "error": self.error,
             "timings": dict(self.timings),
@@ -233,6 +237,8 @@ class JobManager:
             elif kind == "completed":
                 if job.movie:
                     job.movie_path = event.get("moviePath")
+                    job.cover_paths = event.get("coverPaths") or {}
+                    job.cover_warning = event.get("coverWarning") or ""
                 else:
                     job.manifest = event.get("manifest")
             elif kind == "error":
@@ -326,6 +332,16 @@ class JobManager:
                         or (job.output_dir is not None and path.parent != job.output_dir)
                         or not path.is_file() or not path.stat().st_size):
                     raise RuntimeError("未找到已导出的解析视频")
+                if job.cover_paths:
+                    expected = movie_cover_paths(path)
+                    try:
+                        job.cover_paths = {ratio: str(p) for ratio, p in expected.items()
+                                           if job.cover_paths.get(ratio) == str(p)
+                                           and p.is_file() and p.stat().st_size}
+                    except OSError:
+                        job.cover_paths = {}
+                    if len(job.cover_paths) != len(expected):
+                        job.cover_warning = "未找到完整的投稿封面，请检查导出目录"
             with self._lock:
                 if job.cancel_requested:
                     job.status = "cancelled"
@@ -346,6 +362,8 @@ class JobManager:
             with self._lock:
                 if job.status != "completed":
                     job.movie_path = None
+                    job.cover_paths = {}
+                    job.cover_warning = ""
                 job.process = None
                 job.finished_at = _now()
 

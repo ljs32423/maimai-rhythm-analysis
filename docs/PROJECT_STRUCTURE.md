@@ -33,6 +33,7 @@
 - `mra/sweeps.py` 按原始四分拍位叠加人工修正，桌面编辑、Web 工作区、分析缓存和视频导出都使用同一份 `sweep.json`。`sweep_marks.py` 负责旧版 `/S` 文件的无损迁移与旧接口兼容。
 - `mra/analysis_layout.py` 提供分析页和视频共用的两栏布局、曲目信息及难度配色。`mra/movie_panel.py` 缓存玻璃卡片与封面，只按时码刷新读数和进度。
 - 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的实时圆盘，按音轨时码选帧后再由合成器裁切圆形游玩区。`movie_audio.py` 混合原曲和键音。`export_movie.py` 将圆盘、`movie_strip.py` 的节奏条和 `movie_panel.py` 的曲目信息逐帧送入 FFmpeg，直接编码为 1080p60 的 MP4。
+- `mra/movie_cover.py` 将原曲绘、谱面信息和 `MovieStrip.cover_frame()` 选取的真实节奏片段排成 16:9、4:3 两张 JPG。`difficulty.movie_cover_paths()` 从最终视频名生成配套路径。`--covers-only` 可独立制作封面。
 - `mra/desktop/live.py`、`viewer_session.py` 和 `thumbnail.py` 管理实时播放、MajdataViewX 会话和 Windows DWM 窗口合成。`playfield.py` 为 DWM 和本地视频提供同一圆形遮罩。实时预览通过第二层静态缩略图遮住四角，源窗口保留校时所需的时间码。
 - `mra/majdata_runtime.py` 为桌面实时预览、视频导出和打包准备同一版本的 MajdataViewX，完整包只读取随附的播放器。
 - `mra/strip_sizing.py` 提供桌面、网页预览和成片共用的轨道高度、滚速上限和预读时间参数。按谱面最高 BPM 与当前倍速计算拍距，音符外径和拍距等比缩放。切换谱面、倍速或窗口布局时重新计算，播放中经过变速点时沿用同一拍距。

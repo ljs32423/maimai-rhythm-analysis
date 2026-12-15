@@ -24,6 +24,7 @@ class _Entry:
     name: str = ""
     status: str = "waiting"
     detail: str = ""
+    cover_warning: bool = False
 
 
 def _check_targets(directory, entries, skip_existing, stop):
@@ -54,7 +55,7 @@ def _check_targets(directory, entries, skip_existing, stop):
 
 
 class BatchExport(QAbstractListModel):
-    roles = {257: b"trackName", 258: b"chartLabel", 259: b"taskStatus", 260: b"detail"}
+    roles = {257: b"trackName", 258: b"chartLabel", 259: b"taskStatus", 260: b"detail", 261: b"coverWarning"}
     selectionChanged = Signal()
     modeChanged = Signal()
     progressChanged = Signal()
@@ -96,6 +97,8 @@ class BatchExport(QAbstractListModel):
             return item.status
         if role == 260:
             return item.detail
+        if role == 261:
+            return item.cover_warning
 
     @Slot(bool)
     def selectMode(self, enabled):
@@ -213,6 +216,8 @@ class BatchExport(QAbstractListModel):
             if item.status == status:
                 item.status, item.detail = "waiting", ""
             self._counts[item.status] += 1
+            if item.cover_warning:
+                self._counts["coverWarnings"] += 1
         self.dataChanged.emit(self.index(0), self.index(self.count - 1), [259, 260])
         # 取消后可以立即重选。检查线程只读本轮快照，避免与下一轮共享可变的状态。
         entries = [replace(item) for item in self._items]
@@ -228,7 +233,7 @@ class BatchExport(QAbstractListModel):
         self._counts[item.status] -= 1
         self._counts[status] += 1
         item.status, item.detail = status, detail
-        self.dataChanged.emit(self.index(row), self.index(row), [259, 260])
+        self.dataChanged.emit(self.index(row), self.index(row), [259, 260, 261])
 
     def _update(self, step="", fraction=0.):
         now = monotonic()
@@ -240,7 +245,7 @@ class BatchExport(QAbstractListModel):
         if processed >= .05 and remaining and not self._stop.is_set():
             elapsed = self._seconds + (now - self._job_started if self._job else 0.)
             eta = round(elapsed * (remaining - fraction) / processed)
-        state = {k: self._counts[k] for k in ("completed", "failed", "skipped", "cancelled")}
+        state = {k: self._counts[k] for k in ("completed", "failed", "skipped", "cancelled", "coverWarnings")}
         state.update(outputDir=str(self._directory), stopping=self._stop.is_set(),
                      elapsed=int(now - self._started), eta=eta, done=done, step=step,
                      current=self._row, currentProgress=fraction, progress=(done + fraction) / self.count)
@@ -260,6 +265,10 @@ class BatchExport(QAbstractListModel):
             detail = ""
             if status == "completed":
                 detail = Path(job.get("moviePath") or self._items[self._row].name).name
+                if job.get("coverWarning"):
+                    self._items[self._row].cover_warning = True
+                    self._counts["coverWarnings"] += 1
+                    detail = f'{job["coverWarning"]} · {detail}'
                 self._recorded += 1
                 self._seconds += monotonic() - self._job_started
             elif status == "failed":
@@ -338,8 +347,9 @@ class BatchExport(QAbstractListModel):
         self._update()
         self.modeChanged.emit()
         c = self._counts
+        warning = f" · {c['coverWarnings']} 项封面异常" if c["coverWarnings"] else ""
         self._desk.notice.emit(f"批量导出结束 · 成功 {c['completed']} · 跳过 {c['skipped']} · "
-                               f"失败 {c['failed']} · 取消 {c['cancelled']}")
+                               f"失败 {c['failed']} · 取消 {c['cancelled']}{warning}")
 
     def close(self):
         self._stop.set()

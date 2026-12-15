@@ -9,7 +9,7 @@ from unittest.mock import patch
 import wave
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, QTimer, Qt, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
-from mra.difficulty import movie_path
+from mra.difficulty import movie_cover_paths, movie_path
 from mra.web_jobs import AnalysisJob
 
 
@@ -123,6 +123,46 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertTrue(self.ws.live.ready)
         self.viewer.close.assert_not_called()
         self.submit.assert_not_called()
+
+    def test_cover_button_and_fullscreen_fit_minimum_window(self):
+        self.win.resize(self.win.minimumWidth(), self.win.minimumHeight())
+        self.win.grabWindow()
+        row = self.export.parentItem()
+        buttons = [item for item in row.childItems() if item.isVisible() and hasattr(item, "clicked")]
+        self.assertIn(self.win.findChild(QQuickItem, "exportCovers"), buttons)
+        self.assertTrue(any(item.property("glyph") == "expand" for item in buttons))
+        edge = 0
+        for item in sorted(buttons, key=lambda button: button.x()):
+            self.assertGreaterEqual(item.x(), edge)
+            self.assertGreater(item.width(), 0)
+            edge = item.x() + item.width()
+        self.assertLessEqual(edge, row.width() + 1)
+
+    def test_cover_button_exports_without_stopping_preview_or_overwriting_video(self):
+        video = movie_path(self.folder, 5, self.ws.song["title"], self.output)
+        video.write_bytes(b"my movie")
+        action = self.win.findChild(QQuickItem, "exportCovers")
+        self.assertTrue(action.isEnabled())
+        action.clicked.emit()
+        self.choose(self.output)
+        panel = self.win.findChild(QObject, "coverExportDialog")
+        self.wait_for(lambda: self.ws.coverJob["status"] != "running")
+        self.assertEqual(self.ws.coverJob["status"], "completed", self.ws.coverJob)
+        self.assertTrue(panel.property("hasCovers"))
+        expected = movie_cover_paths(video)
+        self.assertEqual(self.ws.coverJob["coverPaths"], {k: str(v) for k, v in expected.items()})
+        self.assertCountEqual(self.output.iterdir(), [video, *expected.values()])
+        self.assertEqual(video.read_bytes(), b"my movie")
+        self.assertEqual(self.ws.job, {})
+        self.assertTrue(self.ws.live.ready)
+        self.assertFalse(self.ws.exporting)
+        self.viewer.close.assert_not_called()
+        self.submit.assert_not_called()
+        with patch("mra.desktop.workspace.QDesktopServices.openUrl", return_value=True) as launch:
+            self.ws.openCover("16x9", True)
+            self.click("打开目录", panel)
+            self.assertEqual([Path(c.args[0].toLocalFile()) for c in launch.call_args_list],
+                             [expected["16x9"], self.output])
 
     def test_select_multiple_difficulties_and_resume_preview_only_after_queue(self):
         batch = self.ws.batch
@@ -245,6 +285,43 @@ class MovieDesktopTests(unittest.TestCase):
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
                                             output_name=video.name, keep_both=False, strip_zoom=1.)
         self.assertEqual(video.read_bytes(), b"old")
+
+    def test_existing_cover_alone_requests_confirmation_and_previews_use_numbered_files(self):
+        base = movie_path(self.folder, 5, self.ws.song["title"], self.output)
+        old = movie_cover_paths(base)["4x3"]
+        old.write_bytes(b"existing")
+        self.export.clicked.emit()
+        self.choose(self.output)
+        self.assertTrue(self.confirm.property("visible"))
+        self.assertEqual(self.confirm.property("path"), str(old))
+        self.submit.assert_not_called()
+        self.click("保留两份", self.confirm)
+        self.wait_for(lambda: self.submit.called)
+        video = base.with_stem(base.stem + " (2)")
+        video.write_bytes(b"video")
+        paths = movie_cover_paths(video)
+        for key, path in paths.items():
+            image = QImage(160 if key == "16x9" else 120, 90, QImage.Format_RGB32)
+            image.fill(Qt.cyan)
+            self.assertTrue(image.save(str(path)))
+        self.job.movie_path = str(video)
+        self.job.cover_paths = {key: str(path) for key, path in paths.items()}
+        self.job.status = "completed"
+        self.wait_for(lambda: self.dialog.property("hasCovers"))
+        self.assertLess(self.dialog.property("height"), self.win.height())
+        self.assertEqual(old.read_bytes(), b"existing")
+        previews = {item.objectName(): item for item in self._children(self.dialog.property("contentItem"))
+                    if item.objectName().startswith("coverPreview")}
+        with patch("mra.desktop.workspace.QDesktopServices.openUrl", return_value=True) as launch:
+            for key, path in paths.items():
+                self.assertEqual(QUrl(self.ws.job["coverUrls"][key]).toLocalFile(), path.as_posix())
+                preview = previews["coverPreview" + key]
+                self.assertTrue(preview.isVisible())
+                preview.clicked.emit()
+                launch.assert_called_with(QUrl.fromLocalFile(str(path)))
+            paths["4x3"].unlink()
+            self.ws.openCover("4x3")
+            self.assertEqual(launch.call_count, 2)
 
     def test_keep_both_passes_no_replace_option_to_worker(self):
         video = movie_path(self.folder, 5, self.ws.song["title"], self.output)

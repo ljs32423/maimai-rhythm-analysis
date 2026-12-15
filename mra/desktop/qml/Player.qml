@@ -221,6 +221,7 @@ Item {
     readonly property var clockSource: media
     signal home()
     signal showExport(bool chooseFolder)
+    signal exportCovers()
 
     // 两条播放路径共用内接圆的边界。实时预览的四角由 DWM 在 Qt 场景上方裁切。
     Item {
@@ -308,26 +309,40 @@ Item {
                 anchors.top: parent.top; anchors.topMargin: info.compact ? 10 : 20
                 visible: !player.immersive
                 height: 48; radius: 24
+                // 窄窗口只收紧文字按钮两侧的留白，保留四个入口和全屏按钮。
+                readonly property int trim: width < 448 ? 11 : 0
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
                     spacing: 1
                     ActionButton {
                         objectName: "toLibrary"
+                        Layout.preferredWidth: implicitWidth - toolbar.trim
                         text: "歌曲库"; flat: true; glyph: "grid"; font.pixelSize: 13
                         hint: "返回歌曲库  Esc"; onClicked: player.home()
                     }
                     Item { Layout.fillWidth: true }
                     ActionButton {
+                        objectName: "exportCovers"
+                        Layout.preferredWidth: implicitWidth - toolbar.trim
+                        enabled: !desk.savingSweep && !player.exporting && desk.coverJob.status !== "running"
+                        text: "封面"; glyph: "picture"; flat: true
+                        hint: "单独导出 16:9 和 4:3 投稿封面，无需录制视频"
+                        onClicked: player.exportCovers()
+                    }
+                    ActionButton {
                         objectName: "export"
+                        Layout.preferredWidth: implicitWidth - toolbar.trim
                         enabled: !desk.savingSweep
                         readonly property bool ready: player.sameChart && desk.job.status === "completed"
                         readonly property bool failed: player.sameChart && desk.job.status === "failed"
                         text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
                         flat: true; glyph: "download"; font.pixelSize: 13
+                        hint: player.exporting || ready || failed ? "" : "导出 MP4 和两张投稿封面"
                         onClicked: player.showExport(!player.exporting && !ready && !failed)
                     }
                     ActionButton {
                         objectName: "sourceButton"
+                        Layout.preferredWidth: implicitWidth - toolbar.trim
                         enabled: !desk.savingSweep
                         text: "播放选项"; flat: true; glyph: "settings"; font.pixelSize: 13
                         onClicked: options.open()

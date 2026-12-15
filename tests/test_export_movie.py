@@ -9,11 +9,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QImage
 
 from mra import export_movie as movie
 from mra.analysis_layout import analysis_layout
 from mra.desktop.strip import _StripLayout
+from mra.difficulty import movie_cover_paths
 from mra.export_player import player_scene
 from mra.ffmpeg_capabilities import find_binary
 from mra.movie_panel import MoviePanel, _title_lines
@@ -136,11 +137,16 @@ class ExportMovieTests(unittest.TestCase):
         self.assertEqual(target, folder / self.target.name)
         folder.mkdir()
         target.write_bytes(b"previous")
+        covers = movie_cover_paths(target)
+        for cover in covers.values():
+            cover.write_bytes(b"previous jacket")
         cap = SimpleNamespace(ffmpeg="ffmpeg", selected="libx264")
 
         def verify(temp_path, frames):
             self.assertEqual(target.read_bytes(), b"previous")
             self.assertEqual(temp_path.read_bytes(), b"new")
+            for cover in covers.values():
+                self.assertEqual(cover.read_bytes(), b"previous jacket")
 
         def encode(command, *args):
             Path(command[-1]).write_bytes(b"new")
@@ -152,8 +158,48 @@ class ExportMovieTests(unittest.TestCase):
         check.assert_called_once()
         self.assertEqual(path, target)
         self.assertEqual(path.read_bytes(), b"new")
-        self.assertEqual(list(folder.iterdir()), [target])
+        self.assertCountEqual(folder.iterdir(), [target, *covers.values()])
+        for ratio, size in (("16x9", (1920, 1080)), ("4x3", (1440, 1080))):
+            self.assertTrue(covers[ratio].read_bytes().startswith(b"\xff\xd8"))
+            self.assertEqual(QImage(str(covers[ratio])).size().toTuple(), size)
+            self.assertLess(covers[ratio].stat().st_size, 2_000_000)
         self.assertFalse((self.root / "outputs").exists())
+
+    def test_keep_both_reserves_one_stem_for_all_three_outputs(self):
+        output = self.root.parent / "投稿"
+        output.mkdir()
+        target = output / "成片 #2.mp4"
+        old = [movie_cover_paths(target)["4x3"], output / "成片 #2 (2).mp4",
+               movie_cover_paths(output / "成片 #2 (3).mp4")["16x9"]]
+        for item in old:
+            item.write_bytes(b"old")
+        cap = SimpleNamespace(ffmpeg="ffmpeg", selected="libx264")
+        with patch.object(movie, "detect_capabilities", return_value=cap), \
+                patch.object(movie, "_verify"), \
+                patch.object(movie, "_encode", side_effect=lambda cmd, *a: Path(cmd[-1]).write_bytes(b"new")):
+            path = movie.export_movie(self.root, 6, self.notify, output_dir=output,
+                                      output_name=target.name, keep_both=True)
+        self.assertEqual(path, output / "成片 #2 (4).mp4")
+        self.assertCountEqual(output.iterdir(), [*old, path, *movie_cover_paths(path).values()])
+        for item in old:
+            self.assertEqual(item.read_bytes(), b"old")
+
+    def test_cover_failure_preserves_verified_movie_and_reports_warning(self):
+        self.target.parent.mkdir(parents=True)
+        old = movie_cover_paths(self.target)["16x9"]
+        old.write_bytes(b"old cover")
+        warnings = []
+        cap = SimpleNamespace(ffmpeg="ffmpeg", selected="libx264")
+        with patch.object(movie, "detect_capabilities", return_value=cap), \
+                patch.object(movie, "_verify"), \
+                patch.object(movie, "_encode", side_effect=lambda cmd, *a: Path(cmd[-1]).write_bytes(b"new")), \
+                patch.object(movie, "render_covers", side_effect=OSError("图片保存出错")):
+            path = movie.export_movie(self.root, 6, self.notify, on_cover_warning=warnings.append)
+        self.assertEqual(path.read_bytes(), b"new")
+        self.assertEqual(old.read_bytes(), b"old cover")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("图片保存出错", warnings[0])
+        self.assertCountEqual(path.parent.iterdir(), [old, path])
 
     def test_incomplete_output_keeps_previous_movie_and_checks_fallback(self):
         self.target.parent.mkdir(parents=True)
@@ -172,6 +218,7 @@ class ExportMovieTests(unittest.TestCase):
             self.assertIn("pipe:0", call.args[0])
             self.assertEqual(sum(arg.endswith(".mp4") for arg in call.args[0]), 1)
         self.assertEqual(self.target.read_bytes(), b"previous")
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 
     @unittest.skipUnless(find_binary("ffmpeg") and find_binary("ffprobe"), "需要 FFmpeg 与 ffprobe")
     def test_encodes_full_frame_with_sound_and_synced_strip(self):
@@ -197,6 +244,7 @@ class ExportMovieTests(unittest.TestCase):
             path = self.export()
         self.assertEqual(path, self.target)
         self.assertEqual(list(self.root.rglob("*.mp4")), [path])
+        self.assertCountEqual(path.parent.iterdir(), [path, *movie_cover_paths(path).values()])
         self.assertFalse(self.audio.call_args.args[-1].exists())
         movie._verify(path, 60)
         self.assertEqual(self.notify.call_args.args[0], 1)

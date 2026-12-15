@@ -67,7 +67,16 @@ def clock_ms(image: QImage) -> float | None:
     if gray.isNull():
         return None
     pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(STAMP_HEIGHT, -1)
-    mask = pixels[:, :STAMP_WIDTH] > 155
+    # 部分谱面的彩色特效会经过时码，令抗锯齿边缘多出一列。只在原读数
+    # 无效时用较亮的笔画重试，保留原有数字、标点和秒数校验。
+    for threshold in (155, 185):
+        value = _read_stamp(pixels[:, :STAMP_WIDTH] > threshold)
+        if value is not None:
+            return value
+    return None
+
+
+def _read_stamp(mask: np.ndarray) -> float | None:
     edges = np.flatnonzero(np.diff(mask.any(axis=0), prepend=False, append=False))
     if len(edges) not in (18, 20):
         return None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from itertools import count
 import json
 import math
 import os
@@ -13,16 +14,17 @@ from fractions import Fraction
 import numpy as np
 
 from .analysis_layout import analysis_layout, chart_details
-from .difficulty import movie_path
+from .difficulty import movie_cover_paths, movie_path
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
 from .majdata_runtime import require_viewer
 from .movie_audio import prepare_audio
 from .movie_capture import live_frames
-from .movie_panel import MoviePanel
+from .movie_cover import render_covers
+from .movie_panel import MoviePanel, read_artwork
 from .movie_strip import MovieStrip
 from .render_preview import RECORD_QUALITY
 from .simai_parser import parse_maidata_content
-from .strip_sizing import export_height
+from .strip_sizing import default_height, export_height
 
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 60
@@ -140,38 +142,46 @@ def _verify(path, frames):
         raise _EncodingError("成片音轨缺失或音画时长不一致")
 
 
+def _publish_file(output: Path, target: Path, keep_both: bool):
+    """同卷发布，保留两份时即使录制期间新增了同名文件也不能覆盖。"""
+    if not keep_both:
+        output.replace(target)
+    elif os.name == "nt":
+        output.rename(target)  # Windows 下已存在时拒绝覆盖
+    else:
+        os.link(output, target)
+
+
+def _available_names(target: Path):
+    """只排除已有的封面。补封面可以沿用同名 MP4，录制时由文件系统保证不覆盖。"""
+    for number in count(1):
+        candidate = target if number == 1 else target.with_stem(f"{target.stem} ({number})")
+        if not any(os.path.lexists(path) for path in movie_cover_paths(candidate).values()):
+            yield candidate
+
+
 def _publish_movie(output: Path, target: Path, keep_both: bool) -> Path:
-    """同卷发布成片。保留两份时即使录制期间新增了同名文件也不能覆盖。"""
+    """MP4 和两个比例的封面共用编号，遇到单独保留的封面也另取新名。"""
     if not keep_both:
         return output.replace(target)
-    candidate = target
-    number = 1
-    while True:
+    for candidate in _available_names(target):
         try:
-            if os.name == "nt":
-                output.rename(candidate)  # Windows 下已存在时拒绝覆盖
-            else:
-                os.link(output, candidate)
+            _publish_file(output, candidate, True)
             return candidate
         except FileExistsError:
-            number += 1
-            candidate = target.with_stem(f"{target.stem} ({number})")
+            continue
 
 
-def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None,
-                 *, output_name: str | None = None, keep_both: bool = False,
-                 strip_zoom: float = 1.) -> Path:
-    """仅写入待校验的成片，校验成功后原子替换旧文件。"""
-    from PySide6.QtGui import QGuiApplication
-    from .export_player import _find_cover, player_scene
+def _publish_covers(images: dict[str, Path], movie: Path, keep_both: bool) -> dict[str, Path]:
+    targets = movie_cover_paths(movie)
+    for ratio, target in targets.items():
+        _publish_file(images[ratio], target, keep_both)
+    return targets
 
-    progress(.01, "正在检查谱面和音频")
-    song_dir = Path(song_dir).resolve()
-    for name in ("maidata.txt", "track.mp3"):
-        if not (song_dir / name).is_file():
-            raise FileNotFoundError(f"缺少 {name}")
-    strip_height = export_height(HEIGHT, strip_zoom)
-    layout = analysis_layout(WIDTH, HEIGHT, strip_height)
+
+def _inputs(song_dir, difficulty, output_dir, output_name):
+    if not (song_dir / "maidata.txt").is_file():
+        raise FileNotFoundError("缺少 maidata.txt")
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
     song = parse_maidata_content(content)
     chart = song.charts.get(difficulty)
@@ -179,21 +189,70 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         raise ValueError("所选难度不存在或没有音符")
     if not math.isfinite(song.first_offset):
         raise ValueError("谱面起点 &first 无效")
-    target = movie_path(song_dir, difficulty, song.title, output_dir)
+    details = chart_details(song_dir, content, song, difficulty)
+    target = movie_path(song_dir, difficulty, song.title, output_dir, kind=details["chartType"])
     if output_name is not None:
         if (Path(output_name).name != output_name or not output_name.lower().endswith(".mp4")
                 or any(c in output_name for c in '/\\:')):
             raise ValueError("无效的成片文件名")
         target = target.with_name(output_name)
     target.parent.mkdir(parents=True, exist_ok=True)
+    return song, details, target
+
+
+def _drawing_app():
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtGui import QFontDatabase, QGuiApplication
+
+    app = QGuiApplication.instance() or QGuiApplication(["mra-export"])
+    if not isinstance(app, QGuiApplication):
+        raise RuntimeError("需要 Qt 图形环境来绘制解析视频和封面")
+    if os.name == "nt" and app.platformName() == "offscreen" and not QFontDatabase.families():
+        # Windows 的 offscreen 平台不会自动枚举系统字体，缺字会被画成方块。
+        for folder in QStandardPaths.standardLocations(QStandardPaths.FontsLocation):
+            for font in ("msyhbd.ttc", "ariblk.ttf", "consolab.ttf", "simhei.ttf", "YuGothB.ttc"):
+                QFontDatabase.addApplicationFont(str(Path(folder) / font))
+    return app
+
+
+def export_covers(song_dir: Path, difficulty: int, output_dir: Path | None = None,
+                  *, output_name: str | None = None, keep_both: bool = False) -> dict[str, Path]:
+    """给已录好的视频单独补封面，不要求音频、播放器或编码器。"""
+    from .export_player import _find_cover, player_scene
+
+    song_dir = Path(song_dir).resolve()
+    song, details, target = _inputs(song_dir, difficulty, output_dir, output_name)
+    _app = _drawing_app()  # 保留应用引用直到绘制结束
+    manifest, scene = player_scene(song_dir, song, difficulty, live=True)
+    strip = MovieStrip(manifest, scene, WIDTH, default_height(HEIGHT))
+    art = read_artwork(_find_cover(song_dir))
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".cover-") as work:
+        images = render_covers(Path(work) / "export.mp4", details, art, strip.cover_frame())
+        if keep_both:
+            target = next(_available_names(target))
+        return _publish_covers(images, target, keep_both)
+
+
+def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None,
+                 *, output_name: str | None = None, keep_both: bool = False,
+                 strip_zoom: float = 1., on_cover_warning=print) -> Path:
+    """校验通过后发布 MP4 和两张投稿封面。封面失败时仍保留合格的成片。"""
+    from .export_player import _find_cover, player_scene
+
+    progress(.01, "正在检查谱面和音频")
+    song_dir = Path(song_dir).resolve()
+    if not (song_dir / "track.mp3").is_file():
+        raise FileNotFoundError("缺少 track.mp3")
+    strip_height = export_height(HEIGHT, strip_zoom)
+    layout = analysis_layout(WIDTH, HEIGHT, strip_height)
+    song, details, target = _inputs(song_dir, difficulty, output_dir, output_name)
+    chart = song.charts[difficulty]
     if target.is_dir():
         raise ValueError("导出目录中已有同名文件夹")
     require_binary("ffprobe")
     caps = detect_capabilities()
     home = require_viewer(lambda text: progress(.01, text or "正在准备录制"))
-    app = QGuiApplication.instance() or QGuiApplication(["mra-export"])
-    if not isinstance(app, QGuiApplication):
-        raise RuntimeError("需要 Qt 图形环境来绘制解析视频")
+    _app = _drawing_app()
     manifest, scene = player_scene(song_dir, song, difficulty, live=True)
     for warning in manifest["sweep_state"].warnings:
         print(f"扫键标记提示  {warning}", flush=True)
@@ -209,7 +268,7 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         duration = prepare_audio(song_dir / "track.mp3", chart.notes, song.first_offset,
                                  home / "SFX", audio)
         frames = math.ceil(duration * FPS - .0001)
-        panel = MoviePanel(chart_details(song_dir, content, song, difficulty), _find_cover(song_dir),
+        panel = MoviePanel(details, _find_cover(song_dir),
                            measures, frames / FPS, layout.card_width)
         for codec in dict.fromkeys((caps.selected, "libx264")):
             progress(.04, "正在启动实时预览")
@@ -225,6 +284,18 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
                 if codec == "libx264":
                     raise
                 print(f"{codec} 编码失败，改用软件编码。{exc}", flush=True)
+        progress(.995, "正在制作 B 站封面 · 16:9 和 4:3")
+        try:
+            images = render_covers(output, details, panel.jacket, strip.cover_frame())
+        except Exception as exc:
+            images = None
+            on_cover_warning(f"封面制作失败，{exc}")
         target = _publish_movie(output, target, keep_both)
-    progress(1., "节奏解析视频已导出")
+        if images:
+            try:
+                _publish_covers(images, target, keep_both)
+            except OSError as exc:
+                images = None
+                on_cover_warning(f"封面未全部保存，{exc}")
+    progress(1., "视频和两张投稿封面已导出" if images else "视频已导出，请检查封面")
     return target
