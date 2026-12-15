@@ -64,17 +64,41 @@ class CoverTests(unittest.TestCase):
         self.chart.write_text(self.chart.read_text(encoding="utf-8").replace(
             "曲名", "長い曲名🎵 PARADOXXX 中文（完整版本）" * 12), encoding="utf-8")
         paths = export_covers(self.root, 6)
-        for ratio, x, y in (("16x9", 445, 444), ("4x3", 352, 563)):
+        for ratio in ("16x9", "4x3"):
             image = QImage(str(paths[ratio]))
-            color = image.pixelColor(x, y)
+            top = image.height() - image.width() // 10
+            color = image.pixelColor(round(image.width() * .23), top // 2)
             self.assertGreater(color.green(), 170)
             self.assertLess(color.red(), 40)
             self.assertGreater(image.pixelColor(image.width() // 2, 1078).lightness(), 200)
             # 取音符行顶部的整段，避开可能正好落在采样点上的音符或小节线。
-            top = image.height() - image.width() // 10
             dark = [image.pixelColor(x, top + 8).lightness() < 70
                     for x in range(image.width() // 4, image.width(), 16)]
             self.assertGreater(sum(dark), len(dark) * .8)
+
+    def test_both_ratios_keep_the_same_wrapped_title_in_the_right_column(self):
+        title = "A long song title with more than one line"
+        self.chart.write_text(self.chart.read_text(encoding="utf-8").replace("曲名", title),
+                              encoding="utf-8")
+        captions = {}
+        draw = movie_cover._caption
+
+        def record(painter, rect, lines, size):
+            # 检查落在成图上的位置，避免 4:3 又把曲名移回横跨两栏的顶部。
+            area = painter.worldTransform().mapRect(rect)
+            captions[painter.device().width()] = (area, lines)
+            draw(painter, rect, lines, size)
+
+        with patch.object(movie_cover, "_caption", record):
+            export_covers(self.root, 6)
+        self.assertEqual(set(captions), {1920, 1440})
+        self.assertGreater(len(captions[1920][1]), 1)
+        self.assertEqual(captions[1920][1], captions[1440][1])
+        for width, (area, _) in captions.items():
+            self.assertGreater(area.left(), width * .45)
+            self.assertLess(area.right(), width)
+            self.assertGreater(area.top(), 380)
+            self.assertLess(area.bottom(), 650)
 
     def test_long_version_name_keeps_the_main_title_large_on_both_covers(self):
         title = "Signal (Original Soundtrack Special Extended Version) [DX]"

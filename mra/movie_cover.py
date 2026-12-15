@@ -185,7 +185,6 @@ def _difficulty(painter, details, tint):
 def _render(details, art, strip, width, height):
     image = QImage(width, height, QImage.Format_RGB32)
     image.fill(_DARK)
-    wide = width == 1920
     strip_height = round(width * strip.height() / strip.width())
     body = QRectF(0, 0, width, height - strip_height)
     tint = QColor(DIFFICULTY_COLORS[details["difficulty"]])
@@ -199,17 +198,20 @@ def _render(details, art, strip, width, height):
             painter.drawImage(area, backdrop)
         painter.fillRect(body, _gradient(body, "#840a0b23", "#da080b1f"))
         painter.save()
-        if wide:
-            _jacket(painter, art, 445, 444, 628, tint)
-            _title(painter, details, QRectF(881, 421, 968, 196))
-            painter.translate(1365, 267)
-        else:
-            _jacket(painter, art, 352, 563, 504, tint)
-            _title(painter, details, QRectF(62, 40, 1316, 186))
-            painter.translate(1052, 513)
-            painter.scale(.77, .77)
+        # 共用 1920 宽的两栏布局，让曲名的字号选择和换行在两版中保持一致。
+        # 4:3 多出的高度分给上下边距和右栏的两段行距，曲绘与曲名保持居中。
+        base_width, base_height = MOVIE_COVER_SIZES["16x9"]
+        unit = width / base_width
+        painter.scale(unit, unit)
+        gap = (height / unit - base_height) / 4
+        painter.translate(0, 2 * gap)
+        _jacket(painter, art, 445, 444, 628, tint)
+        _title(painter, details, QRectF(881, 421, 968, 196))
+        painter.translate(1365, 267 - gap)
+        emphasis = 1.1 if gap > 0 else 1.
+        painter.scale(emphasis, emphasis)
         _headline(painter, details["chartType"])
-        painter.translate(0, 472 if wide else 275)
+        painter.translate(0, (472 + 2 * gap) / emphasis)
         _difficulty(painter, details, tint)
         painter.restore()
         painter.drawImage(QRectF(0, body.height(), width, strip_height), strip)
