@@ -9,12 +9,10 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, QThreadPool, Signal, Slot
 
 from ..config import config_path, load_config, save_config
-from ..difficulty import difficulty_name, meter_file_path, sweep_maidata_path
+from ..difficulty import difficulty_name, meter_file_path
 from ..ffmpeg_capabilities import detect_capabilities
 from ..meter import MeterMap
-from ..simai_parser import NoteType, parse_maidata_content
-from ..sweep_marks import (EVENT_MATCH_TOLERANCE_SEC, extract_sweep_difficulty, mark_sweeps,
-                           sweep_maidata_semantically_equal)
+from ..sweeps import sweep_revision
 from ..web_app import _safe_song, read_meter, read_sweep, write_meter, write_sweep
 
 
@@ -32,34 +30,6 @@ def _error(exc: Exception) -> dict:
     return {"error": str(getattr(exc, "detail", exc)) or type(exc).__name__}
 
 
-def sweep_revision(folder: Path, difficulty: int) -> str:
-    return _revision(folder / "maidata.txt", sweep_maidata_path(folder, difficulty),
-                     meter_file_path(folder, difficulty))
-
-
-def edit_sweep_at(folder: Path, difficulty: int, revision: str, seconds: float, marked: bool):
-    """在后台只改动选中的节奏点，沿用文本编辑器的校验、原子替换和备份。"""
-    def check_version():
-        if revision != sweep_revision(folder, difficulty):
-            raise ValueError("谱面或标记已在其他窗口修改，请按 F5 重新加载后再编辑")
-
-    check_version()
-    source = extract_sweep_difficulty((folder / "maidata.txt").read_text(encoding="utf-8"), difficulty)
-    data = read_sweep(folder, difficulty)
-    content = data["content"]
-    if data["exists"] and not sweep_maidata_semantically_equal(source, content):
-        raise ValueError("人工扫键文件与当前谱面不一致，请先检查扫键文本")
-    song = parse_maidata_content(content)
-    updated = mark_sweeps(content, difficulty, song.bpm, [seconds], remove=marked)
-    notes = parse_maidata_content(updated).charts[difficulty].notes
-    has_marker = any(n.note_type == NoteType.SWEEP_MARKER and
-                     abs(n.time_sec - seconds) <= EVENT_MATCH_TOLERANCE_SEC for n in notes)
-    if content == updated or has_marker == marked:
-        raise ValueError("无法精确定位这个扫键，请使用扫键文本编辑器")
-    check_version()
-    write_sweep(folder, difficulty, updated)
-
-
 class Editor(QObject):
     probeFinished = Signal(str)
 
@@ -72,8 +42,8 @@ class Editor(QObject):
         song = _safe_song(self._root, quote(song_id, safe=""))
         if tab not in (0, 1):
             raise ValueError("未知编辑类型")
-        output = (meter_file_path, sweep_maidata_path)[tab](song, difficulty)
-        revision = _revision(song / "maidata.txt", output)
+        revision = (sweep_revision(song, difficulty) if tab else
+                    _revision(song / "maidata.txt", meter_file_path(song, difficulty)))
         return song, revision
 
     @Slot(str, int, int, result="QVariantMap")
@@ -86,6 +56,7 @@ class Editor(QObject):
                 result = MeterMap.from_dict(data).to_dict(difficulty)
             else:
                 result = read_sweep(song, difficulty)
+                revision = result["revision"]
             return {**result, "label": difficulty_name(difficulty), "revision": revision}
         except Exception as exc:
             return _error(exc)

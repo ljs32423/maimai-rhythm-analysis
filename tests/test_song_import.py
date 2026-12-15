@@ -32,7 +32,7 @@ class SongImportTests(unittest.TestCase):
     def test_single_song_copies_assets_and_edits_but_not_exports(self):
         folder = self.song("歌曲 %20 #1")
         extras = ("bg.png", "pv.mp4", "outputs/MASTER/meter/meter.json",
-                  "outputs/MASTER/sweep/maidata_sweep.txt")
+                  "outputs/MASTER/sweep/maidata_sweep.txt", "outputs/MASTER/sweep/sweep.json")
         movie = "outputs/MASTER/movie/成片.mp4"
         for name in (*extras, movie):
             path = folder / name

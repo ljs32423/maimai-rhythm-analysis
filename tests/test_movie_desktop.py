@@ -158,8 +158,11 @@ class MovieDesktopTests(unittest.TestCase):
         self.click("选择目录并导出", panel)
         first = AnalysisJob("first", self.folder, 4, False, status="running", movie=True)
         self.submit.side_effect = [first, self.job]
+        player = self.win.findChild(QQuickItem, "player")
+        player.setProperty("zoom", 1.5)
         self.choose(self.output)
         self.wait_for(lambda: self.submit.call_count == 1)
+        player.setProperty("zoom", .75)
         self.assertFalse(self.ws.live.ready)
         self.assertFalse(self.ws.export(QUrl.fromLocalFile(str(self.output)), False))
         self.click("后台导出", panel)
@@ -176,6 +179,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertEqual(batch.state["completed"], 1)
         self.assertTrue(panel.findChild(QObject, "retryFailed").property("visible"))
         self.assertEqual([c.args[1] for c in self.submit.call_args_list], [4, 5])
+        self.assertEqual([c.kwargs["strip_zoom"] for c in self.submit.call_args_list], [1.5, 1.5])
 
     def _children(self, item):
         for child in item.childItems():
@@ -187,6 +191,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.wait_for(lambda: self.win.findChild(QObject, "media").property("seekable"))
         player.jump(1200)
         player.setProperty("rate", .75)
+        player.setProperty("zoom", 1.25)
         self.wait_for(lambda: not self.ws.live.busy)
         self.export.clicked.emit()
         self.choose(self.output)
@@ -201,7 +206,8 @@ class MovieDesktopTests(unittest.TestCase):
         self.export.clicked.emit()
         self.assertIsNone(self.picker)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=self.ws.job["outputName"], keep_both=True)
+                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.25)
+        self.assertEqual(self.ws.job["stripHeight"], 203)
         video = movie_path(self.folder, 5, self.ws.song["title"], output_dir=self.output)
         video.write_bytes(b"mp4")
         self.job.movie_path = str(video)
@@ -237,7 +243,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.click("覆盖并导出", self.confirm)
         self.wait_for(lambda: self.submit.called)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=video.name, keep_both=False)
+                                            output_name=video.name, keep_both=False, strip_zoom=1.)
         self.assertEqual(video.read_bytes(), b"old")
 
     def test_keep_both_passes_no_replace_option_to_worker(self):
@@ -248,7 +254,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.click("保留两份", self.confirm)
         self.wait_for(lambda: self.submit.called)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=video.name, keep_both=True)
+                                            output_name=video.name, keep_both=True, strip_zoom=1.)
         self.assertEqual(video.read_bytes(), b"old")
 
     def test_release_is_nonblocking_and_can_be_cancelled_before_submit(self):
@@ -277,7 +283,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.choose(other)
         self.wait_for(lambda: self.ws.job["status"] == "running")
         self.submit.assert_called_with(self.folder, 5, movie=True, output_dir=other,
-                                       output_name=self.ws.job["outputName"], keep_both=True)
+                                       output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.)
         self.click("停止导出")
         self.wait_for(lambda: self.cancel.called)
         self.cancel.assert_called_once_with(self.job.id)
@@ -294,7 +300,7 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertEqual(self.ws.job["difficultyName"], "MASTER")
         self.assertFalse(self.ws.live.ready)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=self.ws.job["outputName"], keep_both=True)
+                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.)
         self.job.status = "failed"
         self.job.error = "录制失败"
         self.wait_for(lambda: self.ws.live.ready)

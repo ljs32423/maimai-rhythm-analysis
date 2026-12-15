@@ -19,30 +19,22 @@ GlassPopup {
     property string songId
     property int difficulty
     property string songTitle
-    property int tab: 0
     property string revision
     property string defaultMeter
-    property string baseline
     property bool meterChanged: false
-    readonly property bool dirty: tab === 0 ? meterChanged : sweep.text !== baseline
+    readonly property bool dirty: meterChanged
     property string error
     property string notice
     property string difficultyLabel
-    property int pendingTab: -1
     ListModel { id: sections }
 
-    function show(songId, difficulty, title, tabIndex) {
+    function show(songId, difficulty, title) {
         panel.songId = songId
         panel.difficulty = difficulty
         panel.songTitle = title
-        load(tabIndex)
-        open()
-    }
-
-    function load(index) {
-        tab = index
         notice = ""
-        apply(editor.loadChart(songId, difficulty, tab))
+        apply(editor.loadChart(songId, difficulty, 0))
+        open()
     }
 
     function apply(result) {
@@ -50,7 +42,7 @@ GlassPopup {
         revision = result.revision || ""
         difficultyLabel = result.label || ""
         sections.clear()
-        if (tab === 0 && !error) {
+        if (!error) {
             defaultMeter = result.default
             for (let row of result.sections) {
                 sections.append({beat: String(row.start_beat), meter: row.signature,
@@ -58,44 +50,30 @@ GlassPopup {
             }
         }
         meterChanged = false
-        baseline = result.content || ""
-        if (tab === 1 && !error && !result.exists && !result.saved)
-            notice = "已预填 " + result.markers + " 个扫键标记，保存后生效。"
-        sweep.text = baseline
-        sweep.cursorPosition = 0
-        sweepView.contentItem.contentY = 0
-        sweepView.contentItem.contentX = 0
     }
 
     function save() {
         if (!revision) return
-        let data = {content: sweep.text}
-        if (tab === 0) {
-            let points = []
-            for (let i = 0; i < sections.count; ++i) {
-                const row = sections.get(i)
-                if (!row.beat.trim() || !row.meter.trim()) {
-                    error = "请填写第 " + (i + 1) + " 行的起始拍和拍号。"
-                    return
-                }
-                points.push({start_beat: row.beat, signature: row.meter,
-                             source: row.source, confidence: row.confidence})
+        let points = []
+        for (let i = 0; i < sections.count; ++i) {
+            const row = sections.get(i)
+            if (!row.beat.trim() || !row.meter.trim()) {
+                error = "请填写第 " + (i + 1) + " 行的起始拍和拍号。"
+                return
             }
-            data = {default: defaultMeter, sections: points}
+            points.push({start_beat: row.beat, signature: row.meter,
+                         source: row.source, confidence: row.confidence})
         }
-        let result = editor.saveChart(songId, difficulty, tab, revision, data)
+        let result = editor.saveChart(songId, difficulty, 0, revision, {default: defaultMeter, sections: points})
         if (result.error) { error = result.error; return }
         apply(result)
-        notice = (tab === 1 ? "已保存 " + result.markers + " 个扫键标记。" : "已保存。") + "导出文件需重新生成。"
+        notice = "拍号已保存，已有视频需重新导出。"
         saved()
     }
 
-    function leave(next) {
-        if (dirty) {
-            pendingTab = next
-            confirmDiscard.open()
-        } else if (next < 0) close()
-        else load(next)
+    function leave() {
+        if (dirty) confirmDiscard.open()
+        else close()
     }
 
     function editPoint(index, key, value) {
@@ -103,23 +81,6 @@ GlassPopup {
         sections.setProperty(index, "source", "manual")
         sections.setProperty(index, "confidence", 1.0)
         meterChanged = true
-    }
-
-    // 谱面按当前拍号一行一小节。头字段、空行和末尾独立的 E 不占小节。
-    function numbers(text) {
-        let inChart = false
-        let n = 0
-        return text.split("\n").map(line => {
-            if (/^\s*&/.test(line)) {
-                inChart = /^\s*&inote_[1-7]=/.test(line)
-                line = line.slice(line.indexOf("=") + 1)
-                n = 0
-            }
-            if (!inChart || !line.trim()) return ""
-            const body = line.replace(/\([^)]*\)|\{[^}]*\}|\[[^\]]*\]|\s+/g, "")
-            if (body.endsWith("E")) inChart = false
-            return body === "E" ? "" : String(++n)
-        }).join("\n")
     }
 
     component Caption: Text {
@@ -149,7 +110,7 @@ GlassPopup {
         spacing: 16
         RowLayout {
             spacing: 12
-            Caption { text: "谱面编辑"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
+            Caption { text: "编辑拍号"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
             Caption {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
@@ -158,27 +119,9 @@ GlassPopup {
             }
             Caption { text: panel.difficultyLabel; color: panel.accent; font.bold: true }
         }
-        RowLayout {
-            spacing: 8
-            Repeater {
-                model: ["拍号", "扫键标记"]
-                ActionButton {
-                    required property int index
-                    required property string modelData
-                    text: modelData
-                    flat: panel.tab !== index
-                    checked: panel.tab === index
-                    onClicked: if (panel.tab !== index) panel.leave(index)
-                }
-            }
-            Item { Layout.fillWidth: true }
-            Caption {
-                text: panel.tab === 0 ? "以四分音符为一拍，起始拍从 0 开始递增。"
-                                      : "仅可增删 /S 标记，保留原谱面。"
-            }
-        }
+        Caption { text: "以四分音符为一拍，起始拍从 0 开始递增。" }
         ColumnLayout {
-            visible: panel.tab === 0 && !!panel.revision
+            visible: !!panel.revision
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 8
@@ -236,46 +179,6 @@ GlassPopup {
                 }
             }
         }
-        Rectangle {
-            visible: panel.tab === 1 && !!panel.revision
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            color: panel.well
-            radius: 9
-            border.color: sweep.activeFocus ? panel.accent : panel.line
-            Item {
-                id: gutter
-                anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 6 }
-                width: 41
-                clip: true
-                TextEdit {
-                    y: sweep.topPadding - sweepView.contentItem.contentY
-                    width: parent.width - 8
-                    font: sweep.font
-                    color: "#a1a3ad"
-                    horizontalAlignment: Text.AlignRight
-                    readOnly: true
-                    text: panel.numbers(sweep.text)
-                }
-            }
-            ScrollView {
-                id: sweepView
-                anchors { left: gutter.right; right: parent.right; top: parent.top; bottom: parent.bottom; margins: 6 }
-                clip: true
-                TextArea {
-                    id: sweep
-                    objectName: "sweepText"
-                    padding: 6
-                    selectByMouse: true
-                    color: "#f1f4fa"
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.NoWrap
-                    font.family: "Consolas"
-                    font.pixelSize: 16
-                    background: null
-                }
-            }
-        }
         Caption {
             visible: !panel.revision
             Layout.fillWidth: true
@@ -294,9 +197,9 @@ GlassPopup {
                 color: panel.error ? "#ff979d" : panel.dirty ? "#f4c574" : panel.accent
                 text: panel.error || (panel.dirty ? "有未保存的修改" : panel.notice)
             }
-            ActionButton { text: "关闭"; onClicked: panel.leave(-1) }
+            ActionButton { text: "关闭"; onClicked: panel.leave() }
             ActionButton {
-                text: panel.tab === 0 ? "保存拍号" : "保存标记"
+                text: "保存拍号"
                 enabled: !!panel.revision
                 highlighted: true
                 onClicked: panel.save()
@@ -305,7 +208,7 @@ GlassPopup {
     }
 
     Shortcut { sequences: [StandardKey.Save]; enabled: panel.opened && !confirmDiscard.visible; onActivated: panel.save() }
-    Shortcut { sequence: "Escape"; enabled: panel.opened && panel.dirty && !confirmDiscard.visible; onActivated: panel.leave(-1) }
+    Shortcut { sequence: "Escape"; enabled: panel.opened && panel.dirty && !confirmDiscard.visible; onActivated: panel.leave() }
     GlassPopup {
         id: confirmDiscard
         parent: Overlay.overlay
@@ -322,8 +225,7 @@ GlassPopup {
                     text: "放弃修改"
                     onClicked: {
                         confirmDiscard.close()
-                        if (panel.pendingTab < 0) panel.close()
-                        else panel.load(panel.pendingTab)
+                        panel.close()
                     }
                 }
                 ActionButton { text: "继续编辑"; highlighted: true; onClicked: confirmDiscard.close() }

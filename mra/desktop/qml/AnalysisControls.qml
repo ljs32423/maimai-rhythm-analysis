@@ -15,7 +15,8 @@ GlassPane {
     function openNavigation() {
         if (enabled && strip.ready && media.seekable) navigation.open()
     }
-    readonly property bool compact: player.height < 748
+    // 轨道拉高后，上方可用空间也可能比小窗口更少。
+    readonly property bool compact: player.height < 748 || player.height - strip.height < 560
     readonly property bool narrow: width < 455
     readonly property int gap: compact ? 8 : 12
     readonly property int padX: compact ? 14 : 18

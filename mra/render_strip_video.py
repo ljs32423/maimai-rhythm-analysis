@@ -18,7 +18,6 @@ import json
 import math
 import os
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -30,13 +29,13 @@ from .difficulty import (
     legacy_difficulty_path,
     meter_file_path,
     strip_svg_path,
-    sweep_maidata_path,
+    sweep_source_path,
 )
 from .ffmpeg_capabilities import require_binary
 from .meter import load_meter_map
 from .simai_parser import parse_maidata, time_to_beat
 from .song_library import PROJECT_ROOT, find_song_dirs
-from .sweep_marks import apply_sweep_maidata
+from .sweeps import apply_sweep_marks
 from .visualize import (
     LABEL_AREA_H,
     LABEL_GAP,
@@ -44,7 +43,6 @@ from .visualize import (
     PAD_X,
     PX_PER_BEAT,
     compute_rhythm_events,
-    ensure_sweep_maidata_for_song,
     render_compact_strip_png,
     render_strip_svg,
     row_width_px,
@@ -133,7 +131,7 @@ def _source_fingerprint(song_dir: Path, diff_id: int) -> str:
     }, sort_keys=True).encode("utf-8"))
     sources = (
         song_dir / "maidata.txt",
-        sweep_maidata_path(song_dir, diff_id),
+        sweep_source_path(song_dir, diff_id),
         meter_file_path(song_dir, diff_id),
     )
     for path in sources:
@@ -429,9 +427,6 @@ def render_strip_video(song_dir, diff_id=5, force=False):
     if not chart.notes:
         return None
 
-    ensure_sweep_maidata_for_song(song_root, song, diff_id)
-    # 自动创建扫键标记后重新计算指纹，使首次产物记录的是实际使用的输入。
-    fingerprint = _source_fingerprint(song_root, diff_id)
     output_path = strip_video_path(song_root, diff_id)
 
     # 谱面 → 渲染数据流：最长音符结束时刻换算成总拍数，用于定长 SVG/PNG 宽度、
@@ -443,7 +438,8 @@ def render_strip_video(song_dir, diff_id=5, force=False):
     total_beats = time_to_beat(chart_duration, chart.bpm_timeline)
     meter_map = load_meter_map(song_root, diff_id, total_beats)
     rhythm_events = compute_rhythm_events(chart)
-    sweep_result = apply_sweep_maidata(rhythm_events, song_root, diff_id)
+    sweep_result = apply_sweep_marks(rhythm_events, song_root, diff_id)
+    fingerprint = _source_fingerprint(song_root, diff_id)
     for warning in sweep_result.warnings:
         print(f"  扫键标记警告: {warning}")
 

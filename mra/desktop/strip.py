@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from copy import copy
 from functools import lru_cache
 import json
 import math
@@ -12,7 +13,8 @@ from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtQuick import QQuickItem, QQuickPaintedItem
 
-from ..strip_sizing import HEIGHT_RATIO, MAX_BASE_HEIGHT, preview_zoom
+from ..strip_sizing import default_height, preview_zoom
+from ..sweeps import beat_key
 
 
 # 底板和判定圈以原版 108 像素高的轨道为基准，实际窗口再按布局缩放。
@@ -195,6 +197,9 @@ class _Scene:
                         if t[2] != prev[2]]
 
         self.glyphs: list[_Glyph | dict] = []
+        # 桌面长条为单行，按绘制顺序每个节奏点恰好有一个外环。保留原记录，
+        # 即使图块已经把字典转换成 Qt 路径，也能只替换选中位置的笔色。
+        self._rings = []
         spans = []
         self.max_span = 0
         self.backgrounds = []
@@ -222,6 +227,8 @@ class _Scene:
                     right = max(record["x1"], record["x2"]) + margin
                 else:
                     left, right = record["x0"] - 2, record["x1"] + 2
+                if kind in ("ring", "diamond_ring"):
+                    self._rings.append((len(self.glyphs), record))
                 self.glyphs.append(record)
             else:
                 # 外部文件仍在加载时完整校验，不能让无效数据进入绘制回调。
@@ -244,6 +251,27 @@ class _Scene:
             x: .85 * min(x - prev, nxt - x)
             for prev, x, nxt in zip([-math.inf] + labels, labels, labels[1:] + [math.inf])
         }
+
+    def with_sweeps(self, marked: frozenset[float]):
+        """复用布局和已绘制的图元，返回独立的事件、跳转索引和外环列表。"""
+        from ..visualize import BREAK_RING_COLOR, event_ring_color
+
+        if len(self.events) != len(self._rings):
+            return None
+        scene = copy(self)
+        scene.glyphs = self.glyphs.copy()
+        scene.events, scene.sweeps = [], []
+        for (sec, beat, old), (index, ring) in zip(self.events, self._rings):
+            active = beat_key(beat) in marked
+            scene.events.append((sec, beat, active))
+            if active:
+                scene.sweeps.append(sec * 1000)
+            if active != old:
+                if abs((ring["x"] - self.pad) / self.spacing - beat) > .001:
+                    return None
+                color = event_ring_color(ring["stroke"] == BREAK_RING_COLOR, active)
+                scene.glyphs[index] = {**ring, "stroke": color}
+        return scene
 
     def visible(self, left, right):
         # 先二分，再按导出器的绘制顺序恢复图层，避免网格盖住音符。
@@ -345,7 +373,7 @@ class _StripLayout:
         self.compact = compact
         self.scale = height / _STRIP_HEIGHT
         self.marker = width * (.20 if compact else .168)
-        # 导出视频保留固定比例。预览时，音符外径、拍距、判定圈和命中共用同一缩放。
+        # 预览和视频都按播放倍率限速，音符外径、拍距、判定圈和命中共用同一缩放。
         if playback_rate is not None:
             zoom = preview_zoom(width - self.marker, scene.spacing * height / scene.height,
                                 scene.peak_bpm, playback_rate)
@@ -423,7 +451,7 @@ class RhythmStrip(QQuickItem):
 
     @Slot(float, result=int)
     def defaultHeight(self, window_height):
-        return max(1, min(MAX_BASE_HEIGHT, math.floor(window_height * HEIGHT_RATIO + .5)))
+        return default_height(window_height)
 
     @Slot(int, result=float)
     def measureTime(self, measure):

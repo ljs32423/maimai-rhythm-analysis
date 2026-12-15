@@ -14,6 +14,7 @@ def main(argv=None) -> int:
     parser.add_argument("--song-dir", type=Path, required=True)
     parser.add_argument("--difficulty", type=int, required=True)
     parser.add_argument("--output-dir", type=Path, help="直接保存解析视频的文件夹")
+    parser.add_argument("--strip-zoom", type=float, default=1., help="轨道高度比例，0.5 至 2，默认 1")
     parser.add_argument("--output-name", help=argparse.SUPPRESS)
     parser.add_argument("--keep-both", action="store_true", help="同名时保留旧成片并自动编号")
     parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # 兼容旧命令，每次均直录
@@ -25,6 +26,8 @@ def main(argv=None) -> int:
 
     try:
         options = {}
+        if args.strip_zoom != 1:
+            options["strip_zoom"] = args.strip_zoom
         if args.output_name:
             options["output_name"] = args.output_name
         if args.keep_both:

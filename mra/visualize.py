@@ -14,13 +14,18 @@
 
 模块间关系：simai_parser 提供音符/谱面解析与时间-拍换算，difficulty、
 meter、song_library 分别提供路径/难度、拍号映射与歌曲发现服务，
-sweep_marks 负责人工扫键标记的生成与回填，build_cache 做增量产物复用。
+sweeps 负责扫键修正的迁移与回填，build_cache 做增量产物复用。
 本模块产出 SVG/PNG 与“绘图原语”两类结果；原语同样可供 make_html 等
 模块按 (kind, *args) 约定复用，因此样式与几何尽量集中在本模块定义。
 """
 
-import sys, os, math, argparse, html, time
-from collections import Counter
+import argparse
+import html
+import math
+import os
+import sys
+import time
+import warnings
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
@@ -28,8 +33,6 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import warnings
 # 统一忽略 matplotlib 等第三方库的告警，保证批处理 CLI 输出干净。
 warnings.filterwarnings('ignore')
 import matplotlib  # noqa: E402
@@ -37,7 +40,7 @@ matplotlib.use('Agg')
 # 以下导入必须位于 matplotlib.use('Agg') 之后（否则会用到 GUI 后端），故标记 noqa
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Circle, Rectangle, Polygon  # noqa: E402
-from .simai_parser import (parse_maidata, NoteType, Note, Chart, SongData,  # noqa: E402
+from .simai_parser import (parse_maidata, NoteType, Chart, SongData,  # noqa: E402
                            time_to_beat)
 from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,  # noqa: E402
                          difficulty_file_stem, legacy_difficulty_path,
@@ -46,7 +49,8 @@ from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,  # noqa:
                          strip_svg_path)
 from .meter import MeterMap, ensure_meter_file  # noqa: E402
 from .song_library import PROJECT_ROOT, find_song_dirs  # noqa: E402
-from .sweep_marks import apply_sweep_maidata, ensure_sweep_maidata  # noqa: E402
+from .sweep_marks import ensure_sweep_maidata  # noqa: E402
+from .sweeps import apply_sweep_marks  # noqa: E402
 from .build_cache import BuildCache, file_fingerprint, fingerprint_digest  # noqa: E402
 
 # ============ 全局样式 ============
@@ -748,7 +752,7 @@ def compute_rhythm_events(chart: Chart):
 def ensure_sweep_maidata_for_song(song_dir: str | Path,
                                   song: SongData,
                                   difficulty: int) -> tuple[Path, bool]:
-    """首次创建当前难度人工谱时，用机器结果初始化 /S。"""
+    """兼容旧工具显式生成 /S 谱，常规分析与编辑只使用 sweeps。"""
     chart = song.charts.get(difficulty)
     if chart is None:
         raise ValueError(f'歌曲中没有难度 {difficulty}')
@@ -849,6 +853,13 @@ def _note_requires_press(note):
     return note.note_type != NoteType.SLIDE
 
 
+def event_ring_color(has_break: bool, is_sweep_start: bool) -> str:
+    """增量编辑和完整绘图共用外环颜色优先级。"""
+    if has_break:
+        return BREAK_RING_COLOR
+    return SWEEP_RING_COLOR if is_sweep_start else '#ffffff'
+
+
 def _event_ring_style(notes, is_sweep_start=False):
     """返回 (外环颜色, 虚线样式)，颜色优先级为 Break、扫键首键、普通。
 
@@ -859,12 +870,7 @@ def _event_ring_style(notes, is_sweep_start=False):
     all_protected = bool(pressable_notes) and all(
         _note_has_protected_judgement(note) for note in pressable_notes
     )
-    if has_break:
-        color = BREAK_RING_COLOR
-    elif is_sweep_start:
-        color = SWEEP_RING_COLOR
-    else:
-        color = '#ffffff'
+    color = event_ring_color(has_break, is_sweep_start)
     dash = NOTE_RING_DASH if all_protected else ''
     return color, dash
 
@@ -994,7 +1000,6 @@ def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None,
         boundaries, meter_beats, subdivisions = _meter_grid_positions(
             meter_map, grid_start, grid_end,
         )
-        boundary_keys = {round(boundary, 6) for boundary in boundaries}
         for absolute_beat in boundaries:
             beat_in_row = absolute_beat - b0
             x = beat_to_x_in_row(beat_in_row)
@@ -1192,8 +1197,8 @@ def prepare_analysis_context(
 ) -> AnalysisContext:
     """为一次构建建立共享分析上下文，避免多个输出重复解析和识别节奏。
 
-    可传入已经解析的 SongData；始终应用当前难度人工扫键文件，并记录
-    各步骤秒数。人工文件缺失时可能创建初始化文件，难度不存在则报错。
+    可传入已经解析的 SongData。在自动判断上叠加当前难度的扫键修正，
+    仅遇到可安全迁移的旧文件时写盘。难度不存在则报错。
     """
     song_root = Path(song_dir).resolve()
     timings: dict[str, float] = {}
@@ -1208,7 +1213,7 @@ def prepare_analysis_context(
     events = compute_rhythm_events(chart)
     timings["rhythm_events"] = time.perf_counter() - started
     started = time.perf_counter()
-    sweep_result = apply_sweep_maidata(events, song_root, difficulty)
+    sweep_result = apply_sweep_marks(events, song_root, difficulty)
     timings["sweep_marks"] = time.perf_counter() - started
     return AnalysisContext(
         song_dir=song_root,
@@ -1300,7 +1305,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
         H = NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H
         parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
                  f'viewBox="0 0 {W} {H}" font-family="{SVG_TEXT_FONT_STACK}">']
-        parts.append(f'<rect width="100%" height="100%" fill="#0a0a14"/>')
+        parts.append('<rect width="100%" height="100%" fill="#0a0a14"/>')
         for p in prims:
             if p[0] in ('rect', 'line', 'dot', 'circle', 'diamond', 'diamond_ring', 'star', 'tri', 'ring', 'text'):
                 parts.append(_prim_to_svg(p, 0))
@@ -1310,7 +1315,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
         H = n_rows * ROW_H + 26
         parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
                  f'viewBox="0 0 {W} {H}" font-family="{SVG_TEXT_FONT_STACK}">']
-        parts.append(f'<rect width="100%" height="100%" fill="#06060c"/>')
+        parts.append('<rect width="100%" height="100%" fill="#06060c"/>')
         parts.append(f'<text x="{W/2}" y="16" fill="#aaa" font-size="13" '
                      f'text-anchor="middle">{html.escape(title)}</text>')
         for p in prims:
@@ -1774,7 +1779,7 @@ def process_song(
         sweep_result = context.sweep_result
         if sweep_result.created:
             relative = sweep_result.path.relative_to(Path(song_dir))
-            print(f'  [{song_id}] 已创建人工扫键标记文件 {relative}')
+            print(f'  [{song_id}] 已迁移旧扫键标记到 {relative}')
         for warning in sweep_result.warnings:
             print(f'  [{song_id}] 扫键标记警告: {warning}')
         # 先读取或初始化拍号文件，让所有输出共用同一份人工小节时间轴。

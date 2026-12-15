@@ -8,8 +8,10 @@ from unittest.mock import patch
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 
 from mra.desktop.strip import RhythmStrip, _Scene
+from mra.difficulty import sweep_json_path
 from mra.export_player import _serialize_primitive, export_player, player_scene
 from mra.make_html import SVG_SCALE
+from mra.sweeps import SweepEdits, beat_key
 from mra.simai_parser import parse_maidata, parse_maidata_content
 from mra.visualize import LABEL_AREA_H, LABEL_GAP, NOTE_AREA_H, NOTE_CY, NOTE_OUTER_DIAMETER, PX_PER_BEAT
 
@@ -74,6 +76,38 @@ class RhythmStripTests(unittest.TestCase):
                     painter.restore()
                 self.item._readout.paint(painter)
         return image
+
+    def test_sweep_recolor_matches_full_render_and_preserves_cached_scene(self):
+        def paint(scene):
+            image = QImage(1600, 162, QImage.Format.Format_RGB32)
+            image.fill(0)
+            with QPainter(image) as painter:
+                scene.paint_tile(painter, 0, 1600, 162, .75, fit_labels=True)
+            return bytes(image.constBits())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "maidata.txt"
+            path.write_text("&wholebpm=180\n&lv_5=13\n&inote_5=(180){16}1b,2x,3/6,(240){32}4,,,5,E\n",
+                            encoding="utf-8")
+            song = parse_maidata(str(path))
+            base = _Scene(*player_scene(root, song, 5, live=True), lazy=True)
+            initial = paint(base)
+            keys = frozenset(beat_key(beat) for _, beat, _ in base.events)
+            marked = base.with_sweeps(keys)
+            self.assertIsNotNone(marked)
+            self.assertIs(marked.spans, base.spans)
+            self.assertEqual(marked.sweeps, [t * 1000 for t, _, _ in base.events])
+            edits = sweep_json_path(root, 5)
+            edits.parent.mkdir(parents=True)
+            edits.write_text(SweepEdits("empty", keys).serialize(5), encoding="utf-8")
+            rebuilt = _Scene(*player_scene(root, song, 5, live=True), lazy=True)
+            self.assertNotEqual(paint(marked), initial)
+            self.assertEqual(paint(marked), paint(rebuilt))
+            self.assertEqual(paint(base), initial)
+            reset = marked.with_sweeps(frozenset(beat_key(b) for _, b, enabled in base.events if enabled))
+            self.assertEqual(paint(reset), initial)
+            self.assertEqual(reset.events, base.events)
 
     def test_tempo_meter_boundaries_preroll_and_backward_seek(self):
         item = self.item

@@ -10,7 +10,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from typing import Callable
 
-from ..difficulty import DIFFICULTY_NAMES, meter_file_path, sweep_maidata_path
+from ..difficulty import DIFFICULTY_NAMES, meter_file_path, sweep_json_path, sweep_maidata_path
 from ..simai_parser import parse_maidata_content
 from ..song_library import safe_folder_name, song_files
 
@@ -75,7 +75,8 @@ def _copy_song(source: Path, root: Path) -> str:
         p.suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}
         or p.name.casefold() in {"pv.mp4", "mv.mp4", "bg.mp4"}))
     for difficulty in DIFFICULTY_NAMES:
-        for path in (meter_file_path(source, difficulty), sweep_maidata_path(source, difficulty)):
+        for path in (meter_file_path(source, difficulty), sweep_json_path(source, difficulty),
+                     sweep_maidata_path(source, difficulty)):
             if path.is_file():
                 files.append(path)
 

@@ -59,6 +59,7 @@ class AnalysisJob:
     output_dir: Path | None = None
     output_name: str | None = None
     keep_both: bool = False
+    strip_zoom: float = 1.
 
     def to_dict(self) -> dict:
         """生成 HTTP/SSE 数据；复制可变容器，并仅返回最近 500 条日志。"""
@@ -102,11 +103,11 @@ class JobManager:
     def submit(self, song_dir: Path, difficulty: int, force: bool = False,
                *, charts_only: bool = False, movie: bool = False,
                output_dir: Path | None = None, output_name: str | None = None,
-               keep_both: bool = False) -> AnalysisJob:
+               keep_both: bool = False, strip_zoom: float = 1.) -> AnalysisJob:
         """立即返回新任务；后台按提交顺序处理指定歌曲、难度和强制重建选项。"""
         if charts_only and movie:
             raise ValueError("不能同时请求仅节奏图和视频成片")
-        if (output_dir is not None or output_name is not None or keep_both) and not movie:
+        if (output_dir is not None or output_name is not None or keep_both or strip_zoom != 1) and not movie:
             raise ValueError("只有视频导出可以指定保存目录")
         job = AnalysisJob(
             id=uuid.uuid4().hex,
@@ -118,6 +119,7 @@ class JobManager:
             output_dir=Path(output_dir).resolve() if output_dir is not None else None,
             output_name=output_name,
             keep_both=keep_both,
+            strip_zoom=strip_zoom,
         )
         with self._lock:
             if self._shutdown:
@@ -259,6 +261,8 @@ class JobManager:
             command += ["--output-dir", str(job.output_dir)]
         if job.output_name:
             command += ["--output-name", job.output_name]
+        if job.strip_zoom != 1:
+            command += ["--strip-zoom", str(job.strip_zoom)]
         if job.keep_both:
             command.append("--keep-both")
         if job.force:

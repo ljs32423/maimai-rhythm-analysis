@@ -8,9 +8,12 @@ GlassPopup {
     required property var player
     required property var audio
     readonly property alias volume: level.value
+    readonly property var sweeps: desk.sweepInfo
+    readonly property bool canMark: player.canEditSweep && !desk.savingSweep
     padding: 15
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    onClosed: heightInput.focus = false
 
     component Choice: ActionButton {
         Layout.fillWidth: true
@@ -76,7 +79,11 @@ GlassPopup {
             StepButton { glyph: "plus"; enabled: player.speed < 12; hint: "提高流速"; onClicked: player.speed += .5 }
         }
         RowLayout {
-            Ink { text: "节奏条缩放" }
+            Ink { text: "轨道高度" }
+            Ink {
+                text: Math.round(player.stripModel.height / player.stripModel.baseHeight * 100) + "%"
+                color: panel.muted; font.pixelSize: 12
+            }
             Ink {
                 visible: player.stripModel.speedLimited
                 text: "已限制滚速"
@@ -88,14 +95,27 @@ GlassPopup {
             }
             Item { Layout.fillWidth: true }
             StepButton {
-                glyph: "minus"; enabled: player.stripModel.displayZoom > .5; hint: "缩小节奏条"
-                onClicked: player.stripModel.adjustZoom(player.stripModel.displayZoom - .1)
+                objectName: "stripHeightMinus"
+                glyph: "minus"; hint: "降低 1 px"; autoRepeat: true
+                enabled: player.stripModel.height > player.stripModel.minHeightPx
+                onClicked: heightInput.apply(-1)
             }
-            Ink { text: Math.round(player.stripModel.displayZoom * 100) + "%"; font.bold: true; Layout.preferredWidth: 50; horizontalAlignment: Text.AlignHCenter }
+            StripHeightField {
+                id: heightInput
+                objectName: "stripHeightInput"
+                track: player.stripModel
+            }
             StepButton {
-                glyph: "plus"; enabled: player.stripModel.displayZoom < player.stripModel.maxZoom
-                hint: "放大节奏条"
-                onClicked: player.stripModel.adjustZoom(player.stripModel.displayZoom + .1)
+                objectName: "stripHeightPlus"
+                glyph: "plus"; hint: "增加 1 px"; autoRepeat: true
+                enabled: player.stripModel.height < player.stripModel.maxHeightPx
+                onClicked: heightInput.apply(1)
+            }
+            StepButton {
+                objectName: "resetStripHeight"
+                glyph: "refresh"; hint: "恢复默认高度"
+                enabled: player.zoom !== 1
+                onClicked: player.zoom = 1
             }
         }
         RowLayout {
@@ -104,10 +124,50 @@ GlassPopup {
         }
         Separator {}
         RowLayout {
-            Choice { text: "拍号"; glyph: "edit"; enabled: !player.exporting; onClicked: { panel.close(); player.edit(0) } }
-            Choice { text: "扫键标记"; glyph: "edit"; enabled: !player.exporting; onClicked: { panel.close(); player.edit(1) } }
-            StepButton { hint: "打开歌曲目录"; glyph: "folder"; onClicked: desk.openFolder("song") }
+            Choice { text: "编辑拍号"; glyph: "edit"; enabled: !player.exporting && !desk.savingSweep
+                     onClicked: { panel.close(); player.editMeter() } }
+            Choice { text: "歌曲目录"; glyph: "folder"; onClicked: desk.openFolder("song") }
         }
-        Ink { text: "暂停后，右键点击节奏点可增删扫键标记"; font.pixelSize: 12; color: panel.muted }
+        Separator {}
+        RowLayout {
+            spacing: 8
+            Ink {
+                text: "扫键标记"; font.bold: true
+                SweepShortcuts { enabled: panel.opened && panel.canMark && !heightInput.activeFocus }
+            }
+            Ink { text: panel.sweeps.count + " 个"; color: panel.accent }
+            Item { Layout.fillWidth: true }
+            Ink {
+                text: !panel.sweeps.editable ? "只读" : desk.savingSweep ? "正在保存…"
+                      : panel.sweeps.isAuto ? "自动识别"
+                      : (panel.sweeps.count ? "已修正" : "已清空") + " · 自动识别 " + panel.sweeps.autoCount + " 个"
+                color: panel.muted
+                font.pixelSize: 12
+            }
+        }
+        RowLayout {
+            spacing: 6
+            enabled: panel.canMark
+            Choice {
+                objectName: "undoSweep"; text: "撤销"; glyph: "undo"; hint: "撤销  Ctrl + Z"
+                enabled: panel.sweeps.canUndo; onClicked: desk.changeSweeps("undo")
+            }
+            Choice {
+                objectName: "redoSweep"; text: "重做"; glyph: "redo"; hint: "重做  Ctrl + Y"
+                enabled: panel.sweeps.canRedo; onClicked: desk.changeSweeps("redo")
+            }
+            Choice {
+                objectName: "clearSweeps"; text: "清空"; hint: "清空当前难度的全部扫键标记，可撤销"
+                enabled: panel.sweeps.count > 0; onClicked: desk.changeSweeps("clear")
+            }
+            Choice {
+                objectName: "restoreSweeps"; text: "恢复自动识别"; hint: "移除当前难度的人工修正，可撤销"
+                enabled: !panel.sweeps.isAuto; onClicked: desk.changeSweeps("auto")
+            }
+        }
+        Ink {
+            text: "暂停后右键点击节奏点即可增删标记，修改自动保存"
+            font.pixelSize: 12; color: panel.muted
+        }
     }
 }

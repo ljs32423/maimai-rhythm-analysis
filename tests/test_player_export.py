@@ -10,9 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from mra import desktop_backend
-from mra.difficulty import sweep_maidata_path
+from mra.difficulty import sweep_json_path, sweep_maidata_path
 from mra.export_player import SCHEMA_VERSION, export_player, player_scene
 from mra.simai_parser import parse_maidata
+from mra.sweeps import SweepEdits
 from mra.visualize import SWEEP_RING_COLOR
 
 
@@ -102,21 +103,21 @@ class PlayerExportTests(unittest.TestCase):
             self.assertTrue(any(p.get("text") == "20" for p in scene["primitives"]))
 
     def test_sweep_marker_change_invalidates_scene_cache(self):
-        """人工扫键文件被纳入输入指纹：改动 /S 标记后指纹变化、scene 重建并出现扫键色环。"""
+        """人工扫键文件被纳入输入指纹：改动 JSON 标记后指纹变化、scene 重建并出现扫键色环。"""
         with tempfile.TemporaryDirectory() as tmp:
             song = self.make_song(Path(tmp))
             manifest_path = export_player(song, 5)
             first_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            first_hash = first_manifest["input_fingerprints"]["sweep_maidata_sha256"]
+            first_hash = first_manifest["input_fingerprints"]["sweep_sha256"]
 
-            sweep_maidata = sweep_maidata_path(song, 5)
-            sweep_maidata.write_text(
-                sweep_maidata.read_text(encoding="utf-8").replace("1,A1", "1/S,A1"),
-                encoding="utf-8",
-            )
+            self.assertFalse(sweep_maidata_path(song, 5).exists())
+            path = sweep_json_path(song, 5)
+            self.assertFalse(path.exists())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(SweepEdits(added=frozenset({0})).serialize(5), encoding="utf-8")
             export_player(song, 5)
             second_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            second_hash = second_manifest["input_fingerprints"]["sweep_maidata_sha256"]
+            second_hash = second_manifest["input_fingerprints"]["sweep_sha256"]
             scene = json.loads((manifest_path.parent / "scene.json").read_text(encoding="utf-8"))
 
             self.assertNotEqual(second_hash, first_hash)

@@ -13,7 +13,7 @@ from unittest import mock
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from mra.difficulty import sweep_maidata_path
+from mra.difficulty import sweep_json_path, sweep_maidata_path
 from mra.simai_parser import parse_maidata_content
 from mra.sweep_marks import sweep_maidata_semantically_equal
 from mra import web_app
@@ -250,6 +250,24 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(loaded["exists"])
         self.assertEqual(loaded["data"]["sections"][1]["signature"], "7/8")
 
+    def test_sweep_point_edits_are_isolated_and_detect_conflicts(self):
+        url = "/api/songs/Web%20Test/sweep-points/5"
+        data = self.client.get(url).json()
+        self.assertEqual([point["beat"] for point in data["points"]], [0, 1, 2])
+        self.assertEqual([point["keys"] for point in data["points"]], ["1", "2", "3"])
+        self.assertFalse(sweep_json_path(self.song, 5).exists())
+        data["edits"]["added"] = [0.5]
+        self.assertEqual(self.client.put(url, json={"data": data}).status_code, 422)
+        data["edits"]["added"] = [1]
+        saved = self.client.put(url, json={"data": data})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["markers"], 1)
+        data["edits"]["added"] = [0]
+        self.assertEqual(self.client.put(url, json={"data": data}).status_code, 409)
+        self.assertEqual(self.client.get(url).json()["edits"]["added"], [1])
+        self.assertFalse(sweep_maidata_path(self.song, 5).exists())
+        self.assertEqual(self.client.get(url[:-1] + "6").status_code, 404)
+
     def test_sweep_file_is_validated_and_saved(self):
         """保存扫键文件前会用解析器校验内容，保存结果返回标记数且文件内容与回读一致。"""
         displayed = self.client.get("/api/songs/Web%20Test/sweep/5").json()["content"]
@@ -266,10 +284,9 @@ class WebAppTests(unittest.TestCase):
         saved = response.json()
         self.assertEqual(saved["markers"], 1)
         self.assertEqual(saved["content"], marked)
-        self.assertEqual(
-            sweep_maidata_path(self.song, 5).read_text(encoding="utf-8"),
-            marked,
-        )
+        self.assertFalse(sweep_maidata_path(self.song, 5).exists())
+        edits = json.loads(sweep_json_path(self.song, 5).read_text(encoding="utf-8"))
+        self.assertEqual(edits["added"], [0])
         self.assertEqual(
             self.client.get("/api/songs/Web%20Test/sweep/5").json()["content"],
             marked,
@@ -297,7 +314,8 @@ class WebAppTests(unittest.TestCase):
         )
 
         self.assertEqual(saved.status_code, 200)
-        self.assertTrue(sweep_maidata_path(self.song, 5).is_file())
+        self.assertTrue(sweep_json_path(self.song, 5).is_file())
+        self.assertFalse(sweep_json_path(self.song, 6).exists())
         self.assertFalse(sweep_maidata_path(self.song, 6).exists())
         self.assertEqual(
             self.client.get("/api/songs/Web%20Test/sweep/6").json()["content"],
@@ -365,7 +383,7 @@ class WebAppTests(unittest.TestCase):
         real_unlink = Path.unlink
 
         def flaky_unlink(self, *args, **kwargs):
-            if self.name.startswith(".maidata_sweep."):
+            if self.name.startswith(".sweep.json."):
                 raise OSError("simulated temp-file lock")
             return real_unlink(self, *args, **kwargs)
 
@@ -414,10 +432,8 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(saved.json()["content"], content)
-        self.assertEqual(
-            sweep_maidata_path(self.song, 5).read_text(encoding="utf-8"),
-            content,
-        )
+        self.assertFalse(sweep_maidata_path(self.song, 5).exists())
+        self.assertEqual(self.client.get("/api/songs/Web%20Test/sweep/5").json()["content"], content)
 
     def test_atomic_text_reports_real_error_when_cleanup_fails(self):
         """写入失败时，临时文件清理失败不能掩盖真正的 os.replace 错误。"""

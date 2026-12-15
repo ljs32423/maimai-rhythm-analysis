@@ -95,7 +95,7 @@
         <button id="runButton">开始完整处理</button>
         <a id="analysisLink" class="button-link disabled" target="_blank" rel="noopener">打开分析页面</a>
       </div>
-      <!-- 两个编辑器分别保存：拍号是 JSON，扫键是仅允许增删 /S 的当前难度谱面。 -->
+      <!-- 每个难度独立保存拍号和扫键修正。 -->
       <div class="editors">
         <section class="panel">
           <div class="editor-title">
@@ -104,20 +104,20 @@
           </div>
           <textarea id="meterEditor" spellcheck="false"></textarea>
         </section>
-        <section class="panel">
+        <section class="panel" id="sweepPanel" aria-label="扫键标记">
           <div class="editor-title">
-            <h3>扫键标记谱面</h3>
-            <button id="saveSweepButton">保存扫键标记</button>
+            <h3>扫键标记</h3>
+            <button id="saveSweepButton" disabled>保存标记</button>
           </div>
-          <!-- 小节号侧栏仅用于视觉辅助；脚本同步其滚动。关闭文本自动换行，
-               使按拍号分行的谱面与左侧编号保持一一对应。 -->
-          <div class="sweep-editor-frame">
-            <div id="sweepMeasureGutter" class="sweep-measure-gutter"
-                 title="小节号（从谱面节拍网格开始，包含首音前的空小节）"
-                 aria-hidden="true"><pre id="sweepMeasureNumbers"></pre></div>
-            <textarea id="sweepEditor" spellcheck="false" wrap="off"
-                      aria-label="扫键标记谱面；左侧显示小节号"></textarea>
+          <div class="sweep-tools">
+            <button class="secondary" id="undoSweep" title="Ctrl + Z" disabled>撤销</button>
+            <button class="secondary" id="redoSweep" title="Ctrl + Y" disabled>重做</button>
+            <button class="secondary" id="clearSweeps" disabled>清空</button>
+            <button class="secondary" id="autoSweeps" disabled>恢复自动识别</button>
           </div>
+          <div id="sweepSummary" role="status"></div>
+          <div id="sweepPoints" aria-label="点击键位切换扫键起点"></div>
+          <p class="sweep-help">按小节排列，点击键位切换标记。蓝色为扫键起点，橙色下划线表示人工修正。</p>
         </section>
       </div>
       <!-- 后台任务区域通过 SSE 快照更新；停止按钮发送取消请求，终态由后端确认。 -->

@@ -173,7 +173,7 @@ GlassPopup {
         }
         Ink {
             Layout.fillWidth: true; color: panel.muted; elide: Text.ElideMiddle
-            text: panel.selecting ? "将按顺序录制 1080p 60 fps 视频。录制期间暂停实时预览，失败后继续下一项。"
+            text: panel.selecting ? "按当前轨道比例依次导出原速 1080p 60 fps 视频。录制期间暂停实时预览，失败后继续下一项。"
                 : "导出到 " + (panel.stats.outputDir || "")
         }
         RowLayout {

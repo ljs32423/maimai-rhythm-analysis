@@ -1,9 +1,4 @@
-"""初始化、校验和应用每个难度独立保存的人工扫键头标记。
-
-人工谱使用与 maidata 相同的时间语法，在音符组中追加 /S 表示扫键首键。
-机器判断只用于第一次生成文件；后续按人工文件覆盖事件标记。本模块还
-支持按拍号重排谱面行，并通过词法和实际解析结果检查重排前后的语义。
-"""
+"""旧版 /S 标记谱的解析、校验、重排和兼容接口。日常读写由 sweeps 管理。"""
 from __future__ import annotations
 
 import math
@@ -641,22 +636,14 @@ def _nearest_event_index(events: list[dict], time_sec: float) -> int | None:
 
 def apply_sweep_maidata(events: list[dict], song_dir: str | Path,
                          difficulty: int) -> SweepApplyResult:
-    """以该难度人工 /S 文件为准，原地改写 events 的 is_sweep_start。
-
-    首次创建时以现有机器标记初始化文件，随后先清空全部事件标记再应用
-    人工时间。重复 /S 合并，找不到匹配事件的标记忽略并报警；源谱已变化
-    只设置 stale 和警告，仍保留人工文件并按当前事件的时间尝试匹配。
-    """
+    """只读旧版完整标记谱，缺少文件时保留自动识别结果。"""
     song_root = Path(song_dir)
-    machine_times = [
-        float(event['time']) for event in events if event.get('is_sweep_start')
-    ]
-    path, created = ensure_sweep_maidata(
-        song_root, difficulty, machine_times,
-    )
-    result = SweepApplyResult(path=path, created=created)
+    path = sweep_maidata_path(song_root, difficulty)
+    result = SweepApplyResult(path=path)
+    if not path.is_file():
+        return result
 
-    # 人工文件是唯一真值；机器结果只用于文件首次创建时的初始填充。
+    # 旧文件记录全部标记，空文件中的有效谱面可能明确取消了所有自动标记。
     for event in events:
         event['is_sweep_start'] = False
 

@@ -1,21 +1,21 @@
-"""解析视频右栏。曲目信息只排版一次，小节、拍号和进度按视频帧更新。"""
+"""导出的两张玻璃卡片。曲目信息只绘制一次，状态和进度按视频时码更新。"""
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
+                          QPainterPath, QPen, QTextLayout, QTextOption)
 
-from .difficulty import difficulty_name
+from .analysis_layout import DIFFICULTY_COLORS
 
-
-PANEL_WIDTH, PANEL_HEIGHT = 640, 540
-_CONTROLS_TOP = 360
-_LEFT = 36
-_WIDTH = PANEL_WIDTH - 2 * _LEFT
-_TEXT = "#f5f5f7"
-_MONO = ["Consolas", "Microsoft YaHei", "monospace"]
-_SANS = ["Microsoft YaHei", "Yu Gothic", "Noto Sans CJK SC", "sans-serif"]
+_TEXT = "#f6faff"
+_MONO = ["Consolas", "Microsoft YaHei UI", "monospace"]
+_SANS = ["Microsoft YaHei UI", "Yu Gothic", "Noto Sans CJK SC", "sans-serif"]
+_INSET, _JACKET, _GAP = 28, 116, 22
+_STATUS_HEIGHT = 144
 
 
 @lru_cache(maxsize=64)
@@ -43,88 +43,184 @@ def _time(seconds):
     return f"{minutes}:{seconds:02d}"
 
 
-def _header(painter, song, difficulty):
-    chart = song.charts[difficulty]
-    title = song.title or "未命名"
-    # 较长曲名允许换行。为下一行的难度名保留固定基线。
-    area = QRectF(_LEFT, 0, _WIDTH, 88)
-    flags = int(Qt.AlignLeft | Qt.AlignBottom) | int(Qt.TextWrapAnywhere)
-    painter.setPen(QColor(_TEXT))
-    for size in range(42, 21, -1):
-        painter.setFont(_font(size))
-        if painter.boundingRect(area, flags, title).height() <= area.height():
-            painter.drawText(area, flags, title)
-            break
+def _glass(width: int, height: int, density: float) -> QImage:
+    """在黑底上离线计算 GlassPane 的圆角、折射亮边和上方高光，无需 GPU 或窗口。"""
+    radius = 28
+    y, x = np.ogrid[:height, :width]
+    x, y = x.astype(np.float32) + .5, y.astype(np.float32) + .5
+    dx = np.abs(x - width / 2) - width / 2 + radius
+    dy = np.abs(y - height / 2) - height / 2 + radius
+    corner = np.hypot(np.maximum(dx, 0), np.maximum(dy, 0))
+    dist = radius - corner - np.minimum(np.maximum(dx, dy), 0)
+    nx = np.where(corner > 0, np.maximum(dx, 0) / np.maximum(corner, .001), dx > dy)
+    ny = np.where(corner > 0, np.maximum(dy, 0) / np.maximum(corner, .001), dy >= dx)
+    facing = -.58 * nx * np.sign(x - width / 2) - .82 * ny * np.sign(y - height / 2)
+    glint = np.abs(facing) ** 5
+    bevel = np.clip(1 - dist / 16, 0, 1)
+    bevel = bevel * bevel * (3 - 2 * bevel)
+    rim = np.clip(1.55 - dist, 0, 1) * (.11 + .27 * glint + .10 * np.maximum(0, facing))
+    light = .038 * bevel + .084 * bevel ** 2 * glint + rim
+    sheen = (1 - y / height) ** 2
+    mask = np.clip(dist + .5, 0, 1)
+    pixels = np.empty((height, width, 4), dtype=np.uint8)
+    for i, (tint, base, top, spec) in enumerate(((24, 10, 19, 1.), (20, 9, 18, .91), (18, 9, 18, .82))):
+        color = tint * density + base + top * sheen + 255 * light * (spec + (1 - spec) * glint)
+        pixels[:, :, i] = np.clip(color * mask + .5, 0, 255)
+    pixels[:, :, 3] = 255
+    return QImage(pixels.data, width, height, pixels.strides[0], QImage.Format_RGB32).copy()
+
+
+def _artwork(painter, path: Path | None):
+    rect = QRectF(_INSET, _INSET, _JACKET, _JACKET)
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, 19, 19)
+    cover = QImage(str(path)) if path else QImage()
+    painter.save()
+    painter.setClipPath(clip)
+    if not cover.isNull():
+        side = min(cover.width(), cover.height())
+        crop = QRectF((cover.width() - side) / 2, (cover.height() - side) / 2, side, side)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawImage(rect, cover, crop)
     else:
-        _text(painter, area, title, 22)
-    _text(painter, QRectF(_LEFT, 91, _WIDTH, 27),
-          f"{difficulty_name(difficulty)}  ·  Lv.{chart.level or '—'}", 18, "#bcc0d1")
-    painter.fillRect(_LEFT, 129, _WIDTH, 1, QColor("#303038"))
-    bpms = [bpm for _, bpm in chart.bpm_timeline] or [song.bpm]
-    bpm = f"{min(bpms):g}" if min(bpms) == max(bpms) else f"{min(bpms):g} – {max(bpms):g}"
-    end = max(note.time_sec + note.duration_sec for note in chart.notes)
-    fields = (("艺术家", song.artist), ("谱师", chart.designer),
-              ("BPM 范围", bpm), ("谱面时长", _time(end)),
-              ("分类", song.genre), ("版本", song.version))
-    for i, (label, value) in enumerate(fields):
-        x, y = _LEFT + (i % 2) * 300, 145 + (i // 2) * 70
-        _text(painter, QRectF(x, y, 268, 22), label, 14, "#999baa")
-        _text(painter, QRectF(x, y + 22, 268, 30), value, 19)
-        painter.fillRect(x, y + 61, 268, 1, QColor("#22232a"))
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        gradient.setColorAt(0, QColor("#324975"))
+        gradient.setColorAt(1, QColor("#2c6973"))
+        painter.fillRect(rect, gradient)
+        _text(painter, rect, "♫", 56, "#d4ecff", align=Qt.AlignHCenter)
+    painter.restore()
 
 
-def _pill(painter, x, width, label, value, color, edge):
-    area = QRectF(x, 25, width, 46)
-    painter.setBrush(QColor(color))
-    painter.setPen(QPen(QColor(edge), 1))
-    painter.drawRoundedRect(area, 23, 23)
-    _text(painter, QRectF(x + 17, 25, 39, 46), label, 16, "#d2d5e5")
-    _text(painter, QRectF(x + 55, 25, width - 70, 46), value, 23,
-          mono=True, align=Qt.AlignHCenter)
+def _title_lines(title: str, width: int) -> tuple[list[str], int]:
+    """按字体度量换行，优先保留完整单词。极长曲名缩小后最多三行。"""
+    title = " ".join(title.split())
+    for size in (34, 31, 28, 25):
+        font = _font(size)
+        layout = QTextLayout(title, font)
+        options = QTextOption()
+        options.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(options)
+        layout.beginLayout()
+        lines = []
+        while len(lines) < 3:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            # Qt 的字符索引按 UTF-16 计算，直接读取布局中对应的文本片段。
+            start = line.textStart() * 2
+            stop = start + line.textLength() * 2
+            raw = title.encode("utf-16-le")
+            lines.append(raw[start:stop].decode("utf-16-le").strip())
+        remaining = layout.createLine().isValid() if len(lines) == 3 else False
+        layout.endLayout()
+        if not remaining:
+            break
+        if size == 25:
+            lines[-1] = QFontMetricsF(font).elidedText(
+                raw[start:].decode("utf-16-le"), Qt.ElideRight, width,
+            )
+    return lines or ["—"], size
+
+
+def _badge(painter, rect, text, color, size):
+    tint = QColor(color)
+    tint.setAlphaF(.15)
+    edge = QColor(color)
+    edge.setAlphaF(.5)
+    painter.setBrush(tint)
+    painter.setPen(QPen(edge, 1.2))
+    painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+    _text(painter, rect, text, size, color, align=Qt.AlignHCenter)
+
+
+def _header(painter, details, cover, width, lines, title_size, header_end):
+    _artwork(painter, cover)
+    left = _INSET + _JACKET + 20
+    available = width - left - _INSET
+    line_height = title_size + 10
+    y = _INSET + (header_end - _INSET - line_height * len(lines) - 48) / 2
+    for line in lines:
+        _text(painter, QRectF(left, y, available, line_height), line, title_size, "#ffffff")
+        y += line_height
+    y += 12
+    kind = details["chartType"]
+    _badge(painter, QRectF(left, y, 62, 36), kind, "#ffb563" if kind == "DX" else "#78d6ff", 16)
+    label = f'{details["difficultyName"]} · Lv.{details["level"] or "—"}'
+    badge_width = min(available - 74, QFontMetricsF(_font(17)).horizontalAdvance(label) + 34)
+    _badge(painter, QRectF(left + 74, y, badge_width, 36), label,
+           DIFFICULTY_COLORS[details["difficulty"]], 17)
+    rule = header_end + 26
+    painter.fillRect(_INSET, rule, width - 2 * _INSET, 1, QColor("#33ffffff"))
+    fields = (("艺术家", "artist"), ("谱师", "designer"), ("BPM 范围", "bpmRange"),
+              ("谱面时长", "chartDuration"), ("分类", "genre"), ("版本", "version"))
+    column = (width - 2 * _INSET - 28) / 2
+    for i, (name, key) in enumerate(fields):
+        x = _INSET + (i % 2) * (column + 28)
+        y = rule + 20 + (i // 2) * 72
+        _text(painter, QRectF(x, y, column, 23), name, 15, "#b6bdc7")
+        _text(painter, QRectF(x, y + 23, column, 31), details[key], 20)
+
+
+def _status(painter, x, width, label, value, color):
+    tint, edge = QColor(color), QColor(color)
+    tint.setAlphaF(.095)
+    edge.setAlphaF(.27)
+    painter.setBrush(tint)
+    painter.setPen(QPen(edge, 1.2))
+    painter.drawRoundedRect(QRectF(x, 23, width, 44), 22, 22)
+    _text(painter, QRectF(x + 16, 23, 38, 44), label, 16, color)
+    _text(painter, QRectF(x + 56, 23, width - 72, 44), value, 21, mono=True, align=Qt.AlignHCenter)
 
 
 class MoviePanel:
-    """复用整块右栏画布，只更新下方的进度和拍号。"""
+    """底图和字体只排版一次。按秒、小节、拍号刷新读数，逐帧移动进度条。"""
 
-    def __init__(self, song, difficulty: int, measures: int, duration: float):
+    def __init__(self, details: dict, cover: Path | None, measures: int, duration: float, width: int):
         self._total = measures
         self._duration = duration
         self._last = None
-        self._frame = QImage(PANEL_WIDTH, PANEL_HEIGHT, QImage.Format_RGB32)
+        self.width = width
+        lines, size = _title_lines(details["title"], width - _INSET * 2 - _JACKET - 20)
+        header_end = _INSET + max(_JACKET, (size + 10) * len(lines) + 48)
+        card_height = header_end + 26 + 20 + 2 * 72 + 54 + 30
+        self._top = card_height + _GAP
+        self.height = self._top + _STATUS_HEIGHT
+        self._frame = QImage(width, self.height, QImage.Format_RGB32)
         self._frame.fill(Qt.black)
+        self._controls = _glass(width, _STATUS_HEIGHT, .59)
+        with QPainter(self._controls) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setBrush(QColor("#89000000"))
+            painter.setPen(QPen(QColor("#40ffffff"), 1.2))
+            painter.drawRoundedRect(QRectF(_INSET, 82, width - 2 * _INSET, 40), 20, 20)
         with QPainter(self._frame) as painter:
-            _header(painter, song, difficulty)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.drawImage(0, 0, _glass(width, card_height, .49))
+            _header(painter, details, cover, width, lines, size, header_end)
 
     def frame(self, elapsed: float, measure: int, signature: str) -> memoryview:
         """缓冲区在下一帧复用。调用方在继续绘制之前将它写入编码器。"""
         with QPainter(self._frame) as painter:
-            painter.translate(0, _CONTROLS_TOP)
+            painter.translate(0, self._top)
             painter.setRenderHint(QPainter.Antialiasing)
             state = int(elapsed), measure, signature
             if self._last != state:
-                painter.fillRect(0, 0, PANEL_WIDTH, PANEL_HEIGHT - _CONTROLS_TOP, Qt.black)
-                painter.setPen(QPen(QColor("#2c2e3d"), 1))
-                painter.setBrush(QColor("#12131b"))
-                painter.drawRoundedRect(QRectF(_LEFT, 5, _WIDTH, 140), 20, 20)
-                _pill(painter, _LEFT + 20, 192, "小节", f"{measure} / {self._total}",
-                      "#24233e", "#49426f")
-                _pill(painter, _LEFT + 224, 136, "拍号", signature, "#112c2e", "#245455")
-                _text(painter, QRectF(_LEFT + 366, 25, 181, 46),
-                      f"{_time(elapsed)} / {_time(self._duration)}", 20, "#d5d7e3",
+                painter.drawImage(0, 0, self._controls)
+                _status(painter, _INSET, 176, "小节", f"{measure} / {self._total}", "#b3ebff")
+                _status(painter, _INSET + 190, 132, "拍号", signature, "#a3ebdc")
+                _text(painter, QRectF(_INSET + 334, 23, self.width - 2 * _INSET - 334, 44),
+                      f"{_time(elapsed)} / {_time(self._duration)}", 21, "#edf2fa",
                       mono=True, align=Qt.AlignRight)
                 self._last = state
-            x, y, length = _LEFT + 28, 106, _WIDTH - 56
-            painter.fillRect(_LEFT + 10, y - 12, _WIDTH - 20, 24, QColor("#12131b"))
-            gradient = QLinearGradient(x, y, x + length, y)
-            gradient.setColorAt(0, QColor("#63baff"))
-            gradient.setColorAt(1, QColor("#9f94ff"))
+            else:
+                painter.drawImage(0, 80, self._controls, 0, 80, self.width, 44)
+            x, y, length = _INSET + 21, 102, self.width - 2 * (_INSET + 21)
             head = x + min(1., max(0., elapsed / self._duration)) * length
-            for brush, end in ((QColor("#373947"), x + length), (gradient, head)):
-                pen = QPen(brush, 5)
-                pen.setCapStyle(Qt.RoundCap)
-                painter.setPen(pen)
+            for color, end in (("#505155", x + length), ("#86e8ff", head)):
+                painter.setPen(QPen(QColor(color), 5, Qt.SolidLine, Qt.RoundCap))
                 painter.drawLine(QPointF(x, y), QPointF(end, y))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#f3f6ff"))
-            painter.drawEllipse(QPointF(head, y), 8, 8)
+            painter.setPen(QPen(QColor("#b5f2ff"), 1.5))
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawEllipse(QPointF(head, y), 7.5, 7.5)
         return self._frame.constBits()

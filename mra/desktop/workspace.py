@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from functools import lru_cache
-import math
 from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
@@ -11,14 +11,16 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
+from ..analysis_layout import DIFFICULTY_COLORS, analysis_layout, chart_details
 from ..difficulty import (DIFFICULTY_NAMES, default_target_difficulties, difficulty_name,
-                          find_preview_video, meter_file_path, movie_path, sweep_maidata_path)
+                          find_preview_video, meter_file_path, movie_path, sweep_json_path, sweep_source_path)
 from ..simai_parser import parse_maidata_content
-from ..song_library import PROJECT_ROOT, chart_type
-from ..web_app import _SongCatalogIndex, _cover_path, _safe_song
+from ..song_library import PROJECT_ROOT
+from ..strip_sizing import export_height
+from ..sweeps import SweepEdits, marker_hash, sweep_revision
+from ..web_app import _SongCatalogIndex, _cover_path, _safe_song, save_sweep_edits
 from ..web_jobs import JobManager
 from .batch import BatchExport
-from .editor import edit_sweep_at, sweep_revision
 from .library import Library, file_url
 from .live import LiveViewer
 from .preferences import Preferences
@@ -37,24 +39,14 @@ def load_chart(root: Path, key: str, requested: int):
     if not charts:
         raise ValueError("这首歌没有可显示的谱面")
     difficulty = requested if requested in charts else default_target_difficulties(charts)[0]
-    chart = charts[difficulty]
-    tempos = [value for _, value in chart.bpm_timeline] or [song.bpm]
-    low, high = min(tempos), max(tempos)
-    duration = int(max(n.time_sec + n.duration_sec for n in chart.notes))
     # 只有缺少原曲的旧曲包才回退到预览视频及其时间偏移。
     track = folder / "track.mp3"
     has_track = track.is_file()
     video = None if has_track else find_preview_video(str(folder), difficulty)
     offset = _read_offset(folder, difficulty)[0] if video else song.first_offset
     info = {
-        "key": key, "title": song.title or key, "artist": song.artist,
-        "chartType": chart_type(folder, content),
-        "cover": file_url(_cover_path(folder)), "designer": chart.designer,
-        "difficulty": difficulty, "level": chart.level,
-        "difficultyName": difficulty_name(difficulty),
-        "bpmRange": f"{low:g}" if math.isclose(low, high) else f"{low:g} – {high:g}",
-        "chartDuration": f"{duration // 60}:{duration % 60:02d}",
-        "genre": song.genre, "version": song.version,
+        **chart_details(folder, content, song, difficulty),
+        "key": key, "cover": file_url(_cover_path(folder)),
         "charts": [{"number": n, "name": difficulty_name(n), "level": c.level}
                    for n, c in sorted(charts.items())],
         "track": file_url(track) if has_track else "",
@@ -62,9 +54,10 @@ def load_chart(root: Path, key: str, requested: int):
         "offsetMs": offset * 1000,
     }
     try:
-        revision = sweep_revision(folder, difficulty)
         manifest, scene = player_scene(folder, song, difficulty, live=True)
-        manifest["sweep_revision"] = revision
+        manifest["sweep_revision"] = sweep_revision(
+            folder, difficulty, content=content, state=manifest["sweep_state"],
+        )
         info["measureCount"] = len(manifest["timing"]["measure_boundaries"])
     except (ValueError, TypeError, LookupError, OSError, ArithmeticError) as exc:
         # 允许用户打开编辑器修复拍号/扫键文件，圆形谱面与原曲仍然可用。
@@ -78,7 +71,7 @@ def _chart_stamp(folder: Path, requested: int):
     paths = [folder / "maidata.txt", folder / "track.mp3", _cover_path(folder)]
     if (folder / "outputs").is_dir():
         for n in ([requested] if requested else DIFFICULTY_NAMES):
-            paths.extend((meter_file_path(folder, n), sweep_maidata_path(folder, n)))
+            paths.extend((meter_file_path(folder, n), sweep_source_path(folder, n)))
     signature = []
     for path in paths:
         if path:
@@ -111,6 +104,7 @@ class Workspace(QObject):
     _chartReady = Signal(int, object, str)
     _sweepReady = Signal(int, object, str)
     savingSweepChanged = Signal()
+    sweepInfoChanged = Signal()
     sceneReady = Signal(object, object)
 
     def __init__(self, root: Path, parent=None):
@@ -135,6 +129,9 @@ class Workspace(QObject):
         self._revision = 0
         self._saving_sweep = False
         self._manifest = {}
+        self._scene = None
+        self._undo: list[SweepEdits] = []
+        self._redo: list[SweepEdits] = []
         self._timer = QTimer(self, interval=240)
         self._timer.timeout.connect(self._poll)
         self._catalogReady.connect(self._catalog)
@@ -154,6 +151,12 @@ class Workspace(QObject):
     job = Property("QVariantMap", lambda self: self._snapshot, notify=jobChanged)
     exporting = Property(bool, lambda self: self.batch.running or self._snapshot.get("status") in ("queued", "running"),
                          notify=jobChanged)
+
+    difficultyColors = Property("QVariantList", lambda self: list(DIFFICULTY_COLORS), constant=True)
+
+    @Slot(float, float, float, result="QVariantMap")
+    def analysisLayout(self, width, height, strip_height):
+        return asdict(analysis_layout(width, height, strip_height))
 
     @Slot(str)
     def _set_import_status(self, text):
@@ -284,20 +287,65 @@ class Workspace(QObject):
     def _set_song(self, info, manifest, scene):
         self._song = info
         self._manifest = manifest
+        self._scene = scene
+        self._undo.clear()
+        self._redo.clear()
         self.sceneReady.emit(manifest, scene)
         self.songChanged.emit()
+        self.sweepInfoChanged.emit()
+        state = manifest.get("sweep_state")
+        if state and state.warnings:
+            self.notice.emit(state.warnings[0])
+
+    @Property("QVariantMap", notify=sweepInfoChanged)
+    def sweepInfo(self):
+        state = self._manifest.get("sweep_state")
+        if state is None:
+            return {"editable": False, "count": 0, "autoCount": 0, "isAuto": True,
+                    "canUndo": False, "canRedo": False}
+        return {"editable": state.editable, "count": sum(int(e[2]) for e in self._manifest["timing"]["rhythm_events"]),
+                "autoCount": len(state.automatic), "isAuto": state.edits == SweepEdits(),
+                "canUndo": bool(self._undo), "canRedo": bool(self._redo)}
 
     @Slot(int)
     def toggleSweep(self, index):
-        if (not self._song or self._loading or self._closed or self._saving_sweep
+        self._change_sweeps("toggle", index)
+
+    @Slot(str)
+    def changeSweeps(self, action):
+        self._change_sweeps(action)
+
+    def _change_sweeps(self, action, index=-1):
+        state = self._manifest.get("sweep_state")
+        if (not state or not self._song or self._loading or self._closed or self._saving_sweep
                 or self.exporting or self.live.playing):
             return
-        events = self._manifest.get("timing", {}).get("rhythm_events", [])
-        if not 0 <= index < len(events):
+        if not state.editable:
+            self.notice.emit("旧扫键标记与原谱不一致，请先检查 maidata_sweep.txt")
             return
-        seconds, _, marked = events[index]
+        previous = state.edits
+        if action == "toggle":
+            events = self._manifest["timing"]["rhythm_events"]
+            if not 0 <= index < len(events):
+                return
+            _, beat, marked = events[index]
+            edits = previous.toggled(beat, state.automatic)
+            text = "已取消扫键标记" if marked else "已标为扫键起点"
+        elif action == "undo" and self._undo:
+            edits, text = self._undo[-1], "已撤销扫键修改"
+        elif action == "redo" and self._redo:
+            edits, text = self._redo[-1], "已重做扫键修改"
+        elif action == "clear":
+            edits, text = SweepEdits("empty"), "已清空扫键标记，可按 Ctrl+Z 撤销"
+        elif action == "auto":
+            edits, text = SweepEdits(), "已恢复自动识别，可按 Ctrl+Z 撤销"
+        else:
+            return
+        if edits == previous:
+            return
         revision = self._revision
-        expected = self._manifest["sweep_revision"]
+        manifest, scene = self._manifest, self._scene
+        expected = manifest["sweep_revision"]
         key, difficulty = self._song["key"], self._song["difficulty"]
         self._saving_sweep = True
         self.savingSweepChanged.emit()
@@ -305,9 +353,19 @@ class Workspace(QObject):
         def edit():
             try:
                 folder = _safe_song(self.root, quote(key, safe=""))
-                edit_sweep_at(folder, difficulty, expected, seconds, marked)
-                result = _prepare_chart(self.root, key, difficulty, None)
-                self._sweepReady.emit(revision, result, "已取消扫键标记" if marked else "已标为扫键起点")
+                saved = save_sweep_edits(folder, difficulty, expected, edits)
+                updated = scene.with_sweeps(edits.marked(state.automatic))
+                if updated is None:
+                    # 未知布局或旧版场景缺少完整外环索引时，仍能通过重新分析显示正确结果。
+                    info, current, updated = _prepare_chart(self.root, key, difficulty, None)
+                    if current.get("sweep_revision") != saved:
+                        raise ValueError(info.get("stripError") or "谱面已变更，请按 F5 重新加载")
+                else:
+                    new_state = replace(state, path=sweep_json_path(folder, difficulty), edits=edits,
+                                        marker_hash=marker_hash(edits.serialize(difficulty)), created=False)
+                    current = {**manifest, "sweep_state": new_state, "sweep_revision": saved,
+                               "timing": {**manifest["timing"], "rhythm_events": updated.events}}
+                self._sweepReady.emit(revision, (current, updated, action, previous), text)
             except Exception as exc:
                 self._sweepReady.emit(revision, None, str(getattr(exc, "detail", exc)))
         self._pool.submit(edit)
@@ -319,11 +377,22 @@ class Workspace(QObject):
         if result:
             self._cached_chart.cache_clear()
         if result and revision == self._revision:
-            # 只刷新节奏条。保留暂停的时间、延迟和播放器会话。
-            info, manifest, scene = result
+            # 保存和重建都成功才移动历史指针。切谱后返回的旧任务不更新当前界面。
+            manifest, scene, action, previous = result
+            if action == "undo":
+                self._undo.pop()
+                self._redo.append(previous)
+            else:
+                if action == "redo":
+                    self._redo.pop()
+                else:
+                    self._redo.clear()
+                self._undo.append(previous)
+                del self._undo[:-100]
             self._manifest = manifest
+            self._scene = scene
             self.sceneReady.emit(manifest, scene)
-            text = info.get("stripError", text)
+            self.sweepInfoChanged.emit()
         self._saving_sweep = False
         self.savingSweepChanged.emit()
         if revision == self._revision:
@@ -365,7 +434,9 @@ class Workspace(QObject):
         self._job = None
         self._started = monotonic()
         self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName", "chartType")}
+        zoom = self.preferences.initialPlayback["zoom"]
         self._snapshot.update(song=self._song["key"], outputDir=str(directory),
+                              stripZoom=zoom, stripHeight=export_height(1080, zoom),
                               outputName=target.name, keepBoth=not overwrite,
                               status="queued", step="正在准备录制解析界面")
         self.jobChanged.emit()
@@ -384,14 +455,16 @@ class Workspace(QObject):
                 self._job = self._jobs.submit(folder, self._snapshot["difficulty"], movie=True,
                                               output_dir=Path(self._snapshot["outputDir"]),
                                               output_name=self._snapshot["outputName"],
-                                              keep_both=self._snapshot["keepBoth"])
+                                              keep_both=self._snapshot["keepBoth"],
+                                              strip_zoom=self._snapshot["stripZoom"])
             except Exception as exc:
                 self._timer.stop()
                 self._snapshot.update(status="failed", error=str(exc))
                 self.jobChanged.emit()
                 return
         snapshot = self._job.to_dict()
-        for key in ("title", "cover", "difficultyName", "chartType", "outputDir", "outputName", "keepBoth"):
+        for key in ("title", "cover", "difficultyName", "chartType", "outputDir", "outputName",
+                    "keepBoth", "stripZoom", "stripHeight"):
             snapshot[key] = self._snapshot[key]
         snapshot["elapsed"] = int(monotonic() - self._started)
         snapshot["stopping"] = self._snapshot.get("stopping", False)

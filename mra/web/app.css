@@ -137,36 +137,33 @@ button.danger { color: white; background: var(--danger); }
 .check input { min-height: 0; }
 /* 宽屏并排展示拍号和扫键两个编辑器；窄屏断点下改为上下排列。 */
 .editors { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-.editors .panel { padding: 16px; }
+.editors .panel { padding: 16px; min-width: 0; }
 .editor-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 textarea {
   display: block; width: 100%; min-height: 420px; resize: vertical; padding: 14px;
   font: 13px/1.6 Consolas, "Microsoft YaHei", monospace; outline: none;
 }
-/* 小节号侧栏与 textarea 组成连续边框；minmax(0, 1fr) 防止长谱面行撑开网格。 */
-.sweep-editor-frame {
-  display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: stretch;
+/* 扫键点按小节分组。修正与是否选中使用独立的视觉提示。 */
+.sweep-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.sweep-tools button { min-height: 32px; padding: 0 12px; font-size: 13px; }
+#sweepSummary, .sweep-help { margin: 10px 0; color: var(--muted); font-size: 13px; }
+#sweepSummary { color: var(--cyan); }
+#sweepPoints {
+  height: 320px; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px;
+  background: rgba(7,9,15,.85); border-radius: 12px; border: 1px solid var(--line);
 }
-.sweep-editor-frame textarea {
-  min-width: 0; border-radius: 0 11px 11px 0;
+.sweep-row { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; }
+.sweep-row + .sweep-row { border-top: 1px solid var(--line); }
+.sweep-row > span { min-width: 38px; text-align: right; color: var(--muted); font: 600 13px/34px Consolas, monospace; }
+.sweep-row > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.sweep-point {
+  min-height: 34px; min-width: 34px; padding: 0 7px; border-radius: 9px; color: var(--text);
+  background: rgba(200,220,255,.08); border-color: var(--line); font: 600 14px Consolas, monospace;
 }
-.sweep-measure-gutter {
-  position: relative; min-height: 420px; overflow: hidden; user-select: none;
-  border: 1px solid rgba(148, 158, 187, .25); border-right: 0;
-  border-radius: 11px 0 0 11px; background: rgba(255, 255, 255, .035);
-  color: var(--cyan);
-}
-/* 字体、行高、上下内边距与 textarea 保持一致，确保每个小节号逐行对齐。
-   JS 只平移这个 pre 跟随滚动；侧栏裁切超出可视范围的编号。 */
-.sweep-measure-gutter pre {
-  position: absolute; top: 0; right: 0; left: 0; margin: 0; padding: 14px 10px;
-  color: inherit; background: transparent; text-align: right; white-space: pre;
-  font: 700 13px/1.6 Consolas, "Microsoft YaHei", monospace;
-  will-change: transform;
-}
-.sweep-editor-frame:focus-within .sweep-measure-gutter {
-  border-color: var(--cyan); box-shadow: -2px 0 0 0 rgba(73, 215, 255, .25);
-}
+.sweep-point[aria-pressed=true] { background: var(--cyan); color: #022531; }
+.sweep-point.changed { box-shadow: inset 0 -3px var(--accent); }
+.sweep-point:hover { border-color: var(--cyan); }
+.sweep-help { margin-bottom: 0; line-height: 1.5; }
 /* 任务面板：进度条宽度由 JS 快照更新，日志限定高度并独立滚动。 */
 .job-panel { margin-top: 16px; padding: 16px; }
 .progress { height: 8px; border-radius: 999px; overflow: hidden; background: rgba(255,255,255,.08); }

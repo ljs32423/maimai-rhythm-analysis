@@ -32,9 +32,10 @@ Item {
     readonly property real chartMs: position - (song.offsetMs || 0) - shift
     readonly property bool playing: nativeView ? liveView.playing : media.playbackState === MediaPlayer.PlayingState
     readonly property bool active: !!song.key && !desk.loading
+    readonly property bool canEditSweep: active && strip.ready && !playing && !exporting && desk.sweepInfo.editable
     signal expand()
     signal skip(int step)
-    signal edit(int tab)
+    signal editMeter()
     signal message(string text)
 
     function prepareViewer() {
@@ -213,7 +214,7 @@ Item {
     }
 
     readonly property bool menuOpen: options.visible || difficultyList.visible || versionsList.visible || controls.navigating
-    readonly property bool editing: controls.editing
+    readonly property bool editing: controls.editing || quickHeight.activeFocus
     readonly property alias controlSurface: info
     readonly property var transport: player
     readonly property var stripModel: strip
@@ -226,17 +227,13 @@ Item {
         id: analysis
         width: parent.width
         height: parent.height - strip.height
-        readonly property real panelMargin: Math.min(48, Math.max(16, width * .02))
-        // 用移动前的圆盘和卡片外沿计算留白差。两栏等量左移，窄窗口保留原位。
-        readonly property int leftShift: {
-            const left = preview.x + Math.max(0, preview.width - height) / 2
-            const right = panelMargin + info.padding
-            return Math.round(Math.max(0, Math.min(width * .03, (left - right) / 2)))
-        }
+        readonly property var metrics: desk.analysisLayout(width, player.height, strip.height)
+        readonly property real panelMargin: metrics.margin
+        readonly property int leftShift: metrics.shift
         Item {
             id: preview
             anchors.left: parent.left
-            anchors.leftMargin: Math.max(4, Math.min(8, player.width * .005))
+            anchors.leftMargin: analysis.metrics.inset
             anchors.right: parent.right
             anchors.rightMargin: info.width + analysis.panelMargin
             height: parent.height
@@ -300,9 +297,9 @@ Item {
             id: info
             anchors.right: parent.right
             anchors.rightMargin: analysis.panelMargin + analysis.leftShift
-            width: Math.max(430, Math.min(820, player.width * .34))
+            width: analysis.metrics.column
             height: parent.height
-            readonly property real padding: Math.min(24, Math.max(10, player.width * .01))
+            readonly property real padding: analysis.metrics.padding
             readonly property bool compact: height < 640
 
             GlassPane {
@@ -346,7 +343,9 @@ Item {
                 id: details
                 width: parent.width - info.padding * 2
                 anchors.centerIn: parent
-                anchors.verticalCenterOffset: toolbar.visible ? 26 : 0
+                // 曲名换行时也给轨道高度框预留空隙，不在鼠标悬停时移动控件。
+                anchors.verticalCenterOffset: toolbar.visible
+                    ? Math.min(26, (info.height - height) / 2 - heightPanel.height - 4) : 0
                 spacing: info.compact ? 12 : 18
                 GlassPane {
                     width: parent.width
@@ -375,10 +374,11 @@ Item {
                             HoverHandler { id: songHover }
                         }
                         Row {
-                            spacing: 10
+                            spacing: 8
                             ActionButton {
+                                id: version
                                 objectName: "switchVersion"
-                                height: 25
+                                height: 28
                                 implicitWidth: player.versions.length ? 66 : 45
                                 text: (player.song.chartType || "") + (player.versions.length ? "  ⇄" : "")
                                 font.pixelSize: 12; checked: true
@@ -403,25 +403,58 @@ Item {
                                     }
                                 }
                             }
-                            Row {
+                            ActionButton {
                                 id: difficulty
                                 objectName: "difficulty"
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Ink {
-                                    text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
-                                    color: diffHover.hovered ? "#ffffff" : "#e8ecf2"
-                                    font.bold: true; font.pixelSize: 13
+                                readonly property var colors: desk.difficultyColors
+                                readonly property bool selectable: (player.song.charts || []).length > 1
+                                text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
+                                hint: selectable ? "切换难度" : ""
+                                Accessible.name: selectable ? "切换难度，当前 " + text : text
+                                height: version.height
+                                width: Math.min(implicitWidth, Math.max(0, label.width - version.width - parent.spacing))
+                                implicitWidth: difficultyText.implicitWidth + (selectable ? 54 : 0)
+                                enabled: selectable
+                                opacity: 1
+                                checked: selectable
+                                flat: !selectable
+                                accent: colors[player.song.difficulty] || colors[0]
+                                contentItem: Item {
+                                    Ink {
+                                        id: difficultyText
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: difficulty.selectable ? 12 : 0
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: difficulty.selectable ? 42 : 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: difficulty.text
+                                        color: difficulty.hovered ? "#ffffff" : Qt.lighter(difficulty.accent, 1.14)
+                                        font.bold: true
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
+                                    }
+                                    Rectangle {
+                                        visible: difficulty.selectable
+                                        anchors.right: parent.right; anchors.rightMargin: 31
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 1; height: 14; color: Qt.alpha(difficulty.accent, .4)
+                                    }
+                                    Glyph {
+                                        objectName: "difficultyArrow"
+                                        visible: difficulty.selectable
+                                        anchors.right: parent.right; anchors.rightMargin: 7
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 17; height: 17
+                                        symbol: "chevronDown"; tint: difficulty.accent
+                                        rotation: difficultyList.visible ? 180 : 0
+                                        Behavior on rotation { NumberAnimation { duration: 120 } }
+                                    }
                                 }
-                                Ink {
-                                    visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
-                                    color: "#bfc6cf"; text: "▾"
-                                }
-                                HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: difficultyList.open() }
+                                onClicked: difficultyList.visible ? difficultyList.close() : difficultyList.open()
                                 GlassPopup {
                                     id: difficultyList
                                     objectName: "difficultyList"
+                                    focus: true
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                                     y: parent.height + 5
                                     padding: 5
                                     contentItem: Column {
@@ -430,10 +463,12 @@ Item {
                                             model: player.song.charts || []
                                             ActionButton {
                                                 required property var modelData
-                                                width: 182; implicitHeight: 32; flat: true
-                                                text: modelData.name + "  " + modelData.level
+                                                objectName: "difficultyChoice" + modelData.number
+                                                width: Math.max(188, difficulty.width); implicitHeight: 32; flat: true
+                                                text: modelData.name + " · Lv." + (modelData.level || "—")
                                                 checked: player.song.difficulty === modelData.number
-                                                accent: ["","#45c8ff","#9ade51","#ffd54f","#ff7d7d","#cf8bff","#f2ecff","#84e7ff"][modelData.number]
+                                                glyph: checked ? "check" : ""
+                                                accent: difficulty.colors[modelData.number] || difficulty.colors[0]
                                                 onClicked: {
                                                     difficultyList.close()
                                                     if (!checked) desk.select(player.song.key, modelData.number)
@@ -512,21 +547,22 @@ Item {
         objectName: "strip"
         anchors.bottom: parent.bottom
         width: parent.width
-        height: Math.round(baseHeight * displayZoom)
+        height: Math.min(maxHeightPx, Math.round(baseHeight * player.zoom))
         positionMs: player.chartMs
         playbackRate: player.rate
         readonly property int baseHeight: defaultHeight(player.height)
         // 小窗口给右侧工具栏和播放控件留出空间。窗口恢复后继续使用保存的缩放。
-        readonly property real maxZoom: Math.max(.5, Math.min(2, Math.floor((player.height - 520) * 20 / baseHeight) / 20))
-        readonly property real displayZoom: Math.min(maxZoom, player.zoom)
-        function adjustZoom(ratio) {
-            player.zoom = Math.max(.5, Math.min(maxZoom, Math.round(ratio * 20) / 20))
+        readonly property int minHeightPx: Math.ceil(baseHeight / 2)
+        readonly property int maxHeightPx: Math.max(minHeightPx, Math.min(baseHeight * 2, player.height - 520))
+        function setHeightPx(value) {
+            const target = Math.max(minHeightPx, Math.min(maxHeightPx, Math.round(value)))
+            if (target !== height) player.zoom = target / baseHeight
         }
         MouseArea {
             id: markers
             objectName: "stripMarkers"
             anchors.fill: parent
-            enabled: player.active && strip.ready && !player.playing && !player.exporting
+            enabled: player.canEditSweep
             acceptedButtons: Qt.RightButton
             hoverEnabled: enabled
             // 即使鼠标没有移动，定位、缩放和窗口尺寸变化也要重新做命中测试。
@@ -551,17 +587,17 @@ Item {
             cursorShape: Qt.SizeVerCursor
             preventStealing: true
             property real grabOffset: 0
-            onPressed: mouse => grabOffset = mouse.y
+            onPressed: mouse => {
+                player.forceActiveFocus()
+                grabOffset = mouse.y
+            }
             onPositionChanged: mouse => {
-                if (pressed) strip.adjustZoom((strip.height - mouse.y + grabOffset) / strip.baseHeight)
+                if (pressed) strip.setHeightPx(strip.height - mouse.y + grabOffset)
             }
             onDoubleClicked: player.zoom = 1
-            ToolTip.visible: containsMouse && !pressed
-            ToolTip.delay: 600
-            ToolTip.text: "上下拖动调整轨道高度，双击恢复默认"
             Rectangle {
                 width: parent.width; height: 2
-                visible: resizeHandle.containsMouse || resizeHandle.pressed
+                visible: heightPanel.visible
                 color: "#86e8ff"
             }
         }
@@ -573,5 +609,49 @@ Item {
             text: strip.error || player.song.stripError || ""
             color: "#ffad92"
         }
+    }
+
+    // 在输入框下层接收外部点击，确认高度后让原来的控件继续处理这次点击。
+    MouseArea {
+        anchors.fill: parent
+        enabled: quickHeight.activeFocus
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: mouse => {
+            player.forceActiveFocus()
+            mouse.accepted = false
+        }
+    }
+    // 固定在控制栏下方，避开 DWM 圆盘四角的黑色遮罩。移出细线时短暂保留输入框。
+    Rectangle {
+        id: heightPanel
+        objectName: "stripHeightPanel"
+        x: Math.round(info.x + (info.width - width) / 2)
+        anchors.bottom: strip.top; anchors.bottomMargin: 2
+        width: heightRow.width + 16; height: 30; radius: 10
+        color: "#f5181b20"; border.color: "#6886e8ff"
+        readonly property bool active: resizeHandle.containsMouse || resizeHandle.pressed
+                                       || heightHover.hovered || quickHeight.activeFocus
+        visible: player.active && !player.menuOpen && !player.obscured && (active || linger.running)
+        onActiveChanged: if (!active) linger.restart()
+        Timer { id: linger; interval: 800 }
+        HoverHandler { id: heightHover; margin: 5 }
+        Row {
+            id: heightRow
+            anchors.centerIn: parent
+            spacing: 6
+            Ink {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "轨道高度"; font.pixelSize: 12
+            }
+            StripHeightField {
+                id: quickHeight
+                objectName: "stripHeightQuickInput"
+                track: strip
+                height: 24
+            }
+        }
+        ToolTip.visible: heightHover.hovered && !quickHeight.hovered && !quickHeight.activeFocus
+        ToolTip.delay: 500
+        ToolTip.text: "拖动上沿或输入高度，双击上沿恢复默认"
     }
 }

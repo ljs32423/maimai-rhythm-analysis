@@ -69,6 +69,7 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: win.hotkeys; onActivated: stage.toggle() }
     Shortcut { sequence: "Left"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs - 1000) }
     Shortcut { sequence: "Right"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs + 1000) }
+    SweepShortcuts { enabled: win.hotkeys && stage.canEditSweep && !desk.savingSweep }
     Shortcut { sequence: "Ctrl+G"; enabled: win.hotkeys; onActivated: stage.navigate() }
     Shortcut { sequence: "Ctrl+B"; enabled: win.hotkeys; autoRepeat: false; onActivated: stage.toggleBookmark() }
     Shortcut { sequence: "Shift+Left"; enabled: win.hotkeys; onActivated: stage.stepMeasure(-1) }
@@ -122,7 +123,7 @@ ApplicationWindow {
         onExpand: win.fullscreen()
         onHome: win.home(false)
         onSkip: step => win.skip(step)
-        onEdit: tab => editorDialog.show(win.song.key,win.song.difficulty,win.song.title,tab)
+        onEditMeter: editorDialog.show(win.song.key, win.song.difficulty, win.song.title)
         onShowExport: chooseFolder => {
             if (batchExport.running) queue.open()
             else if (chooseFolder) exportFolder.choose(false)

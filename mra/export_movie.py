@@ -12,21 +12,20 @@ from fractions import Fraction
 
 import numpy as np
 
+from .analysis_layout import analysis_layout, chart_details
 from .difficulty import movie_path
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
 from .majdata_runtime import require_viewer
 from .movie_audio import prepare_audio
 from .movie_capture import live_frames
-from .movie_panel import MoviePanel, PANEL_HEIGHT, PANEL_WIDTH
+from .movie_panel import MoviePanel
 from .movie_strip import MovieStrip
 from .render_preview import RECORD_QUALITY
-from .simai_parser import parse_maidata
+from .simai_parser import parse_maidata_content
+from .strip_sizing import export_height
 
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 60
-STRIP_HEIGHT = 144
-SIDE = HEIGHT - STRIP_HEIGHT
-LEFT_MARGIN = 134
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -61,20 +60,43 @@ class _EncodingError(RuntimeError):
     pass
 
 
+class _Playfield:
+    """复用内接圆遮罩。只在圆周附近做亚像素混合，不改写帧源和原始时码。"""
+
+    def __init__(self, side):
+        y, x = np.ogrid[:side, :side]
+        radius = side / 2
+        coverage = radius + .5 - np.hypot(x + .5 - radius, y + .5 - radius)
+        self._inside = (coverage >= 1).astype(np.uint8)
+        self._edge = np.nonzero((coverage > 0) & (coverage < 1))
+        self._alpha = coverage[self._edge].astype(np.float32)[:, None]
+
+    def draw(self, target, source):
+        import cv2
+
+        # 目标四角在整条视频中保持初始的纯黑色。
+        cv2.copyTo(source, self._inside, target)
+        edge = self._edge
+        target[edge[0], edge[1], :3] = source[edge[0], edge[1], :3] * self._alpha + .5
+
+
 def _write_frames(pipe, source, strip, panel, offset, frames, progress):
-    # 复用一张画布。录制时只传这张已排好的完整界面，不经过预览视频文件。
+    # 复用一张画布。圆角外不会混入采集窗口的计时器或工具按钮。
     canvas = np.zeros((HEIGHT, WIDTH, 4), np.uint8)
     canvas[:, :, 3] = 255
-    x = LEFT_MARGIN + SIDE + 128
-    y = (SIDE - PANEL_HEIGHT) // 2
-    info = canvas[y:y + PANEL_HEIGHT, x:x + PANEL_WIDTH]
+    upper = HEIGHT - strip.height
+    layout = analysis_layout(WIDTH, HEIGHT, strip.height)
+    mask = _Playfield(layout.side)
+    viewport = canvas[:layout.side, layout.left:layout.left + layout.side]
+    y = (upper - panel.height) // 2
+    info = canvas[y:y + panel.height, layout.card_x:layout.card_x + panel.width]
     for index, circle in enumerate(source):
         elapsed = index / FPS
         chart_time = elapsed - offset
         _, _, measure, signature = strip.state(chart_time)
-        canvas[:SIDE, LEFT_MARGIN:LEFT_MARGIN + SIDE] = circle
+        mask.draw(viewport, circle)
         bar = np.frombuffer(strip.frame(chart_time), np.uint8)
-        canvas[SIDE:] = bar.reshape(STRIP_HEIGHT, WIDTH, 4)
+        canvas[upper:] = bar.reshape(strip.height, WIDTH, 4)
         info[:] = np.frombuffer(panel.frame(elapsed, measure, signature), np.uint8).reshape(info.shape)
         pipe.write(canvas)
         if index % 30 == 0:
@@ -137,17 +159,21 @@ def _publish_movie(output: Path, target: Path, keep_both: bool) -> Path:
 
 
 def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | None = None,
-                 *, output_name: str | None = None, keep_both: bool = False) -> Path:
+                 *, output_name: str | None = None, keep_both: bool = False,
+                 strip_zoom: float = 1.) -> Path:
     """仅写入待校验的成片，校验成功后原子替换旧文件。"""
     from PySide6.QtGui import QGuiApplication
-    from .export_player import player_scene
+    from .export_player import _find_cover, player_scene
 
     progress(.01, "正在检查谱面和音频")
     song_dir = Path(song_dir).resolve()
     for name in ("maidata.txt", "track.mp3"):
         if not (song_dir / name).is_file():
             raise FileNotFoundError(f"缺少 {name}")
-    song = parse_maidata(str(song_dir / "maidata.txt"))
+    strip_height = export_height(HEIGHT, strip_zoom)
+    layout = analysis_layout(WIDTH, HEIGHT, strip_height)
+    content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
+    song = parse_maidata_content(content)
     chart = song.charts.get(difficulty)
     if not chart or not chart.notes:
         raise ValueError("所选难度不存在或没有音符")
@@ -169,7 +195,9 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
     if not isinstance(app, QGuiApplication):
         raise RuntimeError("需要 Qt 图形环境来绘制解析视频")
     manifest, scene = player_scene(song_dir, song, difficulty, live=True)
-    strip = MovieStrip(manifest, scene, WIDTH, STRIP_HEIGHT)
+    for warning in manifest["sweep_state"].warnings:
+        print(f"扫键标记提示  {warning}", flush=True)
+    strip = MovieStrip(manifest, scene, WIDTH, strip_height)
     measures = len(manifest["timing"]["measure_boundaries"])
     tmp = Path(tempfile.gettempdir())
     if tmp.stat().st_dev != target.parent.stat().st_dev:
@@ -181,13 +209,14 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         duration = prepare_audio(song_dir / "track.mp3", chart.notes, song.first_offset,
                                  home / "SFX", audio)
         frames = math.ceil(duration * FPS - .0001)
-        panel = MoviePanel(song, difficulty, measures, frames / FPS)
+        panel = MoviePanel(chart_details(song_dir, content, song, difficulty), _find_cover(song_dir),
+                           measures, frames / FPS, layout.card_width)
         for codec in dict.fromkeys((caps.selected, "libx264")):
             progress(.04, "正在启动实时预览")
             print(f"视频编码器 {codec}，共 {frames} 帧", flush=True)
             command = _command(caps.ffmpeg, codec, audio, output, frames / FPS)
             try:
-                with closing(live_frames(song_dir, difficulty, frames, FPS, SIDE)) as source:
+                with closing(live_frames(song_dir, difficulty, frames, FPS, layout.side)) as source:
                     _encode(command, source, strip, panel, song.first_offset, frames, progress)
                 progress(.99, "正在校验画面、帧数和音轨")
                 _verify(output, frames)

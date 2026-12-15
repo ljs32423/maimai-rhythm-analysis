@@ -16,7 +16,7 @@ maimai 节奏解析网页生成器
   - simai_parser: 解析 maidata.txt（含变速 BPM 时间线）与音符时长；
   - visualize: 计算节奏事件，提供 SVG 像素常量与分段渲染 render_strip_svg_segments；
   - difficulty: 统一新/旧目录布局下的 HTML、预览视频、分段、offset 等路径约定；
-  - meter / sweep_marks: 提供拍号小节线与人工扫键标记，参与状态栏与滚动内容；
+  - meter / sweeps: 提供拍号小节线与人工扫键标记，参与状态栏与滚动内容；
   - build_cache: 基于内容指纹的增量缓存，避免输入未变时重复生成；
   - align_audio.py（外部工具）: 产出 offset 文本，驱动 PV 与节奏条同步。
 
@@ -50,7 +50,6 @@ from .visualize import (compute_rhythm_events, PX_PER_BEAT, PAD_X,
                         NOTE_AREA_H, LABEL_GAP, LABEL_AREA_H, NOTE_CY,
                         NOTE_OUTER_DIAMETER, SEGMENT_BEATS,
                         STRIP_SEGMENT_BLEED_PX, STRIP_SEGMENT_MARKER,
-                        ensure_sweep_maidata_for_song,
                         render_strip_svg_segments)
 from .difficulty import (DIFFICULTY_NAMES, analysis_html_path, default_target_difficulties,
                          difficulty_file_stem, find_preview_video,
@@ -58,9 +57,9 @@ from .difficulty import (DIFFICULTY_NAMES, analysis_html_path, default_target_di
                          meter_file_path,
                          offset_file_path, preview_video_candidates,
                          strip_segment_base_path, strip_svg_path,
-                         sweep_maidata_path)
+                         sweep_source_path)
 from .song_library import PROJECT_ROOT, find_song_dirs
-from .sweep_marks import apply_sweep_maidata
+from .sweeps import apply_sweep_marks
 from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
                           media_fingerprint)
 
@@ -299,7 +298,7 @@ def _html_input_fingerprint(
         "svg_scale": SVG_SCALE,
         "segment_bleed_px": STRIP_SEGMENT_BLEED_PX,
         "maidata": file_fingerprint(song_root / "maidata.txt"),
-        "sweep": file_fingerprint(sweep_maidata_path(song_root, difficulty)),
+        "sweep": file_fingerprint(sweep_source_path(song_root, difficulty)),
         "meter": file_fingerprint(meter_file_path(song_root, difficulty)),
         "offset": file_fingerprint(offset),
         "strip_svg": file_fingerprint(strip_svg_path(song_root, difficulty)),
@@ -394,15 +393,6 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     if diff_id not in song.charts:
         print(f'  [{song_id}] 无难度 {diff_name}')
         return
-    if analysis is None:
-        sweep_path, sweep_created = ensure_sweep_maidata_for_song(
-            song_root, song, diff_id,
-        )
-        if sweep_created:
-            print(
-                f'  [{song_id}] 已创建人工扫键标记文件 '
-                f'{sweep_path.relative_to(song_root)}',
-            )
     ch = song.charts[diff_id]
     if not ch.notes:
         return
@@ -412,10 +402,10 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
     )
     sweep_result = (
         analysis.sweep_result if analysis is not None
-        else apply_sweep_maidata(rhythm_events, song_root, diff_id)
+        else apply_sweep_marks(rhythm_events, song_root, diff_id)
     )
     if sweep_result.created:
-        print(f'  [{song_id}] 已创建人工扫键标记文件 {sweep_result.path.name}')
+        print(f'  [{song_id}] 已迁移旧扫键标记到 {sweep_result.path.name}')
     for warning in sweep_result.warnings:
         print(f'  [{song_id}] 扫键标记警告: {warning}')
 

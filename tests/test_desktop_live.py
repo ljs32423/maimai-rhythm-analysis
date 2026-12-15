@@ -17,7 +17,8 @@ from PySide6.QtTest import QTest
 from mra.desktop.__main__ import create_window
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
-from mra.difficulty import DIFFICULTY_NAMES, sweep_maidata_path
+from mra.difficulty import DIFFICULTY_NAMES, sweep_json_path, sweep_maidata_path
+from mra.sweeps import SweepEdits
 from mra.web_app import read_sweep
 
 
@@ -137,11 +138,25 @@ class DesktopLiveTests(unittest.TestCase):
         self.wait_for(lambda: menu.property("opened"))
         return [item for item in menu.findChildren(QQuickItem) if item.isVisible()]
 
+    def click_item(self, item):
+        point = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+        QTest.mouseMove(self.win, point)
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, point)
+        QCoreApplication.processEvents()
+
+    def type_height(self, field, digits):
+        self.click_item(field)
+        self.assertTrue(field.hasActiveFocus())
+        QTest.keyClick(self.win, Qt.Key_A, Qt.ControlModifier)
+        for digit in digits:
+            QTest.keyClick(self.win, Qt.Key(ord(digit)))
+        self.assertEqual(field.property("text"), digits)
+
     def test_playback_options_show_viewer_without_source_choices(self):
         self.load()
         items = self.open_options()
         labels = {item.property("text") for item in items}
-        self.assertTrue({"MajdataViewX", "键音", "音符流速", "节奏条缩放", "上一首", "下一首"} <= labels)
+        self.assertTrue({"MajdataViewX", "键音", "音符流速", "轨道高度", "上一首", "下一首"} <= labels)
         self.assertTrue({"实时简图", "已录视频", "重试 MajdataViewX", "A–B 循环"}.isdisjoint(labels))
         self.assertFalse(any(item.property("text") == "MajdataViewX" and hasattr(item, "clicked")
                              for item in items))
@@ -246,10 +261,13 @@ class DesktopLiveTests(unittest.TestCase):
         QTest.mousePress(self.win, Qt.LeftButton, Qt.NoModifier, point)
         QTest.mouseMove(self.win, end)
         QTest.mouseRelease(self.win, Qt.LeftButton, Qt.NoModifier, end)
-        self.assertEqual(self.player.property("zoom"), 1.25)
-        self.assertGreater(strip.height(), 180)
+        self.assertEqual(strip.height(), 182)
+        self.assertAlmostEqual(self.player.property("zoom"), 182 / 146)
+        self.assertTrue(self.win.findChild(QQuickItem, "stripHeightPanel").isVisible())
+        self.assertEqual(self.win.findChild(QQuickItem, "stripHeightQuickInput").property("text"), "182")
+        self.assertEqual(self.win.findChild(QQuickItem, "stripHeightInput").property("text"), "182")
         self.assertTrue(strip.speedLimited)
-        self.assertEqual(self.ws.preferences.initialPlayback["zoom"], 1.25)
+        self.assertAlmostEqual(self.ws.preferences.initialPlayback["zoom"], 182 / 146)
         self.assertEqual(self.viewport.height() + strip.height(), 810)
         QTest.mouseDClick(self.win, Qt.LeftButton, Qt.NoModifier,
                           handle.mapToScene(QPointF(600, 3)).toPoint())
@@ -263,6 +281,122 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(strip.height(), 146)
         self.assertEqual(self.player.property("clockMs"), 750)
         self.assertEqual(strip.positionMs, 500)
+
+    def test_strip_height_input_syncs_with_options_and_clamps_on_small_windows(self):
+        self.win.resize(1440, 810)
+        self.load()
+        strip = self.win.findChild(QQuickItem, "strip")
+        quick = self.win.findChild(QQuickItem, "stripHeightQuickInput")
+        field = self.win.findChild(QQuickItem, "stripHeightInput")
+        self.session.play.reset_mock()
+        self.player.setProperty("immersive", True)
+        QTest.mouseMove(self.win, strip.mapToScene(QPointF(500, 3)).toPoint())
+        self.wait_for(quick.isVisible)
+        self.type_height(quick, "173")
+        self.assertFalse(self.win.property("hotkeys"))
+        QTest.keyClick(self.win, Qt.Key_Return)
+        self.assertEqual(strip.height(), 173)
+        self.assertEqual(field.property("text"), "173")
+        self.assertTrue(self.win.property("hotkeys"))
+        self.assertAlmostEqual(self.ws.preferences.initialPlayback["zoom"], 173 / 146)
+
+        self.player.setProperty("immersive", False)
+        self.open_options()
+        self.type_height(field, "171")
+        QTest.keyClick(self.win, Qt.Key_Up)
+        self.assertEqual(strip.height(), 172)
+        QTest.keyClick(self.win, Qt.Key_Down)
+        self.assertEqual(strip.height(), 171)
+        QTest.keyClick(self.win, Qt.Key_Return)
+        self.click_item(self.win.findChild(QQuickItem, "stripHeightMinus"))
+        self.assertEqual(strip.height(), 170)
+        self.click_item(self.win.findChild(QQuickItem, "stripHeightPlus"))
+        self.assertEqual(quick.property("text"), "171")
+        self.type_height(field, "999")
+        QTest.keyClick(self.win, Qt.Key_Return)
+        self.assertEqual(strip.height(), 290)
+        self.assertFalse(self.win.findChild(QQuickItem, "stripHeightPlus").isEnabled())
+        self.win.resize(1040, 660)
+        QCoreApplication.processEvents()
+        self.assertEqual(field.property("text"), "140")
+        self.win.resize(1440, 810)
+        QCoreApplication.processEvents()
+        self.assertEqual(field.property("text"), "290")
+        self.type_height(field, "1")
+        QTest.keyClick(self.win, Qt.Key_Return)
+        self.assertEqual(strip.height(), 73)
+        self.click_item(self.win.findChild(QQuickItem, "resetStripHeight"))
+        self.assertEqual(strip.height(), 146)
+        self.assertEqual(self.player.property("zoom"), 1)
+        self.session.play.assert_not_called()
+
+    def test_height_input_escape_cancels_and_click_outside_confirms(self):
+        self.win.resize(1440, 810)
+        self.load()
+        strip = self.win.findChild(QQuickItem, "strip")
+        field = self.win.findChild(QQuickItem, "stripHeightQuickInput")
+        QTest.mouseMove(self.win, strip.mapToScene(QPointF(700, 3)).toPoint())
+        self.wait_for(field.isVisible)
+        self.type_height(field, "175")
+        QTest.keyClick(self.win, Qt.Key_Escape)
+        self.assertEqual(strip.height(), 146)
+        self.assertEqual(field.property("text"), "146")
+        self.assertFalse(self.win.property("showingLibrary"))
+        self.type_height(field, "149")
+        self.click_item(self.viewport)
+        self.assertEqual(strip.height(), 149)
+        self.wait_for(lambda: not field.isVisible())
+        self.assertTrue(self.win.property("hotkeys"))
+
+    def test_height_panel_clears_controls_and_entire_native_viewer_at_maximum_height(self):
+        self.load()
+        strip = self.win.findChild(QQuickItem, "strip")
+        panel = self.win.findChild(QQuickItem, "stripHeightPanel")
+        controls = self.win.findChild(QQuickItem, "analysisControls")
+        self.player.setProperty("zoom", 2.)
+        for size in ((1040, 660), (1040, 780), (1440, 810), (1420, 930)):
+            with self.subTest(size=size):
+                self.win.resize(*size)
+                QCoreApplication.processEvents()
+                QTest.mouseMove(self.win, strip.mapToScene(QPointF(550, 3)).toPoint())
+                self.wait_for(panel.isVisible)
+                origin = panel.mapToScene(QPointF())
+                self.assertGreater(origin.x(), self.viewport.mapToScene(QPointF(self.viewport.width(), 0)).x())
+                self.assertGreaterEqual(origin.y(), controls.mapToScene(QPointF(0, controls.height())).y())
+                self.assertLess(origin.y() + panel.height(), strip.y())
+
+    def test_difficulty_button_stays_visible_in_fullscreen_and_switches_chart(self):
+        self.load()
+        self.player.setProperty("immersive", True)
+        button = self.win.findChild(QQuickItem, "difficulty")
+        arrow = self.win.findChild(QQuickItem, "difficultyArrow")
+        self.assertTrue(arrow.isVisible())
+        self.assertTrue(button.isEnabled())
+        self.assertIn("MASTER", button.property("text"))
+        self.click_item(arrow)
+        popup = self.win.findChild(QObject, "difficultyList")
+        self.wait_for(lambda: popup.property("opened"))
+        self.click_item(button)
+        self.assertFalse(popup.property("visible"))
+        self.click_item(button)
+        self.wait_for(lambda: popup.property("opened"))
+        choices = {item.objectName(): item for item in popup.property("contentItem").childItems()}
+        self.assertEqual(choices["difficultyChoice5"].property("glyph"), "check")
+        self.click_item(choices["difficultyChoice4"])
+        self.wait_for(lambda: not self.ws.loading and not self.live.busy)
+        self.assertFalse(popup.property("visible"))
+        self.assertEqual(self.ws.song["difficulty"], 4)
+        self.assertIn("EXPERT", button.property("text"))
+
+    def test_single_difficulty_has_no_dropdown(self):
+        (self.folder / "maidata.txt").write_text(SCORE.split("&lv_5")[0], encoding="utf-8")
+        self.load()
+        button = self.win.findChild(QQuickItem, "difficulty")
+        self.assertIn("EXPERT", button.property("text"))
+        self.assertFalse(button.isEnabled())
+        self.assertFalse(self.win.findChild(QQuickItem, "difficultyArrow").isVisible())
+        self.click_item(button)
+        self.assertFalse(self.win.findChild(QObject, "difficultyList").property("visible"))
 
     def test_appearance_controls_follow_renderer_and_ignore_recording_settings(self):
         panel = self.win.findChild(QObject, "settingsDialog")
@@ -382,6 +516,56 @@ class DesktopLiveTests(unittest.TestCase):
         self.live.release()
         self.assertFalse(self.live._heartbeat.isActive())
 
+    def test_sweep_actions_in_menu_and_height_input_owns_undo(self):
+        self.load()
+        self.ws.toggleSweep(0)
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.open_options()
+
+        def get(name):
+            return self.win.findChild(QQuickItem, name)
+
+        self.click_item(get("clearSweeps"))
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertEqual(self.ws.sweepInfo["count"], 0)
+        for key, count in ((Qt.Key_Z, 1), (Qt.Key_Y, 0)):
+            QTest.keyClick(self.win, key, Qt.ControlModifier)
+            self.wait_for(lambda: not self.ws.savingSweep)
+            self.assertEqual(self.ws.sweepInfo["count"], count)
+        self.click_item(get("undoSweep"))
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertEqual(self.ws.sweepInfo["count"], 1)
+        field = get("stripHeightInput")
+        self.type_height(field, "120")
+        QTest.keyClick(self.win, Qt.Key_Z, Qt.ControlModifier)
+        self.assertFalse(self.ws.savingSweep)
+        self.assertEqual(self.ws.sweepInfo["count"], 1)
+        self.assertTrue(self.ws.sweepInfo["canRedo"])
+        self.assertIsNone(get("sweepText"))
+
+    def test_failed_save_preserves_undo_history_and_never_rebuilds_the_song(self):
+        self.load()
+        self.ws.toggleSweep(0)
+        self.wait_for(lambda: not self.ws.savingSweep)
+        before = self.ws.sweepInfo
+        notices = []
+        self.ws.notice.connect(notices.append)
+        with patch("mra.web_app._atomic_text", side_effect=PermissionError("只读")):
+            self.ws.changeSweeps("undo")
+            self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertEqual(before, self.ws.sweepInfo)
+        self.assertIn("无法写入", notices[-1])
+        with patch("mra.desktop.workspace._prepare_chart") as reload:
+            self.ws.changeSweeps("undo")
+            self.wait_for(lambda: not self.ws.savingSweep)
+            self.assertEqual(self.ws.sweepInfo["count"], 0)
+            self.assertTrue(self.ws.sweepInfo["canRedo"])
+            reload.assert_not_called()
+        self.ws.select(self.folder.name, 4)
+        self.wait_for(lambda: not self.ws.loading)
+        self.assertFalse(self.ws.sweepInfo["canRedo"])
+        self.assertFalse(self.ws.sweepInfo["canUndo"])
+
     def test_right_click_marks_current_point_without_restarting_viewer(self):
         self.win.resize(1250, 800)
         self.load()
@@ -400,10 +584,24 @@ class DesktopLiveTests(unittest.TestCase):
             self.assertEqual(read_sweep(self.folder, 5)["markers"], int(marked))
             self.assertEqual(self.player.property("clockMs"), 750)
         self.assertEqual((self.folder / "maidata.txt").read_text(encoding="utf-8"), SCORE)
-        self.assertTrue(sweep_maidata_path(self.folder, 5).with_suffix(".txt.bak").exists())
+        path = sweep_json_path(self.folder, 5)
+        self.assertFalse(sweep_maidata_path(self.folder, 5).exists())
+        self.assertTrue(path.with_suffix(".json.bak").exists())
+        for key, count in [(Qt.Key_Z, 1), (Qt.Key_Y, 0), (Qt.Key_Z, 1)]:
+            QTest.keyClick(self.win, key, Qt.ControlModifier)
+            self.wait_for(lambda: not self.ws.savingSweep)
+            self.assertEqual(self.ws.sweepInfo["count"], count)
+            self.assertEqual(self.player.property("clockMs"), 750)
+        self.ws.changeSweeps("clear")
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertEqual(self.ws.sweepInfo["count"], 0)
+        self.assertFalse(self.ws.sweepInfo["canRedo"])
+        self.assertFalse(self.ws.sweepInfo["isAuto"])
+        self.ws.changeSweeps("auto")
+        self.wait_for(lambda: not self.ws.savingSweep)
+        self.assertTrue(self.ws.sweepInfo["isAuto"])
         self.session.play.assert_not_called()
-        path = sweep_maidata_path(self.folder, 5)
-        outside = path.read_text(encoding="utf-8").replace("2/3,", "2/3/S,")
+        outside = SweepEdits(added=frozenset({1})).serialize(5)
         path.write_text(outside, encoding="utf-8")
         notices = []
         self.ws.notice.connect(notices.append)

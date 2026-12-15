@@ -24,7 +24,7 @@ from .difficulty import (
     offset_file_path,
     player_manifest_path,
     player_scene_path,
-    sweep_maidata_path,
+    sweep_source_path,
 )
 from .meter import ensure_meter_file, load_meter_map
 from .simai_parser import parse_maidata, time_to_beat
@@ -40,10 +40,9 @@ from .visualize import (
     _prim_x_bounds,
     build_primitives,
     compute_rhythm_events,
-    ensure_sweep_maidata_for_song,
     row_width_px,
 )
-from .sweep_marks import apply_sweep_maidata
+from .sweeps import apply_sweep_marks
 
 # schema 用于播放器格式兼容；revision 用于格式未变时使旧导出缓存失效。
 SCHEMA_VERSION = 1
@@ -155,11 +154,11 @@ def _file_fingerprints(song_dir: Path, difficulty: int,
     """
     maidata = song_dir / "maidata.txt"
     meter = meter_file_path(song_dir, difficulty)
-    sweep_maidata = sweep_maidata_path(song_dir, difficulty)
+    sweep = sweep_source_path(song_dir, difficulty)
     result: dict[str, Any] = {
         "exporter_revision": EXPORTER_REVISION,
         "maidata_sha256": _sha256(maidata),
-        "sweep_maidata_sha256": _sha256(sweep_maidata),
+        "sweep_sha256": _sha256(sweep),
         "meter_sha256": _sha256(meter),
         "offset_sha256": _sha256(offset) if offset else None,
     }
@@ -174,7 +173,7 @@ def _file_fingerprints(song_dir: Path, difficulty: int,
 def player_scene(song_root: Path, song, difficulty: int, *,
                  analysis: AnalysisContext | None = None,
                  live: bool = False) -> tuple[dict, dict]:
-    """生成内存中的节奏条。实时预览只读歌曲，缺少人工文件时使用默认拍号和自动扫键。"""
+    """生成内存中的节奏条。缺少人工文件时使用默认拍号和自动扫键，实时模式保留编辑快照。"""
     chart = song.charts[difficulty]
     if not chart.notes:
         raise ValueError("此难度没有音符")
@@ -191,12 +190,12 @@ def player_scene(song_root: Path, song, difficulty: int, *,
 
     if analysis is None:
         events = compute_rhythm_events(chart)
-        if not live or sweep_maidata_path(song_root, difficulty).is_file():
-            apply_sweep_maidata(events, song_root, difficulty)
+        sweep = apply_sweep_marks(events, song_root, difficulty)
         primitives, _ = build_primitives(
             events, row_beats, total_beats, song.bpm, chart, meter_map, timed=True,
         )
     else:
+        sweep = analysis.sweep_result
         events = analysis.events
         primitives, _ = analysis.primitives(
             row_beats, total_beats, meter_map, timed=True,
@@ -229,6 +228,7 @@ def player_scene(song_root: Path, song, difficulty: int, *,
     if not timings:
         timings = [{"time_sec": 0.0, "beat": 0.0, "bpm": float(song.bpm)}]
     return {
+        **({"sweep_state": sweep} if live else {}),
         "schema_version": SCHEMA_VERSION,
         "timing": {
             "bpm_timeline": timings,
@@ -275,8 +275,6 @@ def export_player(song_dir: str | Path, difficulty: int,
     chart = song.charts[difficulty]
     if not chart.notes:
         raise ValueError(f"{song.title} difficulty {difficulty} contains no notes")
-    if analysis is None:
-        ensure_sweep_maidata_for_song(song_root, song, difficulty)
 
     last_note_time = max(note.time_sec + note.duration_sec for note in chart.notes)
     if not meter_file_path(song_root, difficulty).is_file():
@@ -298,6 +296,8 @@ def export_player(song_dir: str | Path, difficulty: int,
             pass
 
     player, scene = player_scene(song_root, song, difficulty, analysis=analysis)
+    # 首次遇到旧版扫键谱时，生成场景可能已将其迁移为 JSON。
+    fingerprints = _file_fingerprints(song_root, difficulty, preview, offset_path)
     base = manifest_path.parent
     cover = _find_cover(song_root)
     manifest = {

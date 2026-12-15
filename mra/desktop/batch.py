@@ -201,6 +201,7 @@ class BatchExport(QAbstractListModel):
             return False
         self._mode = "running"
         self._directory, self._skip = directory, skip_existing
+        self._strip_zoom = self._desk.preferences.initialPlayback["zoom"]
         self._desk.last_export_dir = directory
         self._stop = Event()
         self._pending = deque()
@@ -304,7 +305,7 @@ class BatchExport(QAbstractListModel):
                 self._job_started = monotonic()
                 self._job = self._desk._jobs.submit(folder, item.difficulty, movie=True,
                                                     output_dir=self._directory, output_name=item.name,
-                                                    keep_both=True)
+                                                    keep_both=True, strip_zoom=self._strip_zoom)
                 self._set(self._row, "running")
         except Exception as exc:
             self._set(self._row, "failed", str(getattr(exc, "detail", exc)))

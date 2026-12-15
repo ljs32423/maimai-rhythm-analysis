@@ -116,10 +116,25 @@ def meter_file_path(song_dir: str | Path, difficulty_id: int) -> Path:
 
 
 def sweep_maidata_path(song_dir: str | Path, difficulty_id: int) -> Path:
-    """返回该难度独立的人工扫键标记谱面路径。"""
+    """旧版完整扫键谱，仅用于兼容读取与迁移。"""
     return difficulty_output_path(
         song_dir, difficulty_id, "sweep", "maidata_sweep.txt",
     )
+
+
+def sweep_json_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """当前难度的扫键修正，按四分拍位存储。"""
+    return difficulty_output_path(song_dir, difficulty_id, "sweep", "sweep.json")
+
+
+def sweep_source_path(song_dir: str | Path, difficulty_id: int) -> Path:
+    """迁移后只追踪 JSON，保留在原处的旧谱不再影响缓存或编辑版本。"""
+    path = sweep_json_path(song_dir, difficulty_id)
+    if not path.is_file():
+        legacy = sweep_maidata_path(song_dir, difficulty_id)
+        if legacy.is_file():
+            return legacy
+    return path
 
 
 def rhythm_svg_path(song_dir: str | Path, difficulty_id: int) -> Path:

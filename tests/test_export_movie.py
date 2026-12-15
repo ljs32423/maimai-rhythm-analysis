@@ -12,7 +12,13 @@ import numpy as np
 from PySide6.QtGui import QGuiApplication
 
 from mra import export_movie as movie
+from mra.analysis_layout import analysis_layout
+from mra.desktop.strip import _StripLayout
+from mra.export_player import player_scene
 from mra.ffmpeg_capabilities import find_binary
+from mra.movie_panel import MoviePanel, _title_lines
+from mra.simai_parser import parse_maidata
+from mra.strip_sizing import MAX_SCROLL_SPEED, READ_AHEAD_SECONDS, export_height
 
 
 class ExportMovieTests(unittest.TestCase):
@@ -33,6 +39,70 @@ class ExportMovieTests(unittest.TestCase):
         self.audio = self.enterContext(patch.object(movie, "prepare_audio", return_value=1.))
         self.target = movie.movie_path(self.root, 6, "Test:Song / 01?")
         self.notify = Mock()
+
+    def test_circle_removes_corners_and_keeps_center_and_source(self):
+        for side in (81, 918, 877):
+            with self.subTest(side=side):
+                source = np.full((side, side, 4), 255, np.uint8)
+                destination = np.zeros_like(source)
+                destination[:, :, 3] = 255
+                mask = movie._Playfield(side)
+                mask.draw(destination, source)
+                self.assertEqual(destination[0, 0].tolist(), [0, 0, 0, 255])
+                self.assertEqual(destination[-3, 4].tolist(), [0, 0, 0, 255])
+                self.assertEqual(destination[side // 2, side // 2, 0], 255)
+                self.assertTrue(np.any((destination[:, :, 0] > 0) & (destination[:, :, 0] < 255)))
+                self.assertTrue(np.all(source == 255))
+                mask.draw(destination, np.full_like(source, [4, 8, 12, 255]))
+                self.assertEqual(destination[side // 2, side // 2].tolist(), [4, 8, 12, 255])
+                self.assertTrue(np.all(destination[:, :, 3] == 255))
+
+    def test_movie_and_preview_share_strip_speed_and_balanced_margins(self):
+        path = self.root / "maidata.txt"
+        path.write_text(path.read_text(encoding="utf-8").replace("{8}1,2,3", "{16}1,(360)2,3"),
+                        encoding="utf-8")
+        song = parse_maidata(str(path))
+        manifest, scene = player_scene(self.root, song, 6, live=True)
+        for zoom, height in ((.5, 81), (1, 162), (1.25, 203), (2, 324)):
+            with self.subTest(zoom=zoom):
+                self.assertEqual(export_height(movie.HEIGHT, zoom), height)
+                layout = analysis_layout(movie.WIDTH, movie.HEIGHT, height)
+                self.assertLessEqual(abs(movie.WIDTH - layout.card_x - layout.card_width - layout.left), 2)
+                self.assertLess(layout.left + layout.side, layout.card_x)
+                self.assertEqual(layout.side + height, movie.HEIGHT)
+                strip = movie.MovieStrip(manifest, scene, movie.WIDTH, height)
+                preview = _StripLayout(strip._scene, movie.WIDTH, height, playback_rate=1.)
+                self.assertEqual(strip._layout.zoom, preview.zoom)
+                self.assertEqual(strip._layout.radius, preview.radius)
+                speed = strip._layout.scale_x * strip._scene.spacing * 360 / 60
+                self.assertLessEqual(speed, MAX_SCROLL_SPEED + .0001)
+                self.assertGreaterEqual((movie.WIDTH - preview.marker) / speed, READ_AHEAD_SECONDS)
+                self.assertEqual(len(strip.frame(.5)), movie.WIDTH * height * 4)
+        for zoom in (0, 2.1, float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "轨道高度"):
+                movie.export_movie(self.root, 6, self.notify, strip_zoom=zoom)
+
+    def test_panel_long_title_missing_art_and_dynamic_updates(self):
+        title = "长曲名 🎵 PRAVARGYAZOOQA " * 8
+        lines, _ = _title_lines(title, 418)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[-1].endswith("…"))
+        data = dict(title=title, chartType="DX", difficultyName="Re:MASTER", level="14+",
+                    difficulty=6, artist="歌手", designer="谱师", bpmRange="120 – 360",
+                    chartDuration="12:00", genre="maimai", version="TEST")
+        panel = MoviePanel(data, None, 1234, 720, 614)
+        self.assertLess(panel.height, movie.HEIGHT - export_height(movie.HEIGHT, 2))
+
+        def render(seconds, measure, signature):
+            buf = panel.frame(seconds, measure, signature)
+            return np.frombuffer(buf, np.uint8).reshape(panel.height, panel.width, 4).copy()
+
+        first = render(0, 1, "4/4")
+        later = render(300, 730, "7/8")
+        self.assertTrue(np.array_equal(first[:panel._top], later[:panel._top]))
+        self.assertFalse(np.array_equal(first[panel._top:], later[panel._top:]))
+        self.assertTrue(np.array_equal(first, render(0, 1, "4/4")))
+        self.assertTrue(np.array_equal(first, render(0, 1, "4/4")))
 
     def test_movie_name(self):
         self.assertEqual(self.target.relative_to(self.root).as_posix(),
@@ -145,6 +215,8 @@ class ExportMovieTests(unittest.TestCase):
         self.assertGreater(sum(abs(x-y) for x, y in zip(a, c)),
                            5 * sum(abs(x-y) for x, y in zip(a, b)))
         center = pixels("8:8:594:460")
+        self.assertLess(max(pixels("20:20:132:862")), 12)
+        self.assertLess(max(pixels("20:20:970:14")), 12)
         self.assertGreater(min(center[0::3]), 210)
         self.assertLess(max(center[1::3]), 40)
         self.assertGreater(max(pixels("570:360:1234:198")), 160)

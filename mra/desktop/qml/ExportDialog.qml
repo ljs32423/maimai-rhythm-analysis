@@ -47,6 +47,12 @@ GlassPopup {
                     text: (panel.job.chartType || "") + "  " + (panel.job.difficultyName || "") + "   ·   1080p   ·   60 fps   ·   MP4"
                     color: panel.muted
                 }
+                Ink {
+                    visible: !!panel.job.stripHeight
+                    Layout.fillWidth: true
+                    text: "原速播放   ·   轨道 " + (panel.job.stripHeight || 0) + " px   ·   高 BPM 自动限速"
+                    color: panel.muted; font.pixelSize: 12
+                }
             }
             Ink {
                 visible: panel.running || panel.completed

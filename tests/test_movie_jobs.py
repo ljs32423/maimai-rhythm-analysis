@@ -56,10 +56,11 @@ class MovieQueueTests(unittest.TestCase):
         with patch("mra.web_jobs.subprocess.Popen") as popen:
             popen.return_value.stdout = [json.dumps({"event": "completed", "moviePath": str(target)})]
             popen.return_value.wait.return_value = 0
-            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output)
+            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output, strip_zoom=1.625)
             job.future.result(timeout=5)
         cmd = popen.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--output-dir") + 1], str(self.output))
+        self.assertEqual(cmd[cmd.index("--strip-zoom") + 1], "1.625")
         work = Path(popen.call_args.kwargs["env"]["TMPDIR"])
         self.assertEqual(work.parent, self.output)
         self.assertEqual(job.to_dict()["moviePath"], str(target))
@@ -162,9 +163,10 @@ class MovieSourceTests(unittest.TestCase):
         with patch.object(movie_job, "export_movie", return_value=movie) as export, \
              patch.object(movie_job, "emit") as emit:
             code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5",
-                                   "--output-dir", str(output)])
+                                   "--output-dir", str(output), "--strip-zoom", "1.625"])
         self.assertEqual(code, 0)
         self.assertEqual(export.call_args.kwargs["output_dir"], output)
+        self.assertEqual(export.call_args.kwargs["strip_zoom"], 1.625)
         emit.assert_called_once_with("completed", moviePath=str(movie))
 
     def test_nearest_source_frame_uses_audio_time_and_rejects_stalls(self):

@@ -24,6 +24,7 @@ const state = {
   // 编辑器未保存修改跟踪：saved 记录上次加载/保存的内容
   saved: {meter: "", sweep: ""},
   dirty: {meter: false, sweep: false},
+  sweeps: null,
 };
 
 // 所有固定页面节点统一按 ID 访问；动态卡片和难度按钮另用选择器定位。
@@ -52,9 +53,8 @@ async function withBusy(button, fn) {
 }
 
 function updateDirty(key) {
-  // 每次都与已保存文本比较，用户手动撤回修改后 dirty 也会自动恢复为 false。
-  const editor = key === "meter" ? $("meterEditor") : $("sweepEditor");
-  state.dirty[key] = editor.value !== state.saved[key];
+  const value = key === "meter" ? $("meterEditor").value : JSON.stringify(state.sweeps.edits);
+  state.dirty[key] = value !== state.saved[key];
 }
 
 function markSaved(key, content) {
@@ -72,112 +72,97 @@ function ownsEditor(songId, difficulty, epoch) {
   );
 }
 
-/**
- * 对单行谱面做小节号所需的轻量扫描，不承担完整的 simai 语法校验。
- * 跳过 BPM、分拍和时值括号内容，避免其中的数字被当作按钮；区分 E 区
- * 触摸音符与独立的结束符 E，并记录结束符前是否已有逗号表示的网格。
- */
-function scanSweepLine(line) {
-  let hasPlayable = false;
-  let hasTerminalE = false;
-  let hasCommaBeforeTerminal = false;
-  const closing = {"(": ")", "{": "}", "[": "]"};
-  for (let index = 0; index < line.length;) {
-    const token = line[index];
-    if (token === ",") {
-      hasCommaBeforeTerminal = true;
-      index += 1;
-      continue;
+// 节奏点由后端解析，分组和编辑互相独立。保留用户的编辑历史和焦点。
+function loadSweepPoints(data) {
+  state.sweeps = data && {...data, automatic: new Set(data.automatic), undo: [], redo: []};
+  markSaved("sweep", data ? JSON.stringify(data.edits) : "");
+  renderSweepPoints();
+  $("sweepPoints").scrollTop = 0;
+  if (data?.warnings.length) toast(data.warnings[0], "error");
+}
+
+function renderSweepPoints() {
+  const rows = document.createDocumentFragment();
+  let measure, keys;
+  for (const point of state.sweeps?.points || []) {
+    if (point.measure !== measure) {
+      measure = point.measure;
+      const row = document.createElement("div");
+      row.className = "sweep-row";
+      const label = document.createElement("span");
+      label.textContent = "#" + measure;
+      keys = document.createElement("div");
+      row.append(label, keys);
+      rows.append(row);
     }
-    if (/\s/.test(token) || token === "/" || token === "`") {
-      index += 1;
-      continue;
-    }
-    if (closing[token]) {
-      const end = line.indexOf(closing[token], index + 1);
-      index = end < 0 ? line.length : end + 1;
-      continue;
-    }
-    if (/[0-9]/.test(token)) {
-      let end = index + 1;
-      while (/[0-9]/.test(line[end] || "")) end += 1;
-      const button = Number(line.slice(index, end));
-      if (button >= 1 && button <= 8) hasPlayable = true;
-      index = end;
-      continue;
-    }
-    if (/[ABCD]/.test(token)) {
-      hasPlayable = true;
-      index += 1;
-      continue;
-    }
-    if (token === "E") {
-      if (/[0-9hf]/.test(line[index + 1] || "")) {
-        hasPlayable = true;
-        index += 1;
-        continue;
-      }
-      hasTerminalE = true;
-      break;
-    }
-    index += 1;
+    const button = document.createElement("button");
+    button.className = "sweep-point";
+    button.textContent = point.keys;
+    button.dataset.beat = point.beat;
+    const ms = Math.round(point.seconds * 1000);
+    const time = Math.floor(ms / 60000) + ":" + (ms % 60000 / 1000).toFixed(3).padStart(6, "0");
+    button.title = "第 " + point.measure + " 小节 · " + time + " · 键位 " + point.keys;
+    button.setAttribute("aria-label", button.title);
+    button.disabled = !state.sweeps.editable;
+    keys.append(button);
   }
-  return {hasPlayable, hasTerminalE, hasCommaBeforeTerminal};
+  $("sweepPoints").replaceChildren(rows);
+  refreshSweeps();
 }
 
-/**
- * 为每个文本行返回对应的小节号或空行，以保持侧栏与编辑器逐行对齐。
- * 输入通常已经由服务端按拍号分行；只给 &inote 段编号，包含无音符的网格行，
- * 跳过头字段、空行和纯结束符。遇到新的 &inote 字段时重新从第 1 小节计数。
- */
-function sweepMeasureNumbers(content) {
-  let inote = false;
-  let measure = 0;
-  return content.split("\n").map(line => {
-    const field = line.match(/^\s*&inote_[1-7]=(.*)$/);
-    const body = field ? field[1] : line;
-    const scanned = scanSweepLine(body);
-    if (field) {
-      inote = true;
-      measure = 0;
-      if (!body.trim()) return "";
-    } else if (/^\s*&/.test(line)) {
-      inote = false;
-      return "";
+function refreshSweeps() {
+  const s = state.sweeps;
+  const editable = !!s?.editable;
+  const added = new Set(s?.edits.added);
+  const removed = new Set(s?.edits.removed);
+  let count = 0;
+  for (const button of $("sweepPoints").querySelectorAll("button")) {
+    const beat = Number(button.dataset.beat);
+    const active = added.has(beat) || (s.edits.base === "auto" && s.automatic.has(beat) && !removed.has(beat));
+    if (active) count++;
+    button.setAttribute("aria-pressed", String(active));
+    button.classList.toggle("changed", active !== s.automatic.has(beat));
+  }
+  $("undoSweep").disabled = !editable || !s.undo.length;
+  $("redoSweep").disabled = !editable || !s.redo.length;
+  $("clearSweeps").disabled = !editable || !count;
+  $("autoSweeps").disabled = !editable || (s.edits.base === "auto" && !added.size && !removed.size);
+  $("saveSweepButton").disabled = !editable || s.saving || !state.dirty.sweep;
+  $("sweepSummary").textContent = !s ? "" : "标记 " + count + " 个 · 自动识别 " + s.automatic.size + " 个"
+    + (!editable ? " · 只读" : state.dirty.sweep ? " · 未保存" : "");
+}
+
+function changeSweeps(action, beat) {
+  const s = state.sweeps;
+  if (!s?.editable) return;
+  const old = s.edits;
+  if (action === "undo" || action === "redo") {
+    if (!s[action].length) return;
+    (action === "undo" ? s.redo : s.undo).push(old);
+    s.edits = s[action].pop();
+  } else {
+    const next = {...old, added: [], removed: []};
+    if (action === "toggle") {
+      const automatic = old.base === "auto" && s.automatic.has(beat);
+      const active = old.added.includes(beat) || (automatic && !old.removed.includes(beat));
+      next.added = old.added.filter(value => value !== beat);
+      next.removed = old.removed.filter(value => value !== beat);
+      if (active === automatic) {
+        const target = active ? next.removed : next.added;
+        target.push(beat);
+        target.sort((a, b) => a - b);
+      }
+    } else {
+      next.base = action === "clear" ? "empty" : "auto";
     }
-
-    if (!inote || !line.trim()) return "";
-    const pureEnd = (
-      scanned.hasTerminalE
-      && !scanned.hasPlayable
-      && !scanned.hasCommaBeforeTerminal
-    );
-    if (pureEnd) {
-      inote = false;
-      return "";
-    }
-    measure += 1;
-    if (scanned.hasTerminalE) inote = false;
-    return String(measure);
-  }).join("\n");
-}
-
-function syncSweepMeasureGutter() {
-  // 侧栏本身不滚动，通过平移编号内容跟随 textarea 的垂直滚动距离。
-  const editor = $("sweepEditor");
-  $("sweepMeasureNumbers").style.transform = `translateY(${-editor.scrollTop}px)`;
-}
-
-function updateSweepMeasureGutter() {
-  // 内容修改与程序赋值后都重算编号；滚动事件只需调用上面的平移函数。
-  $("sweepMeasureNumbers").textContent = sweepMeasureNumbers($("sweepEditor").value);
-  syncSweepMeasureGutter();
-}
-
-function setSweepEditorContent(content) {
-  // 集中处理程序写入，确保设置 textarea.value 时也刷新不会自动触发的行号。
-  $("sweepEditor").value = content;
-  updateSweepMeasureGutter();
+    s.undo.push(old);
+    if (s.undo.length > 100) s.undo.shift();
+    s.redo.length = 0;
+    s.edits = next;
+  }
+  state.editorRevision += 1;
+  updateDirty("sweep");
+  refreshSweeps();
 }
 
 /** 返回是否允许替换编辑内容；仅在存在脏编辑器时询问，并列明受影响文件。 */
@@ -347,9 +332,8 @@ async function openSong(songId, preferredDifficulty = null, forceReload = false)
     state.editorEpoch += 1;
     state.difficulty = null;
     $("meterEditor").value = "";
-    setSweepEditorContent("");
+    loadSweepPoints(null);
     markSaved("meter", "");
-    markSaved("sweep", "");
   }
   state.activeSong = song;
   $("workspaceTitle").textContent = `${state.activeSong.title} · ${state.activeSong.artist || ""}`;
@@ -376,7 +360,7 @@ async function openSong(songId, preferredDifficulty = null, forceReload = false)
 }
 
 /**
- * 并发加载指定难度的拍号与扫键文本，两个响应都成功后才切换编辑器状态。
+ * 并发加载指定难度的拍号与扫键点，两个响应都成功后才切换编辑器状态。
  * 等待期间若用户继续输入，则再确认一次是否丢弃修改；切换失败保留原内容。
  */
 async function selectDifficulty(difficulty) {
@@ -395,7 +379,7 @@ async function selectDifficulty(difficulty) {
   try {
     const [meter, sweep] = await Promise.all([
       api(`/api/songs/${songId}/meter/${difficulty}`),
-      api(`/api/songs/${songId}/sweep/${difficulty}`),
+      api(`/api/songs/${songId}/sweep-points/${difficulty}`),
     ]);
     if (request !== state.editorEpoch || state.activeSong?.id !== activeSongId) return;
     if (state.editorRevision !== editorRevision && !confirmDiscardChanges()) {
@@ -405,9 +389,8 @@ async function selectDifficulty(difficulty) {
     state.difficulty = difficulty;
     const meterText = JSON.stringify(meter.data, null, 2);
     $("meterEditor").value = meterText;
-    setSweepEditorContent(sweep.content);
+    loadSweepPoints(sweep);
     markSaved("meter", meterText);
-    markSaved("sweep", sweep.content);
     highlightTab(difficulty);
     updateAnalysisLink();
   } catch (error) {
@@ -420,7 +403,7 @@ async function selectDifficulty(difficulty) {
 
 /**
  * 保存点击时捕获的拍号文本；成功后重新计算 dirty，以保留请求期间的新输入。
- * 拍号会影响扫键分行，因此仅在扫键编辑器没有未保存修改时加载新的排版。
+ * 拍号只影响分组，变更后保留扫键编辑和撤销历史。
  */
 async function saveMeter() {
   if (!state.activeSong || !state.difficulty) return;
@@ -439,51 +422,42 @@ async function saveMeter() {
     if (!ownsEditor(activeSongId, difficulty, epoch)) return;
     markSaved("meter", meterContent);
     updateDirty("meter");
-    if (state.dirty.sweep) {
-      toast("拍号文件已保存；扫键谱面有未保存修改，将在保存时按新拍号分行", "success");
-      return;
-    }
-    const sweep = await api(`/api/songs/${songId}/sweep/${difficulty}`);
+    const sweep = await api("/api/songs/" + songId + "/sweep-points/" + difficulty);
     if (!ownsEditor(activeSongId, difficulty, epoch)) return;
-    // 获取重排结果期间仍可能输入扫键文本，所以响应回来后必须再次检查 dirty。
-    if (state.dirty.sweep) {
-      toast("拍号文件已保存；扫键谱面有未保存修改，将在保存时按新拍号分行", "success");
+    if (sweep.revision === state.sweeps.revision) {
+      state.sweeps.points = sweep.points;
+      renderSweepPoints();
+    } else if (!state.dirty.sweep) {
+      loadSweepPoints(sweep);
+    } else {
+      toast("拍号已保存，扫键标记在其他窗口有修改，请重新加载", "error");
       return;
     }
-    setSweepEditorContent(sweep.content);
-    markSaved("sweep", sweep.content);
-    toast("拍号文件已保存，扫键谱面已按新拍号重新分行", "success");
+    toast("拍号已保存，扫键标记已按新拍号分组", "success");
   });
 }
 
-/**
- * 保存当前扫键文本，服务端校验只增删 /S 并返回最终按拍号分行的版本。
- * 若等待保存时用户又输入了内容，只更新保存基准，不用服务器响应覆盖新输入。
- */
 async function saveSweep() {
-  if (!state.activeSong || !state.difficulty) return;
-  const activeSongId = state.activeSong.id;
+  const s = state.sweeps;
+  if (!state.activeSong || !state.difficulty || !s?.editable || s.saving || !state.dirty.sweep) return;
+  const songId = encodeURIComponent(state.activeSong.id);
   const difficulty = state.difficulty;
-  const epoch = state.editorEpoch;
-  const content = $("sweepEditor").value;
-  await withBusy($("saveSweepButton"), async () => {
-    const result = await api(
-      `/api/songs/${encodeURIComponent(activeSongId)}/sweep/${difficulty}`,
-      {
-        method: "PUT", body: JSON.stringify({content}),
-      },
-    );
-    if (!ownsEditor(activeSongId, difficulty, epoch)) return;
-    if ($("sweepEditor").value !== content) {
-      state.saved.sweep = result.content;
-      updateDirty("sweep");
-      toast(`扫键标记文件已保存，共 ${result.markers} 个 /S；编辑器中还有新的未保存修改`, "success");
-      return;
-    }
-    setSweepEditorContent(result.content);
-    markSaved("sweep", result.content);
-    toast(`扫键标记文件已保存，共 ${result.markers} 个 /S`, "success");
-  });
+  const data = {edits: s.edits, revision: s.revision};
+  s.saving = true;
+  refreshSweeps();
+  try {
+    const result = await api("/api/songs/" + songId + "/sweep-points/" + difficulty, {
+      method: "PUT", body: JSON.stringify({data}),
+    });
+    if (s !== state.sweeps) return;
+    s.revision = result.revision;
+    state.saved.sweep = JSON.stringify(data.edits);
+    updateDirty("sweep");
+    toast("已保存 " + result.markers + " 个扫键标记" + (state.dirty.sweep ? "，还有新修改未保存" : ""), "success");
+  } finally {
+    s.saving = false;
+    if (s === state.sweeps) refreshSweeps();
+  }
 }
 
 /** 将当前编辑内容保存后提交完整处理任务，并开始跟踪返回的任务 ID。 */
@@ -698,12 +672,21 @@ function bind() {
     state.editorRevision += 1;
     updateDirty("meter");
   });
-  $("sweepEditor").addEventListener("input", () => {
-    state.editorRevision += 1;
-    updateDirty("sweep");
-    updateSweepMeasureGutter();
+  $("sweepPoints").addEventListener("click", event => {
+    const button = event.target.closest("button[data-beat]");
+    if (button) changeSweeps("toggle", Number(button.dataset.beat));
   });
-  $("sweepEditor").addEventListener("scroll", syncSweepMeasureGutter);
+  $("undoSweep").addEventListener("click", () => changeSweeps("undo"));
+  $("redoSweep").addEventListener("click", () => changeSweeps("redo"));
+  $("clearSweeps").addEventListener("click", () => changeSweeps("clear"));
+  $("autoSweeps").addEventListener("click", () => changeSweeps("auto"));
+  $("sweepPanel").addEventListener("keydown", event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== "z" && key !== "y") return;
+    event.preventDefault();
+    changeSweeps(key === "y" || event.shiftKey ? "redo" : "undo");
+  });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     // 优先关闭设置面板，其次关闭工作区（有未保存修改时先确认）

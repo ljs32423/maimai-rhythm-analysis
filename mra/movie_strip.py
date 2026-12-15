@@ -12,14 +12,18 @@ from .desktop.strip import _BLEED, _TILE_WIDTH, _Scene, _StripLayout
 class MovieStrip:
     """复用桌面矢量布局。只缓存当前窗口覆盖的图块和一个 BPM 读数。"""
 
-    def __init__(self, manifest: dict, scene: dict, width: int, height: int, zoom: float = 1.0):
-        if width <= 0 or height <= 0 or not math.isfinite(zoom) or zoom <= 0:
+    def __init__(self, manifest: dict, scene: dict, width: int, height: int, zoom: float | None = None):
+        if width <= 0 or height <= 0 or (zoom is not None and (not math.isfinite(zoom) or zoom <= 0)):
             raise ValueError("节奏条尺寸或缩放无效")
         if not isinstance(QGuiApplication.instance(), QGuiApplication):
             raise RuntimeError("导出节奏条前需要创建 QGuiApplication")
         self._scene = _Scene(manifest, scene)
-        self._layout = _StripLayout(self._scene, width, height, zoom, compact=False)
-        self._zoom = zoom
+        # 成片始终按原速播放，使用与桌面 1× 预览相同的最高 BPM、判定圈和预读限制。
+        # 显式指定横向 zoom 的旧调用方仍可绘制固定比例的离屏图块。
+        self._layout = _StripLayout(self._scene, width, height, zoom or 1., compact=False,
+                                    playback_rate=1. if zoom is None else None)
+        self._zoom = self._layout.zoom
+        self.height = height
         self._image = QImage(width, height, QImage.Format.Format_RGB32)
         self._readout = QImage(self._layout.readout_width, height,
                                QImage.Format.Format_ARGB32_Premultiplied)
@@ -33,7 +37,7 @@ class MovieStrip:
         tile.fill(QColor("#10151e"))
         with QPainter(tile) as painter:
             self._scene.paint_tile(painter, index * _TILE_WIDTH - _BLEED,
-                                   tile.width(), tile.height(), self._zoom)
+                                   tile.width(), tile.height(), self._zoom, fit_labels=True)
         return tile
 
     def state(self, chart_seconds: float) -> tuple[float, float, int, str]:

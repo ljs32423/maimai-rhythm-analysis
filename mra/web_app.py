@@ -36,6 +36,7 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
+from bisect import bisect_right
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -50,13 +51,14 @@ from .config import (ConfigError, load_config, resolve_songs_root, save_config,
 from .difficulty import (DIFFICULTY_NAMES, analysis_html_path,
                          difficulty_output_dir, meter_file_path,
                          preview_video_path, rhythm_svg_path,
-                         sweep_maidata_path)
+                         sweep_json_path, sweep_source_path)
 from .ffmpeg_capabilities import detect_capabilities, find_binary
 from .meter import MeterMap, load_meter_map
-from .simai_parser import parse_maidata, parse_maidata_content
+from .simai_parser import NoteType, parse_maidata, parse_maidata_content
 from .song_library import PROJECT_ROOT, chart_type, maidata_field, song_files
-from .sweep_marks import (extract_sweep_difficulty, mark_sweeps, reflow_sweep_maidata,
-                          sweep_maidata_semantically_equal)
+from .sweep_marks import (_nearest_event_index, extract_sweep_difficulty, mark_sweeps,
+                          reflow_sweep_maidata, sweep_maidata_semantically_equal)
+from .sweeps import SweepEdits, apply_sweep_marks, beat_key, sweep_revision
 from .web_jobs import JobManager
 
 
@@ -78,7 +80,7 @@ class JobRequest(BaseModel):
 
 
 class TextPayload(BaseModel):
-    """文本编辑器提交的完整文件内容，用于保存当前难度的扫键标记。"""
+    """兼容旧客户端的 /S 文本输入。"""
     content: str
 
 
@@ -130,7 +132,8 @@ def _retry_file_operation(operation: Callable[[], _T]) -> _T:
             time.sleep(delays[attempt])
 
 
-def _atomic_text(path: Path, content: str, *, backup: bool = True) -> None:
+def _atomic_text(path: Path, content: str, *, backup: bool = True,
+                 before_replace: Callable[[], None] | None = None) -> None:
     """将 UTF-8 文本原子替换到 path，默认先为已有文件生成同名 .bak 备份。
 
     临时文件创建在目标目录，以便 os.replace 在同一文件系统内完成替换；
@@ -147,7 +150,13 @@ def _atomic_text(path: Path, content: str, *, backup: bool = True) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(content)
-        _retry_file_operation(lambda: os.replace(temporary, path))
+
+        def commit():
+            if before_replace:
+                before_replace()
+            os.replace(temporary, path)
+
+        _retry_file_operation(commit)
     finally:
         _cleanup_temp_file(temporary)
 
@@ -191,20 +200,6 @@ def _reflow_sweep_for_difficulty(
         parsed.bpm,
         {difficulty: load_meter_map(song_dir, difficulty)},
     )
-
-
-def _sweep_baseline(song_dir: Path, difficulty: int) -> tuple[str, str, bool]:
-    """取得扫键编辑基准，返回（文本、来源名称、独立扫键文件是否存在）。
-
-    优先使用本难度已保存的人工文件；首次编辑时从 maidata.txt 提取该难度，
-    既保留所需歌曲信息，也隔离其他难度的字段。
-    """
-    path = sweep_maidata_path(song_dir, difficulty)
-    if path.is_file():
-        return path.read_text(encoding="utf-8"), "difficulty", True
-
-    source = (song_dir / "maidata.txt").read_text(encoding="utf-8")
-    return extract_sweep_difficulty(source, difficulty), "maidata", False
 
 
 def _cover_entry(files: dict[str, os.DirEntry[str]]) -> os.DirEntry[str] | None:
@@ -273,7 +268,7 @@ def _song_info(song_dir: Path) -> dict[str, Any]:
     any_difficulty_sweep = False
     for difficulty, chart in sorted(song.charts.items()):
         output = difficulty_output_dir(song_dir, difficulty)
-        difficulty_sweep = sweep_maidata_path(song_dir, difficulty).is_file()
+        difficulty_sweep = sweep_source_path(song_dir, difficulty).is_file()
         any_difficulty_sweep = any_difficulty_sweep or difficulty_sweep
         difficulties.append({
             "id": difficulty,
@@ -328,7 +323,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     difficulties = []
     any_difficulty_sweep = False
     for difficulty in sorted(charts):
-        difficulty_sweep = sweep_maidata_path(song_dir, difficulty).is_file()
+        difficulty_sweep = sweep_source_path(song_dir, difficulty).is_file()
         any_difficulty_sweep = any_difficulty_sweep or difficulty_sweep
         difficulties.append({
             "id": difficulty,
@@ -690,82 +685,116 @@ def write_meter(song_dir: Path, difficulty: int, data: dict[str, Any]) -> dict[s
     return {"saved": True, "data": data}
 
 
-def read_sweep(song_dir: Path, difficulty: int) -> dict[str, Any]:
-    """按当前拍号给扫键文本分行，同时返回来源、标记数和内容摘要。"""
-    _require_chart(song_dir, difficulty)
-    try:
-        raw_content, source, exists = _sweep_baseline(song_dir, difficulty)
-        # 浏览时只在内存中预填，保留用户已经保存过的人工结果（包括零个标记）。
-        if not exists:
-            from .visualize import compute_rhythm_events
+_sweep_lock = threading.Lock()
 
-            song = parse_maidata_content(raw_content)
-            events = compute_rhythm_events(song.charts[difficulty])
-            raw_content = mark_sweeps(raw_content, difficulty, song.bpm,
-                                      (e["time"] for e in events if e.get("is_sweep_start")))
-        content = _reflow_sweep_for_difficulty(
-            song_dir, raw_content, difficulty,
-        )
+
+def save_sweep_edits(folder: Path, difficulty: int, revision: str, edits: SweepEdits) -> str:
+    """本地编辑与 Web 共用保存入口。在原子替换之前检查修改冲突，失败不改历史。"""
+    def check_revision():
+        if sweep_revision(folder, difficulty) != revision:
+            raise HTTPException(409, "谱面或标记已在其他窗口修改，请重新加载后再编辑")
+
+    with _sweep_lock:
+        try:
+            check_revision()
+            _atomic_text(sweep_json_path(folder, difficulty), edits.serialize(difficulty),
+                         before_replace=check_revision)
+        except OSError as exc:
+            raise HTTPException(503, f"扫键标记暂时无法写入，请稍后重试（{exc}）") from exc
+        return sweep_revision(folder, difficulty)
+
+
+def _sweep_data(folder: Path, difficulty: int):
+    from .visualize import compute_rhythm_events
+
+    content = (folder / "maidata.txt").read_text(encoding="utf-8-sig")
+    song = parse_maidata_content(content)
+    if difficulty not in song.charts:
+        raise HTTPException(404, "歌曲没有这个难度")
+    try:
+        events = compute_rhythm_events(song.charts[difficulty])
+        state = apply_sweep_marks(events, folder, difficulty)
+        return events, state, sweep_revision(folder, difficulty, content=content, state=state)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, f"无法读取扫键标记（{exc}）") from exc
+
+
+def read_sweep_points(folder: Path, difficulty: int) -> dict[str, Any]:
+    """只传节奏点和差集。每个点对应一次右键操作，同时押合并显示。"""
+    events, state, revision = _sweep_data(folder, difficulty)
+    end = events[-1]["beat"] if events else 0
+    boundaries = load_meter_map(folder, difficulty, end).numbered_boundaries(end, include_end=True)
+    points = []
+    for event in events:
+        beat = beat_key(event["beat"])
+        buttons = dict.fromkeys(str(n.button or n.extra.get("sensor") or "触") for n in event["notes"])
+        points.append({"beat": beat, "seconds": round(event["time"], 4), "keys": "/".join(buttons),
+                       "measure": bisect_right(boundaries, beat + 1e-7)})
+    return {"points": points, "automatic": sorted(state.automatic), "editable": state.editable,
+            "warnings": state.warnings, "edits": state.edits.as_dict(difficulty), "revision": revision}
+
+
+def write_sweep_points(folder: Path, difficulty: int, data: dict) -> dict[str, Any]:
+    events, state, revision = _sweep_data(folder, difficulty)
+    if data.get("revision") != revision:
+        raise HTTPException(409, "谱面或标记已在其他窗口修改，请重新加载后再编辑")
+    if not state.editable:
+        raise HTTPException(409, "旧扫键谱与原谱不一致，请先检查旧文件")
+    try:
+        edits = SweepEdits.from_dict(data.get("edits"), difficulty)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    keys = {beat_key(e["beat"]) for e in events}
+    # 保留谱面变化后暂时找不到的修正，但不能注入虚构拍位。
+    if (edits.added - state.edits.added - keys) or (edits.removed - state.edits.removed - keys):
+        raise HTTPException(422, "扫键修正必须对应现有节奏点")
+    revision = save_sweep_edits(folder, difficulty, revision, edits)
+    return {"saved": True, "revision": revision, "markers": len(edits.marked(state.automatic) & keys)}
+
+
+def _sweep_source(song_dir: Path, difficulty: int) -> str:
+    return extract_sweep_difficulty((song_dir / "maidata.txt").read_text(encoding="utf-8"), difficulty)
+
+
+def read_sweep(song_dir: Path, difficulty: int) -> dict[str, Any]:
+    """为旧客户端即时合成 /S 文本。磁盘上始终只写差集。"""
+    events, state, revision = _sweep_data(song_dir, difficulty)
+    try:
+        source = _sweep_source(song_dir, difficulty)
+        content = mark_sweeps(source, difficulty, parse_maidata_content(source).bpm,
+                              (e["time"] for e in events if e.get("is_sweep_start")))
+        content = _reflow_sweep_for_difficulty(song_dir, content, difficulty)
     except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"扫键谱面无法按拍号分行: {exc}",
-        ) from exc
-    return {
-        "exists": exists,
-        "difficulty": difficulty,
-        "source": source,
-        "content": content,
-        "markers": _valid_sweep_marker_count(content),
-        "sha256": _sha256_text(content),
-    }
+        raise HTTPException(422, f"扫键谱面无法按拍号分行（{exc}）") from exc
+    exists = state.path.is_file()
+    return {"exists": exists, "difficulty": difficulty, "source": "difficulty" if exists else "maidata",
+            "content": content, "markers": _valid_sweep_marker_count(content),
+            "sha256": _sha256_text(content), "revision": revision}
 
 
 def write_sweep(song_dir: Path, difficulty: int, content: str) -> dict[str, Any]:
-    """仅允许调整 /S 标记；验证谱面语义不变后按当前拍号重排并原子保存。
-
-    校验或重排失败返回 422，文件暂时无法写入返回 503；响应中的 content
-    是最终落盘版本，前端据此更新编辑器和已保存基准。
-    """
-    _require_chart(song_dir, difficulty)
-    path = sweep_maidata_path(song_dir, difficulty)
+    """校验旧客户端的 /S 文本，提取有效节奏点并转换为 JSON 修正。"""
+    events, state, revision = _sweep_data(song_dir, difficulty)
+    if not state.editable:
+        raise HTTPException(409, "旧扫键谱与原谱不一致，请先检查旧文件")
     try:
-        baseline, _, _ = _sweep_baseline(song_dir, difficulty)
         _validate_sweep_difficulty(content, difficulty)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"扫键标记文件无效: {exc}",
-        ) from exc
-    if not sweep_maidata_semantically_equal(content, baseline):
-        raise HTTPException(
-            status_code=422,
-            detail="只能增删 /S 标记，不能在此处修改音符、时间或歌曲信息",
-        )
-    try:
-        content = _reflow_sweep_for_difficulty(
-            song_dir, content, difficulty,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"扫键谱面无法按拍号分行: {exc}",
-        ) from exc
-    try:
-        _atomic_text(path, content)
-    except OSError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"扫键标记文件暂时无法写入，请稍后重试: {exc}",
-        ) from exc
-    return {
-        "saved": True,
-        "difficulty": difficulty,
-        "source": "difficulty",
-        "content": content,
-        "markers": _valid_sweep_marker_count(content),
-        "sha256": _sha256_text(content),
-    }
+        if not sweep_maidata_semantically_equal(content, _sweep_source(song_dir, difficulty)):
+            raise ValueError("只能增删 /S 标记，不能在此处修改音符、时间或歌曲信息")
+        content = _reflow_sweep_for_difficulty(song_dir, content, difficulty)
+        marked = set()
+        for note in parse_maidata_content(content).charts[difficulty].notes:
+            if note.note_type == NoteType.SWEEP_MARKER:
+                index = _nearest_event_index(events, note.time_sec)
+                if index is None:
+                    raise ValueError("扫键标记必须对应现有节奏点")
+                marked.add(beat_key(events[index]["beat"]))
+    except ValueError as exc:
+        raise HTTPException(422, f"扫键标记文件无效（{exc}）") from exc
+    edits = SweepEdits.from_marked(state.automatic, frozenset(marked))
+    revision = save_sweep_edits(song_dir, difficulty, revision, edits)
+    return {"saved": True, "difficulty": difficulty, "source": "difficulty", "content": content,
+            "markers": len(marked), "sha256": _sha256_text(content), "revision": revision}
 
 
 def create_app(
@@ -899,6 +928,14 @@ def create_app(
     @app.put("/api/songs/{song_id}/meter/{difficulty}")
     def put_meter(song_id: str, difficulty: int, payload: JsonPayload):
         return write_meter(_safe_song(root, song_id), difficulty, payload.data)
+
+    @app.get("/api/songs/{song_id}/sweep-points/{difficulty}")
+    def get_sweep_points(song_id: str, difficulty: int):
+        return read_sweep_points(_safe_song(root, song_id), difficulty)
+
+    @app.put("/api/songs/{song_id}/sweep-points/{difficulty}")
+    def put_sweep_points(song_id: str, difficulty: int, payload: JsonPayload):
+        return write_sweep_points(_safe_song(root, song_id), difficulty, payload.data)
 
     @app.get("/api/songs/{song_id}/sweep/{difficulty}")
     def get_sweep(song_id: str, difficulty: int):
