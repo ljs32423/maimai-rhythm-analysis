@@ -38,7 +38,7 @@ GlassPopup {
         RowLayout {
             Ink { text: "小节定位"; font.pixelSize: 16; font.bold: true }
             Item { Layout.fillWidth: true }
-            Ink { text: "Shift + ← / →  前后小节"; color: "#b7cbe7"; font.pixelSize: 12 }
+            Ink { text: "Shift + ← / →  前后小节"; color: panel.muted; font.pixelSize: 12 }
             ActionButton { glyph: "close"; hint: "关闭"; flat: true; implicitHeight: 28; onClicked: panel.close() }
         }
         RowLayout {
@@ -54,11 +54,11 @@ GlassPopup {
                 validator: IntValidator { bottom: 1; top: Math.max(1, panel.count) }
                 onAccepted: if (acceptableInput) panel.go(Number(text))
                 background: Rectangle {
-                    color: "#84051327"; radius: 8
-                    border.color: !target.acceptableInput ? "#e47f88" : target.activeFocus ? "#84e7ff" : "#343e52"
+                    color: panel.well; radius: 8
+                    border.color: !target.acceptableInput ? "#e47f88" : target.activeFocus ? panel.accent : panel.line
                 }
             }
-            Ink { text: "/  " + panel.count; color: "#c5d5eb" }
+            Ink { text: "/  " + panel.count; color: panel.muted }
             ActionButton {
                 text: "跳转"; highlighted: true; enabled: target.acceptableInput
                 onClicked: panel.go(Number(target.text))
@@ -71,7 +71,7 @@ GlassPopup {
             Jump { text: "上个扫键"; kind: "sweep"; direction: -1; hint: "Alt + ←" }
             Jump { text: "下个扫键"; kind: "sweep"; direction: 1; hint: "Alt + →" }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#40a6bcd6" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.line }
         RowLayout {
             Ink { text: "小节书签"; font.bold: true }
             Item { Layout.fillWidth: true }
@@ -108,7 +108,7 @@ GlassPopup {
         }
         Ink {
             visible: !panel.player.bookmarks.length
-            color: "#b7cbe7"; text: "按 Ctrl + B 标记当前小节，再点书签返回。"
+            color: panel.muted; text: "按 Ctrl + B 标记当前小节，再点书签返回。"
         }
     }
 }

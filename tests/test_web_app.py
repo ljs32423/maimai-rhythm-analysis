@@ -210,6 +210,13 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
+    def test_library_uses_solid_black_background(self):
+        css = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+        body = css.split("body {", 1)[1].split("}", 1)[0]
+        self.assertIn("--bg: #000;", css)
+        self.assertIn("background: var(--bg);", body)
+        self.assertNotIn("gradient(", body)
+
     def test_starting_job_saves_dirty_editors_before_submission(self):
         """前端 startJob 在提交任务前先保存小节与扫键编辑器（页面源码中的顺序断言）。"""
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")

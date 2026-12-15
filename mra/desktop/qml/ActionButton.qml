@@ -6,7 +6,7 @@ Button {
     property string glyph: ""
     property string hint: ""
     property color accent: "#85e6ff"
-    property color ink: highlighted ? "#062337" : checked ? accent : flat && !hovered ? "#bfd0e7" : "#f3f8ff"
+    property color ink: highlighted ? "#062337" : checked ? accent : flat && !hovered ? "#cbd0d8" : "#f6f7fa"
     property int iconSize: 17
     property real rounding: height / 2
     implicitWidth: text ? contentItem.implicitWidth + 28 : implicitHeight
@@ -54,8 +54,8 @@ Button {
         property color base: control.highlighted ? (control.down ? Qt.darker(control.accent, 1.15)
                                         : control.hovered ? Qt.lighter(control.accent, 1.1) : control.accent)
                              : control.checked ? Qt.alpha(control.accent, control.hovered ? .25 : .16)
-                             : control.down ? "#3d9ebbe4" : control.hovered ? "#33d1e8ff"
-                             : control.flat ? "transparent" : "#17bddaff"
+                             : control.down ? "#40c5d5da" : control.hovered ? "#30ebf5ff"
+                             : control.flat ? "transparent" : "#15ffffff"
         Behavior on base { ColorAnimation { duration: 110 } }
         gradient: Gradient {
             GradientStop { position: 0; color: control.highlighted ? Qt.lighter(surface.base, 1.18)
@@ -64,7 +64,7 @@ Button {
         }
         border.color: control.visualFocus ? "#e7f5ff" : control.checked ? Qt.alpha(control.accent,.55)
                       : control.highlighted ? "#a8ffffff" : control.flat ? "transparent"
-                      : control.hovered ? "#64d7eeff" : "#36d7eeff"
+                      : control.hovered ? "#70e8f8ff" : "#33ffffff"
         border.width: control.visualFocus ? 2 : 1
     }
 }

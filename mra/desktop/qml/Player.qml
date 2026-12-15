@@ -221,7 +221,7 @@ Item {
     signal home()
     signal showExport(bool chooseFolder)
 
-    // 分析页只显示正方形谱面。窗口大小变化时只调整 DWM 目标区域。
+    // 两条播放路径共用内接圆的边界。实时预览的四角由 DWM 在 Qt 场景上方裁切。
     Item {
         width: parent.width
         height: parent.height - strip.height
@@ -244,7 +244,11 @@ Item {
                     id: video
                     anchors.fill: parent
                     visible: player.recorded
-                    fillMode: VideoOutput.PreserveAspectFit
+                    fillMode: VideoOutput.PreserveAspectCrop
+                }
+                PlayfieldMask {
+                    anchors.fill: video
+                    visible: video.visible
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -395,12 +399,12 @@ Item {
                                 spacing: 6
                                 Ink {
                                     text: (player.song.difficultyName || "") + " · Lv." + (player.song.level || "—")
-                                    color: diffHover.hovered ? "#f1f4ff" : "#deeaff"
+                                    color: diffHover.hovered ? "#ffffff" : "#e8ecf2"
                                     font.bold: true; font.pixelSize: 13
                                 }
                                 Ink {
                                     visible: (player.song.charts || []).length > 1 && (!player.immersive || diffHover.hovered)
-                                    color: "#bfdbef"; text: "▾"
+                                    color: "#bfc6cf"; text: "▾"
                                 }
                                 HoverHandler { id: diffHover; cursorShape: Qt.PointingHandCursor }
                                 TapHandler { onTapped: difficultyList.open() }
@@ -434,7 +438,7 @@ Item {
                         id: rule
                         x: parent.inset; width: parent.width - 2 * x
                         y: Math.max(jacket.y + jacket.height, label.y + label.height) + (info.compact ? 12 : 20)
-                        height: 1; color: "#38c9e7ff"
+                        height: 1; color: "#33ffffff"
                     }
                     Grid {
                         id: metadata
@@ -455,7 +459,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width; spacing: 3
                                     Ink {
-                                        text: modelData[0]; color: "#b4c9df"; font.bold: true
+                                        text: modelData[0]; color: "#b6bdc7"; font.bold: true
                                         font.pixelSize: 11; font.letterSpacing: .5
                                     }
                                     Ink {
@@ -474,7 +478,7 @@ Item {
                 AnalysisControls {
                     id: controls
                     objectName: "analysisControls"
-                    width: Math.min(720, parent.width)
+                    width: parent.width
                     player: transport
                     media: clockSource
                     strip: stripModel

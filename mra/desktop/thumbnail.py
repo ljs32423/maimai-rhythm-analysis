@@ -11,6 +11,7 @@ import os
 
 from PySide6.QtGui import QImage
 
+from .playfield import MaskWindow
 from .viewer_clock import STAMP_HEIGHT, STAMP_TOP, STAMP_WIDTH
 
 
@@ -193,10 +194,12 @@ def _check(result: int, operation: str) -> None:
 
 
 class Thumbnail:
-    """一个源窗和目标窗之间的 DWM 关系，随布局更新或注销。"""
+    """先合成原始谱面，再用静态透明层裁圆。源窗仍保留暂停校时所需的角落。"""
 
     def __init__(self):
         self._handle = wt.HANDLE()
+        self._mask = wt.HANDLE()
+        self._window = None
         self._pair = self._layout = None
 
     def show(self, destination_hwnd: int, source_hwnd: int,
@@ -207,11 +210,14 @@ class Thumbnail:
         if _dwm is None:
             raise OSError("实时窗口合成需要 Windows DWM")
         pair = destination_hwnd, source_hwnd
-        if pair != self._pair:
-            self.hide()
-            _check(_dwm.DwmRegisterThumbnail(*pair, ct.byref(self._handle)), "DwmRegisterThumbnail")
-            self._pair = pair
         try:
+            if pair != self._pair:
+                self.hide()
+                _check(_dwm.DwmRegisterThumbnail(*pair, ct.byref(self._handle)), "DwmRegisterThumbnail")
+                self._window = MaskWindow()
+                _check(_dwm.DwmRegisterThumbnail(destination_hwnd, int(self._window.winId()),
+                                                ct.byref(self._mask)), "DwmRegisterThumbnail")
+                self._pair = pair
             # Unity 在初始化后可能重新选择分辨率。只在实际源尺寸或布局变化时更新。
             size = wt.SIZE()
             _check(_dwm.DwmQueryThumbnailSourceSize(self._handle, ct.byref(size)),
@@ -223,9 +229,14 @@ class Thumbnail:
                 return
             # -popupwindow 无标题栏或边框，rcSource 直接取图像的中心正方形。
             # DWM_TNP_RECTDESTINATION | RECTSOURCE | OPACITY | VISIBLE
-            props = _Properties(0x0F, _square(x, y, width, height),
+            target = _square(x, y, width, height)
+            props = _Properties(0x0F, target,
                                 _square(0, 0, size.cx, size.cy), 255, True, False)
             _check(_dwm.DwmUpdateThumbnailProperties(self._handle, ct.byref(props)),
+                   "DwmUpdateThumbnailProperties")
+            # 蒙版本身就是正方形，省略 RECTSOURCE，始终缩放完整的透明表面。
+            corners = _Properties(0x0D, target, wt.RECT(), 255, True, False)
+            _check(_dwm.DwmUpdateThumbnailProperties(self._mask, ct.byref(corners)),
                    "DwmUpdateThumbnailProperties")
             self._layout = layout
         except OSError:
@@ -236,5 +247,11 @@ class Thumbnail:
         if self._handle.value:
             # 关闭时源窗口可能已消失，失效的关系不需要重试。
             _dwm.DwmUnregisterThumbnail(self._handle)
+        if self._mask.value:
+            _dwm.DwmUnregisterThumbnail(self._mask)
+        if self._window is not None:
+            self._window.close()
+            self._window = None
         self._handle = wt.HANDLE()
+        self._mask = wt.HANDLE()
         self._pair = self._layout = None

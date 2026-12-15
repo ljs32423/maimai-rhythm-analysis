@@ -58,11 +58,11 @@ GlassPopup {
         Layout.fillWidth: true
         Layout.preferredWidth: 125; Layout.preferredHeight: 38
         font.pixelSize: 14; leftPadding: 12; selectByMouse: true
-        color: "#edf2fa"; placeholderTextColor: "#778599"
+        color: "#edf2fa"; placeholderTextColor: "#a1a3ad"
         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}(\.[0-9]{1,2})?/ }
         background: Rectangle {
-            radius: 8; color: "#84051327"
-            border.color: parent.activeFocus ? "#84e7ff" : "#419dbfe4"
+            radius: 8; color: panel.well
+            border.color: parent.activeFocus ? panel.accent : panel.line
         }
     }
     component Choice: ComboBox {
@@ -70,9 +70,7 @@ GlassPopup {
         Layout.columnSpan: 3
         Layout.preferredHeight: 38
         leftPadding: 12
-        palette.buttonText: "#edf2fa"; palette.text: "#edf2fa"
-        palette.base: "#1e2836"; palette.window: "#1e2836"; palette.highlight: "#315268"
-        background: Rectangle { radius: 8; color: "#84051327"; border.color: "#419dbfe4" }
+        background: Rectangle { radius: 8; color: panel.well; border.color: panel.line }
     }
     contentItem: ColumnLayout {
         spacing: 18
@@ -89,16 +87,16 @@ GlassPopup {
             Choice { id: chartBox; objectName: "filterDifficulty"; model: panel.charts; Accessible.name: "难度" }
             Ink { text: "定数" }
             RangeField { id: levelMin; objectName: "levelMin"; placeholderText: "最低"; Accessible.name: "最低定数" }
-            Ink { text: "—"; color: "#778599" }
+            Ink { text: "—"; color: "#a1a3ad" }
             RangeField { id: levelMax; objectName: "levelMax"; placeholderText: "最高"; Accessible.name: "最高定数" }
             Ink { text: "BPM" }
             RangeField { id: bpmMin; objectName: "bpmMin"; placeholderText: "最低"; Accessible.name: "最低 BPM" }
-            Ink { text: "—"; color: "#778599" }
+            Ink { text: "—"; color: "#a1a3ad" }
             RangeField { id: bpmMax; objectName: "bpmMax"; placeholderText: "最高"; Accessible.name: "最高 BPM" }
         }
         Ink {
             Layout.fillWidth: true
-            color: panel.validRange ? "#98a7ba" : "#ff92a2"
+            color: panel.validRange ? panel.muted : "#ff92a2"
             text: panel.validRange ? "留空表示不限。定数按谱面数值筛选，BPM 取歌曲标注值。" : "最低值不能大于最高值。"
         }
         RowLayout {

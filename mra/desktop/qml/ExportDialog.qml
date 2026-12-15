@@ -45,13 +45,13 @@ GlassPopup {
                 Ink {
                     Layout.fillWidth: true
                     text: (panel.job.chartType || "") + "  " + (panel.job.difficultyName || "") + "   ·   1080p   ·   60 fps   ·   MP4"
-                    color: "#c5d5eb"
+                    color: panel.muted
                 }
             }
             Ink {
                 visible: panel.running || panel.completed
                 text: "用时 " + Math.floor(panel.elapsed / 60) + ":" + String(panel.elapsed % 60).padStart(2, "0")
-                color: "#c5d5eb"
+                color: panel.muted
             }
         }
         ColumnLayout {
@@ -65,20 +65,20 @@ GlassPopup {
                 }
                 Ink {
                     text: Math.floor((panel.job.progress || 0) * 100) + "%"
-                    font.bold: true; color: "#86e8ff"
+                    font.bold: true; color: panel.accent
                 }
             }
             Rectangle {
-                Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: "#323c4b"
+                Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: panel.line
                 Rectangle {
                     width: parent.width * (panel.job.progress || 0)
-                    height: parent.height; color: "#86e8ff"; radius: 3
+                    height: parent.height; color: panel.accent; radius: 3
                 }
             }
             Ink {
                 Layout.fillWidth: true
                 text: "导出到 " + panel.job.outputDir
-                color: "#c5d5eb"; elide: Text.ElideMiddle
+                color: panel.muted; elide: Text.ElideMiddle
             }
         }
         ScrollView {
@@ -89,11 +89,11 @@ GlassPopup {
                 objectName: "exportDetails"
                 text: panel.completed ? (panel.job.moviePath || "")
                       : panel.failed ? [panel.job.error].concat(panel.job.logs || []).filter(Boolean).join("\n") : ""
-                color: "#c6d4e5"; readOnly: true; selectByMouse: true
+                color: panel.muted; readOnly: true; selectByMouse: true
                 font.pixelSize: 13; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
                 padding: 12
                 onTextChanged: cursorPosition = 0
-                background: Rectangle { color: "#84051327"; radius: 10 }
+                background: Rectangle { color: panel.well; radius: 10 }
             }
         }
         RowLayout {

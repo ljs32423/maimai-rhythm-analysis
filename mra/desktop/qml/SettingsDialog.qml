@@ -13,14 +13,6 @@ GlassPopup {
     padding: 24
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
-    palette.base: "#10151e"
-    palette.button: "#202836"
-    palette.window: "#202836"
-    palette.buttonText: "#f1f4fa"
-    palette.text: "#f1f4fa"
-    palette.windowText: "#f1f4fa"
-    palette.highlight: "#286054"
-    palette.highlightedText: "#f1f4fa"
 
     required property bool glassSupported
     property string revision
@@ -65,7 +57,7 @@ GlassPopup {
     component Caption: Text {
         font.family: "Microsoft YaHei UI"
         font.pixelSize: 13
-        color: "#bbcee7"
+        color: panel.muted
         textFormat: Text.PlainText
     }
 
@@ -80,9 +72,9 @@ GlassPopup {
         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}/ }
         onTextEdited: panel.notice = ""
         background: Rectangle {
-            color: "#84051327"
+            color: panel.well
             radius: 10
-            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
+            border.color: parent.activeFocus ? panel.accent : panel.line
         }
     }
 
@@ -93,9 +85,9 @@ GlassPopup {
         font.pixelSize: 14
         onActivated: panel.notice = ""
         background: Rectangle {
-            color: "#84051327"
+            color: panel.well
             radius: 10
-            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
+            border.color: parent.activeFocus ? panel.accent : panel.line
         }
     }
 
@@ -125,7 +117,7 @@ GlassPopup {
                 onClicked: prefs.glass = false
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#419dbfe4" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.line }
         GridLayout {
             columns: 2
             rowSpacing: 8
@@ -172,12 +164,12 @@ GlassPopup {
                 text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "桌面直录固定为 1080p、60 fps。上方宽高和帧率仅用于独立预览视频。"
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#419dbfe4" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.line }
         RowLayout {
             spacing: 10
             Caption {
                 Layout.fillWidth: true
-                color: panel.error ? "#ff979d" : "#86e8ff"
+                color: panel.error ? "#ff979d" : panel.accent
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight

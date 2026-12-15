@@ -68,7 +68,7 @@ from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
 SVG_SCALE = 1.8
 # 播放器渲染器版本：写入 HTML 的 data-renderer-version 属性并计入缓存指纹。
 # 前端播放/滚动/分段拼接逻辑有结构性变化时手动递增，使旧页面与旧缓存一并失效。
-PLAYER_RENDERER_VERSION = 15
+PLAYER_RENDERER_VERSION = 16
 
 
 # 生成页面旁的本地服务器脚本：根目录覆盖同难度的 HTML 与媒体输出目录。
@@ -673,8 +673,10 @@ body {{
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: contain;
+    /* 宽屏预览按短边取中心正方形，仅裁剪画面，保留完整判定圈。 */
+    object-fit: cover;
     object-position: center center;
+    clip-path: circle(50% at 50% 50%);
     transform: none;
 }}
 .info-pane {{
@@ -725,7 +727,7 @@ body {{
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 7px; pointer-events: none;
     color: rgba(223, 230, 244, 0.9); text-align: center;
-    background: radial-gradient(circle, rgba(22, 28, 43, 0.72), rgba(0, 0, 0, 0.92));
+    background: #000;
 }}
 .video-preload-status[hidden] {{ display: none; }}
 .video-preload-status strong {{ font-size: 15px; }}
@@ -1066,11 +1068,10 @@ body {{
 }}
 @media (max-width: 700px), (max-height: 620px) {{
     :root {{ --play-position: 20%; }}
-    .info-pane {{ padding: 18px; }}
+    .info-pane {{ padding: 18px; justify-content: safe center; overflow-y: auto; }}
     .song-meta {{ padding-bottom: 12px; }}
     .song-title {{ font-size: 18px; }}
     .song-difficulty {{ font-size: 11px; }}
-    .video-crop {{ width: min(100%, calc(100vh - var(--rhythm-height))); }}
     .chart-details {{ margin-top: 8px; column-gap: 12px; }}
     .detail-item {{ padding: 5px 0; }}
     .bpm-readout {{ width: calc(var(--pentagon-width) - 10px); }}
@@ -1090,6 +1091,19 @@ body {{
     .delay-wrap {{ padding: 2px 6px; gap: 5px; }}
     .delay-wrap input[type=range] {{ width: 62px; min-width: 62px; }}
     .time-val {{ min-width: 86px; flex-basis: 86px; font-size: 9px; }}
+}}
+/* 窄屏将信息移到预览下方，圆形直径取预览栏的短边。 */
+@media (max-width: 700px) and (min-height: 540px), (max-width: 500px) {{
+    .video-area {{
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(140px, 1fr) max-content;
+        padding-inline: 8px;
+        overflow-y: auto;
+    }}
+    .video-pane {{ container-type: size; }}
+    .video-crop {{ width: min(100%, 100cqh); }}
+    .info-pane {{ padding: 10px 0; }}
+    .speed-delay-group input[type=range] {{ min-width: 0; }}
 }}
 </style>
 </head>

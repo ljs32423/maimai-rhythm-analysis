@@ -16,8 +16,6 @@ GlassPopup {
     readonly property bool selecting: batchExport.mode === "selecting"
     readonly property bool running: batchExport.running
     readonly property var stats: batchExport.state
-    readonly property color muted: "#c5d5eb"
-    readonly property color accent: "#86e8ff"
     readonly property color error: "#ff92a2"
     readonly property var labels: ({waiting: "待导出", running: "导出中", completed: "已完成",
                                     skipped: "已跳过", cancelled: "已取消", failed: "失败"})
@@ -96,7 +94,7 @@ GlassPopup {
             }
             Rectangle {
                 visible: panel.running
-                Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: "#323c4b"
+                Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: panel.line
                 Rectangle {
                     width: parent.width * (panel.stats.progress || 0)
                     height: parent.height; color: panel.accent; radius: 3
@@ -117,7 +115,7 @@ GlassPopup {
         }
         Rectangle {
             Layout.fillWidth: true; Layout.fillHeight: true
-            color: "#84051327"; radius: 10
+            color: panel.well; radius: 10
             ListView {
                 id: queue
                 objectName: "queueList"
@@ -136,7 +134,7 @@ GlassPopup {
                     width: queue.width - 8; height: 62
                     radius: 10
                     color: taskStatus === "running" ? "#163033"
-                        : index === panel.failure ? "#3b212a" : index % 2 ? "#131a26" : "transparent"
+                        : index === panel.failure ? "#3b212a" : index % 2 ? "#0affffff" : "transparent"
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                         spacing: 10

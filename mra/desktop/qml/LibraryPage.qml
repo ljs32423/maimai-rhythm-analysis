@@ -13,7 +13,7 @@ Item {
     signal showQueue()
     signal showExport()
 
-    readonly property color muted: "#c0d1e9"
+    readonly property color muted: "#c5c8d0"
     readonly property color cyan: "#95ecff"
     readonly property var colors: ["#95ecff", "#73d9ff", "#b2f180", "#ffdb73",
                                    "#ff999e", "#dda4ff", "#f6e9ff", "#ffa9d0"]
@@ -181,7 +181,7 @@ Item {
                     width: 32; height: 32; flat: true
                     glyph: card.favorite ? "favorite" : "star"
                     hint: card.favorite ? "取消收藏" : "收藏歌曲"
-                    ink: card.favorite ? "#ffcc62" : hovered ? "white" : "#c8d9ef"
+                    ink: card.favorite ? "#ffcc62" : hovered ? "white" : "#cbd0d8"
                     onClicked: prefs.toggleFavorite(card.songKey)
                 }
                 Row {
@@ -318,7 +318,7 @@ Item {
                     objectName: "search"
                     Layout.fillWidth: true; Layout.fillHeight: true
                     placeholderText: "搜索曲名、艺术家或谱面，如 DX 14.5"
-                    placeholderTextColor: "#b7cbe3"; color: "#ffffff"
+                    placeholderTextColor: "#bdc0c9"; color: "#ffffff"
                     leftPadding: 50; rightPadding: 98
                     font.pixelSize: 15
                     selectByMouse: true
@@ -331,7 +331,7 @@ Item {
                     Glyph {
                         x: 18; anchors.verticalCenter: parent.verticalCenter
                         width: 21; height: width
-                        symbol: "search"; tint: search.activeFocus ? page.cyan : "#ddefff"
+                        symbol: "search"; tint: search.activeFocus ? page.cyan : "#eef1f5"
                     }
                     Rectangle {
                         visible: !search.text && !search.activeFocus
@@ -403,10 +403,10 @@ Item {
                         x: tabs.x + (collections.current ? collections.current.x : 0)
                         width: collections.current ? collections.current.width : 0
                         height: 36; radius: 18
-                        border.color: "#8dc3f5ff"
+                        border.color: "#80bcf2ff"
                         gradient: Gradient {
-                            GradientStop { position: 0; color: "#6292eaff" }
-                            GradientStop { position: 1; color: "#2234a7ff" }
+                            GradientStop { position: 0; color: "#459cecff" }
+                            GradientStop { position: 1; color: "#1630ceff" }
                         }
                         Behavior on x {
                             enabled: collections.effects

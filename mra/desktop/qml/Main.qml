@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 1040
     minimumHeight: 660
     title: !showingLibrary && song.title ? song.title + " — 节奏解析" : "Maimai Rhythm Analysis"
-    color: "#0c1424"
+    color: "#000000"
     font.family: "Microsoft YaHei"
     font.pixelSize: 13
     property bool showingLibrary: true
@@ -20,7 +20,6 @@ ApplicationWindow {
     readonly property var song: desk.song
     readonly property alias glassAvailable: backdrop.available
     readonly property alias glassEnabled: backdrop.effects
-    readonly property alias glassTexture: backdrop.backgroundTexture
     readonly property alias dialogTexture: backdrop.dialogTexture
     function disableGlass() { backdrop.failed = true }
     readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible
@@ -98,7 +97,6 @@ ApplicationWindow {
     GlassBackdrop {
         id: backdrop
         anchors.fill: parent
-        analyzing: !win.showingLibrary
         panel: win.blocked || stage.menuOpen ? (win.showingLibrary ? catalog : stage.controlSurface) : null
     }
     LibraryPage {
@@ -135,7 +133,7 @@ ApplicationWindow {
     Rectangle {
         visible: !win.showingLibrary && (!win.song.key || desk.loading)
         anchors.fill: parent
-        color: "#000000"
+        color: win.color
         MouseArea { anchors.fill: parent }
         Column {
             anchors.centerIn: parent
@@ -214,7 +212,7 @@ ApplicationWindow {
             Ink { text: "已有同名视频，要覆盖吗？"; font.pixelSize: 16; font.bold: true }
             Ink {
                 Layout.fillWidth: true
-                text: confirmOverwrite.path; color: "#c6d4e5"
+                text: confirmOverwrite.path; color: confirmOverwrite.muted
                 wrapMode: Text.WrapAnywhere; elide: Text.ElideNone
             }
             RowLayout {
@@ -254,7 +252,7 @@ ApplicationWindow {
         x: win.showingLibrary ? (parent.width - width) / 2 : parent.width - width - 40
         y: parent.height - (win.showingLibrary ? 82 : stage.stripModel.height + 58)
         visible: toastTimer.running
-        tint: "#083243"; density: .85
+        tint: "#142528"; density: .85
         width: Math.min(win.showingLibrary ? parent.width - 60 : 380, toastLabel.implicitWidth + 36); height: 44
         Ink { id: toastLabel; anchors.centerIn: parent; width: parent.width - 36; color: "#d3fcff" }
         Timer { id: toastTimer; interval: 3600 }

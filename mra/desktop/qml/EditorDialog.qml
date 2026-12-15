@@ -14,9 +14,6 @@ GlassPopup {
     padding: 24
     font.family: "Microsoft YaHei UI"
     font.pixelSize: 14
-    palette.highlight: "#286054"
-    palette.highlightedText: "#f1f4fa"
-    palette.text: "#f1f4fa"
 
     signal saved()
     property string songId
@@ -127,7 +124,7 @@ GlassPopup {
 
     component Caption: Text {
         font.family: "Microsoft YaHei UI"
-        color: "#bbcee7"
+        color: panel.muted
         font.pixelSize: 13
         textFormat: Text.PlainText
     }
@@ -142,8 +139,8 @@ GlassPopup {
         font.pixelSize: 16
         selectByMouse: true
         background: Rectangle {
-            color: "#84051327"
-            border.color: parent.activeFocus ? "#86e8ff" : "#419dbfe4"
+            color: panel.well
+            border.color: parent.activeFocus ? panel.accent : panel.line
             radius: 10
         }
     }
@@ -159,7 +156,7 @@ GlassPopup {
                 elide: Text.ElideRight
                 text: panel.songTitle
             }
-            Caption { text: panel.difficultyLabel; color: "#86e8ff"; font.bold: true }
+            Caption { text: panel.difficultyLabel; color: panel.accent; font.bold: true }
         }
         RowLayout {
             spacing: 8
@@ -243,9 +240,9 @@ GlassPopup {
             visible: panel.tab === 1 && !!panel.revision
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#84051327"
+            color: panel.well
             radius: 9
-            border.color: sweep.activeFocus ? "#86e8ff" : "#419dbfe4"
+            border.color: sweep.activeFocus ? panel.accent : panel.line
             Item {
                 id: gutter
                 anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 6 }
@@ -255,7 +252,7 @@ GlassPopup {
                     y: sweep.topPadding - sweepView.contentItem.contentY
                     width: parent.width - 8
                     font: sweep.font
-                    color: "#73849d"
+                    color: "#a1a3ad"
                     horizontalAlignment: Text.AlignRight
                     readOnly: true
                     text: panel.numbers(sweep.text)
@@ -294,7 +291,7 @@ GlassPopup {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                color: panel.error ? "#ff979d" : panel.dirty ? "#f4c574" : "#86e8ff"
+                color: panel.error ? "#ff979d" : panel.dirty ? "#f4c574" : panel.accent
                 text: panel.error || (panel.dirty ? "有未保存的修改" : panel.notice)
             }
             ActionButton { text: "关闭"; onClicked: panel.leave(-1) }

@@ -21,7 +21,7 @@ GlassPane {
     readonly property int padX: compact ? 14 : 18
     readonly property int padY: compact ? 12 : 18
     readonly property real inner: width - 2 * padX
-    readonly property bool wrapSeek: inner < status.width + gap + 280
+    readonly property bool wrapSeek: inner < status.contentWidth + 3 * gap + 280
     implicitHeight: timing.y + timing.height + padY
     density: .59
     enabled: player.active && player.hasMedia && !(player.nativeView && player.exporting)
@@ -37,16 +37,11 @@ GlassPane {
         id: badge
         property bool meter: false
         height: controls.compact ? 30 : 32
-        anchors.verticalCenter: parent.verticalCenter
         width: Math.max(content.width + (controls.compact ? 18 : 22),
                         meter ? (controls.compact ? 62 : 68) : (controls.compact ? 72 : 82))
         radius: height / 2
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: badge.meter ? "#3300b894" : "#386c5ce7" }
-            GradientStop { position: 1; color: badge.meter ? "#1a4fc3f7" : "#1f4fc3f7" }
-        }
-        border.color: meter ? "#4755d7b8" : "#529184ff"
+        color: meter ? "#115cffdc" : "#1a86e8ff"
+        border.color: "#375cffdc"
         RowLayout {
             id: content
             anchors.centerIn: parent
@@ -54,9 +49,9 @@ GlassPane {
             Text {
                 Layout.alignment: Qt.AlignBaseline
                 text: badge.meter ? "拍号" : "小节"
-                font.pixelSize: 11
+                font.pixelSize: controls.compact ? 11 : 12
                 font.bold: true
-                color: "#e6e2e5f0"
+                color: badge.meter ? "#a3ebdc" : "#b3ebff"
             }
             Text {
                 id: number
@@ -71,7 +66,7 @@ GlassPane {
                 Layout.alignment: Qt.AlignBaseline
                 visible: !badge.meter
                 text: "/ " + (controls.player.song.measureCount || "—")
-                color: "#bfd2e8"
+                color: "#d1d6de"
                 font: number.font
             }
         }
@@ -82,8 +77,8 @@ GlassPane {
         readonly property bool hot: hover.hovered || dragging
         HoverHandler { id: hover }
         radius: height / 2
-        color: hot ? "#99101f38" : "#6107152b"
-        border.color: hot ? "#77a8ddff" : "#3f9ec3e6"
+        color: hot ? "#90000000" : "#58000000"
+        border.color: hot ? "#809bdeef" : "#30ffffff"
     }
 
     component Track: Slider {
@@ -101,7 +96,7 @@ GlassPane {
             width: track.width
             height: track.expanded ? 6 : 4
             radius: 3
-            color: "#55b8cce7"
+            color: "#48ffffff"
             Behavior on height { NumberAnimation { duration: 150 } }
             Rectangle {
                 x: Math.min(track.visualPosition, track.origin) * parent.width
@@ -124,10 +119,12 @@ GlassPane {
 
     Row {
         id: status
+        readonly property real contentWidth: playback.width + indicators.width + bookmark.width
         x: controls.padX
         y: controls.padY
-        spacing: controls.gap
+        spacing: controls.wrapSeek ? Math.max(controls.gap, (controls.inner - contentWidth) / 2) : controls.gap
         Row {
+            id: playback
             spacing: 6
             ControlButton {
                 objectName: "play"
@@ -147,19 +144,28 @@ GlassPane {
                 }
             }
         }
-        Status {
-            objectName: "measureBadge"
-            HoverHandler { id: measureHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: controls.openNavigation() }
-            ToolTip.visible: measureHover.hovered
-            ToolTip.text: "跳转小节、变速、扫键与书签  Ctrl + G"
-            ToolTip.delay: 300
+        Row {
+            id: indicators
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: controls.gap
+            Status {
+                objectName: "measureBadge"
+                border.color: measureHover.hovered ? "#86e8ff" : "#4486e8ff"
+                scale: measureTap.pressed ? .97 : 1
+                Behavior on scale { NumberAnimation { duration: 100 } }
+                HoverHandler { id: measureHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { id: measureTap; onTapped: controls.openNavigation() }
+                ToolTip.visible: measureHover.hovered
+                ToolTip.text: "跳转小节、变速、扫键与书签  Ctrl + G"
+                ToolTip.delay: 300
+            }
+            Status { meter: true }
         }
-        Status { meter: true }
         ActionButton {
+            id: bookmark
             objectName: "bookmark"
             anchors.verticalCenter: parent.verticalCenter
-            width: height; height: controls.compact ? 32 : 36; flat: true
+            width: height; height: playback.height
             glyph: "bookmark"; iconSize: 18
             checked: controls.player.marked; accent: "#ffcc62"
             enabled: controls.strip.ready
@@ -212,7 +218,7 @@ GlassPane {
                 visible: seekHover.hovered || seek.pressed
                 width: tip.width + 16
                 height: 21
-                color: "#f510101c"
+                color: "#f519191c"
                 radius: 6
                 border.color: "#333333"
                 Text {
@@ -233,7 +239,7 @@ GlassPane {
             width: controls.compact ? 90 : 100
             text: controls.player.stamp(controls.player.position) + " / " + controls.player.stamp(controls.media.duration)
             horizontalAlignment: Text.AlignHCenter
-            color: "#e6d6d9e3"
+            color: "#e3e6eb"
             font.family: "Consolas"
             font.pixelSize: controls.compact ? 11 : 12
             font.bold: true
@@ -260,8 +266,8 @@ GlassPane {
             spacing: controls.compact ? 5 : 6
             Text {
                 text: box.delay ? "延迟" : "倍速"
-                font.pixelSize: 11
-                color: "#ebd6d9e3"
+                font.pixelSize: controls.compact ? 11 : 12
+                color: "#e3e6eb"
                 font.bold: true
             }
             Track {
@@ -326,8 +332,8 @@ GlassPane {
                 }
                 background: Rectangle {
                     radius: 6
-                    color: "#90051b38"
-                    border.color: spin.activeFocus ? slider.accent : "#6b6e748c"
+                    color: "#80000000"
+                    border.color: spin.activeFocus ? slider.accent : "#3cffffff"
                 }
                 up.indicator: Text {
                     x: spin.width - width - 2; y: 1

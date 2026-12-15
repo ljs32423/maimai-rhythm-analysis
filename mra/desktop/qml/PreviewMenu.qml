@@ -16,7 +16,7 @@ GlassPopup {
         Layout.fillWidth: true
         font.pixelSize: 12
         implicitHeight: 32
-        accent: "#84e7ff"
+        accent: panel.accent
     }
     component StepButton: ActionButton {
         flat: true
@@ -26,7 +26,7 @@ GlassPopup {
     component Separator: Rectangle {
         Layout.fillWidth: true
         height: 1
-        color: "#40a6bcd6"
+        color: panel.line
     }
 
     contentItem: ColumnLayout {
@@ -37,7 +37,7 @@ GlassPopup {
             Ink {
                 visible: player.nativeView
                 text: "MajdataViewX"
-                color: "#84e7ff"
+                color: panel.accent
                 font.pixelSize: 12
             }
             Item { Layout.fillWidth: true }
@@ -92,6 +92,6 @@ GlassPopup {
             Choice { text: "扫键标记"; glyph: "edit"; enabled: !player.exporting; onClicked: { panel.close(); player.edit(1) } }
             StepButton { hint: "打开歌曲目录"; glyph: "folder"; onClicked: desk.openFolder("song") }
         }
-        Ink { text: "暂停后，右键点击节奏点可增删扫键标记"; font.pixelSize: 12; color: "#a4aec3" }
+        Ink { text: "暂停后，右键点击节奏点可增删扫键标记"; font.pixelSize: 12; color: panel.muted }
     }
 }

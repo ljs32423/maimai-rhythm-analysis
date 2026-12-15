@@ -2,13 +2,26 @@ import QtQuick
 import QtQuick.Controls
 
 Popup {
+    readonly property color muted: "#c5c8d0"
+    readonly property color accent: "#86e8ff"
+    readonly property color well: "#70000000"
+    readonly property color line: "#36ffffff"
+    palette.base: "#141518"
+    palette.button: "#25272b"
+    palette.window: "#25272b"
+    palette.buttonText: "#f1f4fa"
+    palette.text: "#f1f4fa"
+    palette.windowText: "#f1f4fa"
+    palette.highlight: "#28566a"
+    palette.highlightedText: "#f1f4fa"
+
     background: GlassPane {
         id: surface
         floating: true
         radius: Math.min(24, Math.min(width, height) / 4)
         density: 0.67
     }
-    Overlay.modal: Rectangle { color: "#87030818" }
+    Overlay.modal: Rectangle { color: "#96000000" }
     // 入场不影响关闭与焦点归还，轻量模式下也无需额外动画。
     enter: Transition {
         enabled: surface.effects

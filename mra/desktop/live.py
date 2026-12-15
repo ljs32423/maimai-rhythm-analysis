@@ -57,6 +57,7 @@ class LiveViewer(QObject):
         self._viewport = item
         for signal in (item.visibleChanged, item.widthChanged, item.heightChanged,
                        item.xChanged, item.yChanged, item.window().screenChanged,
+                       item.window().widthChanged, item.window().heightChanged,
                        item.window().visibleChanged):
             signal.connect(self._refresh)
 

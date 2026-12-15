@@ -1,7 +1,7 @@
 /* 全站暗色主题令牌：组件通过变量共用背景、边界、正文、强调色和错误色。 */
 :root {
   color-scheme: dark;
-  --bg: #080a10;
+  --bg: #000;
   --panel: rgba(22, 25, 36, .82);
   --line: rgba(141, 151, 181, .18);
   --text: #f5f7fb;
@@ -12,14 +12,10 @@
 }
 /* 统一盒模型，使网格列宽和输入框宽度包含内边距与边框。 */
 * { box-sizing: border-box; }
-/* 页面基底：深色底上叠加左上蓝、右上红的径向光斑，营造氛围但保持低干扰。 */
 body {
   margin: 0; min-height: 100vh; color: var(--text);
   font-family: Inter, "Microsoft YaHei", system-ui, sans-serif;
-  background:
-    radial-gradient(circle at 15% 0%, rgba(65, 121, 255, .17), transparent 35%),
-    radial-gradient(circle at 88% 12%, rgba(255, 90, 110, .13), transparent 31%),
-    var(--bg);
+  background: var(--bg);
 }
 /* 主内容在宽屏限制最大宽度，小屏保留左右留白；顶部标题与环境摘要分居两侧。 */
 header, main { width: min(1480px, calc(100% - 48px)); margin: 0 auto; }

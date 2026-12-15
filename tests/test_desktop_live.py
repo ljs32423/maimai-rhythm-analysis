@@ -188,6 +188,21 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertEqual(self.player.property("clockMs"), 1500)
         self.factory.assert_called_once()
 
+    def test_black_background_and_centered_viewport_on_width_only_resize(self):
+        self.assertEqual(self.win.color().name(), "#000000")
+        self.win.resize(1420, 810)
+        self.load()
+        self.assertEqual(self.win.color().name(), "#000000")
+        side = self.viewport.width()
+        self.thumbnail.show.reset_mock()
+        self.win.resize(1600, 810)
+        QCoreApplication.processEvents()
+        self.assertEqual(self.viewport.width(), side)
+        point = self.viewport.mapToScene(QPointF())
+        expected = tuple(round(v * self.win.devicePixelRatio()) for v in (point.x(), point.y(), side, side))
+        self.thumbnail.show.assert_called()
+        self.assertEqual(self.thumbnail.show.call_args.args[2:], expected)
+
     def test_appearance_controls_follow_renderer_and_ignore_recording_settings(self):
         panel = self.win.findChild(QObject, "settingsDialog")
         glass = panel.findChild(QQuickItem, "glassMode")

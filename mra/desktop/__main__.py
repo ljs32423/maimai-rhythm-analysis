@@ -15,12 +15,14 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from ..config import load_config, resolve_songs_root
 from ..song_library import PROJECT_ROOT
 from .editor import Editor
+from .playfield import PlayfieldMask
 from .strip import RhythmStrip
 from .workspace import Workspace
 
 
 @cache
 def _register_types():
+    qmlRegisterType(PlayfieldMask, "Mra", 1, 0, "PlayfieldMask")
     qmlRegisterType(RhythmStrip, "Mra", 1, 0, "RhythmStrip")
 
 
