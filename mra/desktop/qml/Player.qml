@@ -501,9 +501,16 @@ Item {
         objectName: "strip"
         anchors.bottom: parent.bottom
         width: parent.width
-        height: implicitHeight
+        height: Math.round(baseHeight * displayZoom)
         positionMs: player.chartMs
-        zoom: player.zoom
+        playbackRate: player.rate
+        readonly property int baseHeight: defaultHeight(player.height)
+        // 小窗口给右侧工具栏和播放控件留出空间。窗口恢复后继续使用保存的缩放。
+        readonly property real maxZoom: Math.max(.5, Math.min(2, Math.floor((player.height - 520) * 20 / baseHeight) / 20))
+        readonly property real displayZoom: Math.min(maxZoom, player.zoom)
+        function adjustZoom(ratio) {
+            player.zoom = Math.max(.5, Math.min(maxZoom, Math.round(ratio * 20) / 20))
+        }
         MouseArea {
             id: markers
             objectName: "stripMarkers"
@@ -513,7 +520,7 @@ Item {
             hoverEnabled: enabled
             // 即使鼠标没有移动，定位、缩放和窗口尺寸变化也要重新做命中测试。
             readonly property var point: containsMouse && enabled && !desk.savingSweep
-                                         && strip.width > 0 && strip.height > 0 && strip.zoom > 0
+                                         && strip.width > 0 && strip.height > 0 && strip.playbackRate > 0
                                          && Number.isFinite(strip.positionMs) ? strip.eventAt(mouseX, mouseY) : ({})
             cursorShape: desk.savingSweep ? Qt.BusyCursor : point.index !== undefined ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: mouse => {
@@ -524,6 +531,28 @@ Item {
             ToolTip.visible: point.index !== undefined
             ToolTip.delay: 380
             ToolTip.text: point.marked ? "右键取消扫键标记" : "右键标为扫键起点"
+        }
+        MouseArea {
+            id: resizeHandle
+            objectName: "stripResize"
+            width: parent.width; height: 8
+            hoverEnabled: true
+            cursorShape: Qt.SizeVerCursor
+            preventStealing: true
+            property real grabOffset: 0
+            onPressed: mouse => grabOffset = mouse.y
+            onPositionChanged: mouse => {
+                if (pressed) strip.adjustZoom((strip.height - mouse.y + grabOffset) / strip.baseHeight)
+            }
+            onDoubleClicked: player.zoom = 1
+            ToolTip.visible: containsMouse && !pressed
+            ToolTip.delay: 600
+            ToolTip.text: "上下拖动调整轨道高度，双击恢复默认"
+            Rectangle {
+                width: parent.width; height: 2
+                visible: resizeHandle.containsMouse || resizeHandle.pressed
+                color: "#86e8ff"
+            }
         }
         Ink {
             anchors.centerIn: parent

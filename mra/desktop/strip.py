@@ -12,8 +12,10 @@ from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtQuick import QQuickItem, QQuickPaintedItem
 
+from ..strip_sizing import HEIGHT_RATIO, MAX_BASE_HEIGHT, preview_zoom
 
-# make_html 使用 60 个源像素 × 1.8。把网页覆盖层的尺寸留在逻辑像素坐标，
+
+# 底板和判定圈以原版 108 像素高的轨道为基准，实际窗口再按布局缩放。
 # 避免窗口启动时为取得常量而提前加载整套 matplotlib 分析模块。
 _STRIP_HEIGHT = 108
 _PLATE_WIDTH = round(_STRIP_HEIGHT * 173.2 / 130.8)
@@ -46,21 +48,36 @@ def _readout(bpm: float, compact: bool):
     return title, value.translated(x, top + caption + gap + number * .95 / 2)
 
 
-def _draw_plate(painter: QPainter, bpm: float, compact: bool):
+def _draw_plate(painter: QPainter, bpm: float, compact: bool, width: float):
     """按原页的三层五边形裁剪路径和水平偏移覆盖已经滚过判定点的部分。"""
     path = QPainterPath()
-    path.lineTo(_PLATE_WIDTH * .875, 0)
-    path.lineTo(_PLATE_WIDTH, _STRIP_HEIGHT / 2)
-    path.lineTo(_PLATE_WIDTH * .875, _STRIP_HEIGHT)
+    path.lineTo(width * .875, 0)
+    path.lineTo(width, _STRIP_HEIGHT / 2)
+    path.lineTo(width * .875, _STRIP_HEIGHT)
     path.lineTo(0, _STRIP_HEIGHT)
     path.closeSubpath()
     dark = QColor("#282828")
     painter.fillPath(path, dark)
-    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 7.2 / 130.8, 1), 0), Qt.white)
-    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 18 / 130.8, 1), 0), dark)
+    ratio = width / _PLATE_WIDTH
+    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 7.2 / 130.8, 1) * ratio, 0), Qt.white)
+    painter.fillPath(path.translated(-round(_STRIP_HEIGHT * 18 / 130.8, 1) * ratio, 0), dark)
     title, value = _readout(bpm, compact)
+    # 放大轨道时底板可以更窄。数字仍按原宽高比居中，小数 BPM 也留在深色区内。
+    painter.save()
+    center = title.boundingRect().center().x()
+    factor = min(1., ratio * 1.25)
+    painter.translate(center * ratio, _STRIP_HEIGHT / 2)
+    painter.scale(factor, factor)
+    painter.translate(-center, -_STRIP_HEIGHT / 2)
     painter.fillPath(title, QColor(255, 255, 255, 235))
+    box = value.boundingRect()
+    if ratio < 1. and box.width() * factor > width * .74:
+        fit = width * .74 / (box.width() * factor)
+        painter.translate(box.center())
+        painter.scale(fit, fit)
+        painter.translate(-box.center())
     painter.fillPath(value, Qt.white)
+    painter.restore()
 
 
 @lru_cache(maxsize=512)
@@ -119,7 +136,7 @@ class _Glyph(NamedTuple):
     path: QPainterPath
     pen: QPen
     brush: QBrush
-    stretch: bool
+    kind: str
 
 
 def _glyph(p):
@@ -147,7 +164,7 @@ def _glyph(p):
                           p["weight"], p["style"], p["anchor"])
         else:
             path = _symbol(kind, _number(p["size" if kind == "tri" else "radius"]))
-    return _Glyph(x, y, path, pen, brush, kind in ("rect", "line"))
+    return _Glyph(x, y, path, pen, brush, kind)
 
 
 class _Scene:
@@ -167,6 +184,8 @@ class _Scene:
                        for t in timing["bpm_timeline"]]
         if not self.tempos or any(t[2] <= 0 for t in self.tempos):
             raise ValueError("BPM 时间轴无效")
+        # 只在加载时扫描一次，避免经过变速点时临时缩放整条谱面。
+        self.peak_bpm = max(bpm for _, _, bpm in self.tempos)
         self.boundaries = [_number(v) for v in timing["measure_boundaries"]]
         self.meters = [(_number(m["start_beat"]), str(m["signature"]))
                        for m in timing["meter_sections"]] or [(0, "4/4")]
@@ -179,6 +198,7 @@ class _Scene:
         spans = []
         self.max_span = 0
         self.backgrounds = []
+        labels = []
         self.center_y = self.height * 23 / 60
         for record in sorted(scene["primitives"], key=lambda p: p["order"]):
             kind = record["type"]
@@ -189,6 +209,8 @@ class _Scene:
                     self.center_y = record["height"] / 2
                 self.backgrounds.append((g.y, record["height"], g.brush))
                 continue
+            if kind == "text" and record["y"] > 2 * self.center_y and record["anchor"] == "middle":
+                labels.append(record["x"])
             if lazy:
                 # 仅用于工作线程刚生成的数据。文字按最大字宽预留，line.x1 为起点。
                 if kind == "text":
@@ -206,6 +228,9 @@ class _Scene:
                 g = _glyph(record)
                 box = g.path.boundingRect()
                 margin = g.pen.widthF() + 2
+                if kind == "text" and g.y > 2 * self.center_y:
+                    # 预览时值文字最多额外放大 50%，跨分块的字形两侧都须入索引。
+                    margin += box.width() * .25
                 left = g.x + box.left() - margin
                 right = g.x + box.right() + margin
                 self.glyphs.append(g)
@@ -213,6 +238,12 @@ class _Scene:
             spans.append((left, right, len(self.glyphs) - 1))
         self.spans = sorted(spans)
         self.starts = [s[0] for s in self.spans]
+        # 时值标签可利用白底留白放大，左右各给相邻标签留出半个间距。
+        labels.sort()
+        self.label_space = {
+            x: .85 * min(x - prev, nxt - x)
+            for prev, x, nxt in zip([-math.inf] + labels, labels, labels[1:] + [math.inf])
+        }
 
     def visible(self, left, right):
         # 先二分，再按导出器的绘制顺序恢复图层，避免网格盖住音符。
@@ -225,7 +256,7 @@ class _Scene:
                 item = self.glyphs[i] = _glyph(item)
             yield item
 
-    def paint_tile(self, painter: QPainter, x, width, height, zoom):
+    def paint_tile(self, painter: QPainter, x, width, height, zoom, *, fit_labels=False):
         """在桌面纹理和导出视频中按同一比例、相同的覆盖顺序绘制一段。"""
         scale = height / self.height
         size = min(zoom, 1.0)
@@ -239,8 +270,13 @@ class _Scene:
         for g in self.visible(left, right):
             painter.save()
             painter.translate((g.x - left) * zoom, g.y)
-            if g.stretch:
+            if g.kind in ("rect", "line"):
                 painter.scale(zoom, 1)
+            elif fit_labels and zoom < 1 and g.kind == "text" and g.y > 2 * self.center_y:
+                space = self.label_space.get(g.x, 0)
+                fit = min(1.5, space / max(1., g.path.boundingRect().width()))
+                text_size = min(1., zoom * max(1., fit))
+                painter.scale(text_size, text_size)
             else:
                 painter.scale(size, size)
             painter.setPen(g.pen)
@@ -298,34 +334,46 @@ class _StripTile(QQuickPaintedItem):
 
     def paint(self, painter: QPainter):
         if self.scene is not None and self.height() > 0:
-            self.scene.paint_tile(painter, self.x(), self.width(), self.height(), self.zoom)
+            self.scene.paint_tile(painter, self.x(), self.width(), self.height(), self.zoom,
+                                  fit_labels=True)
 
 
 class _StripLayout:
     """桌面预览和视频导出使用相同的判定点、BPM 底板和滚动坐标。"""
 
-    def __init__(self, scene, width, height, zoom, compact):
+    def __init__(self, scene, width, height, zoom=1., compact=False, *, playback_rate=None):
         self.compact = compact
         self.scale = height / _STRIP_HEIGHT
-        self.scale_x = height / scene.height * zoom
         self.marker = width * (.20 if compact else .168)
+        # 导出视频保留固定比例。预览时，音符外径、拍距、判定圈和命中共用同一缩放。
+        if playback_rate is not None:
+            zoom = preview_zoom(width - self.marker, scene.spacing * height / scene.height,
+                                scene.peak_bpm, playback_rate)
+        self.zoom = zoom
+        self.scale_x = height / scene.height * zoom
         self.point = QPointF(self.marker / self.scale, scene.center_y * _STRIP_HEIGHT / scene.height)
         self.radius = _MARKER_DIAMETER * min(zoom, 1.0) / 2
-        self.readout_width = math.ceil(max(_PLATE_WIDTH, self.point.x() + self.radius + 2) * self.scale)
+        self.plate_width = _PLATE_WIDTH * self.scale
+        if playback_rate is not None:
+            # 尽量保留判定圈左边刚经过的一个十六分音符，窄窗口也不能盖住判定圈。
+            self.plate_width = min(self.plate_width, width * (.16 if compact else .105),
+                                   max(0., self.marker - self.radius * self.scale - 6))
+        self.readout_width = math.ceil(max(self.plate_width, self.marker + (self.radius + 2) * self.scale))
 
     def offset(self, scene, beat):
         return (scene.pad + beat * scene.spacing) * self.scale_x - self.marker
 
     def paint_readout(self, painter: QPainter, bpm):
         painter.save()
-        painter.scale(self.scale, self.scale)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        _draw_plate(painter, bpm, self.compact)
+        painter.scale(self.scale, self.scale)
+        _draw_plate(painter, bpm, self.compact, self.plate_width / self.scale)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(0, 0, 0, 184), 1))
         painter.drawEllipse(self.point, self.radius + .5, self.radius + .5)
-        painter.setPen(QPen(Qt.white, 2))
-        painter.drawEllipse(self.point, self.radius - 1, self.radius - 1)
+        stroke = min(2., self.radius * .2)
+        painter.setPen(QPen(Qt.white, stroke))
+        painter.drawEllipse(self.point, self.radius - stroke / 2, self.radius - stroke / 2)
         painter.restore()
 
 
@@ -345,7 +393,8 @@ class _Readout(QQuickPaintedItem):
 class RhythmStrip(QQuickItem):
     manifestPathChanged = Signal()
     positionMsChanged = Signal()
-    zoomChanged = Signal()
+    playbackRateChanged = Signal()
+    speedLimitedChanged = Signal()
     timingChanged = Signal()
 
     def __init__(self, parent=None):
@@ -353,7 +402,8 @@ class RhythmStrip(QQuickItem):
         self._path = self._error = ""
         self._scene = None
         self._position = self._beat = 0.0
-        self._zoom = 1.0
+        self._rate = 1.0
+        self._limited = False
         self._timing = (0.0, 0, "")
         self.setImplicitHeight(_STRIP_HEIGHT)
         self.setClip(True)
@@ -369,6 +419,11 @@ class RhythmStrip(QQuickItem):
     bpm = Property(float, lambda self: self._timing[0], notify=timingChanged)
     measure = Property(int, lambda self: self._timing[1], notify=timingChanged)
     signature = Property(str, lambda self: self._timing[2], notify=timingChanged)
+    speedLimited = Property(bool, lambda self: self._limited, notify=speedLimitedChanged)
+
+    @Slot(float, result=int)
+    def defaultHeight(self, window_height):
+        return max(1, min(MAX_BASE_HEIGHT, math.floor(window_height * HEIGHT_RATIO + .5)))
 
     @Slot(int, result=float)
     def measureTime(self, measure):
@@ -388,7 +443,7 @@ class RhythmStrip(QQuickItem):
     def eventAt(self, x, y):
         """在缩放、变速及滚动后的实际圆点附近命中，不响应底部时值和 BPM 底板。"""
         scene, layout = self._scene, self._readout.layout
-        if not scene or not scene.events or not layout or x < _PLATE_WIDTH * layout.scale:
+        if not scene or not scene.events or not layout or x < layout.plate_width:
             return {}
         unit = scene.spacing * layout.scale_x
         target = self._beat + (x - layout.marker) / unit
@@ -409,6 +464,7 @@ class RhythmStrip(QQuickItem):
     def manifestPath(self, value):
         self._load(value, {}, {})
 
+    @Slot(object, object)
     def set_scene(self, manifest: dict, scene: dict | _Scene):
         """在 GUI 线程接收后台直接生成的场景，传入两个空字典即可清空。"""
         self._load("", manifest, scene)
@@ -443,16 +499,16 @@ class RhythmStrip(QQuickItem):
             self._sync()
             self.positionMsChanged.emit()
 
-    @Property(float, notify=zoomChanged)
-    def zoom(self):
-        return self._zoom
+    @Property(float, notify=playbackRateChanged)
+    def playbackRate(self):
+        return self._rate
 
-    @zoom.setter
-    def zoom(self, value):
-        if math.isfinite(value) and value > 0 and value != self._zoom:
-            self._zoom = value
+    @playbackRate.setter
+    def playbackRate(self, value):
+        if math.isfinite(value) and value > 0 and value != self._rate:
+            self._rate = value
             self._layout()
-            self.zoomChanged.emit()
+            self.playbackRateChanged.emit()
 
     def _sync(self):
         state = self._scene.state(self._position) if self._scene else (0.0, 0.0, 0, "")
@@ -465,6 +521,7 @@ class RhythmStrip(QQuickItem):
             self._readout.update()
         self._scroll()
 
+    @Slot()
     def _layout(self):
         width, height = self.width(), self.height()
         scene = self._scene
@@ -472,6 +529,8 @@ class RhythmStrip(QQuickItem):
         if not scene or width <= 0 or height <= 0:
             self._content.setVisible(False)
             self._readout.setVisible(False)
+            self._readout.layout = None
+            self._set_limited(False)
             for tile in self._tiles:
                 tile.scene = None
             return
@@ -487,17 +546,24 @@ class RhythmStrip(QQuickItem):
         window = self.window()
         compact = width <= 700 or (window is not None and window.height() <= 620)
         plate = self._readout
-        plate.layout = _StripLayout(scene, width, height, self._zoom, compact)
+        plate.layout = _StripLayout(scene, width, height, compact=compact, playback_rate=self._rate)
+        self._set_limited(plate.layout.zoom < 1.)
         plate.setWidth(plate.layout.readout_width)
         plate.setHeight(height)
         plate.update()
         self._scroll()
 
+    def _set_limited(self, value):
+        if self._limited != value:
+            self._limited = value
+            self.speedLimitedChanged.emit()
+
     def _scroll(self):
         scene = self._scene
         if not scene or not self._tiles or self.width() <= 0 or self.height() <= 0:
             return
-        offset = self._readout.layout.offset(scene, self._beat)
+        layout = self._readout.layout
+        offset = layout.offset(scene, self._beat)
         # 普通帧只平移一个父节点。跨段后按编号循环使用纹理，跳转时直接定位。
         self._content.setX(-offset)
         first = math.floor(offset / _TILE_WIDTH) - 1
@@ -506,4 +572,4 @@ class RhythmStrip(QQuickItem):
         self._first_tile = first
         count = len(self._tiles)
         for index in range(first, first + count):
-            self._tiles[index % count].place(scene, index, self.height(), self._zoom)
+            self._tiles[index % count].place(scene, index, self.height(), layout.zoom)

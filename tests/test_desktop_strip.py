@@ -10,8 +10,8 @@ from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from mra.desktop.strip import RhythmStrip, _Scene
 from mra.export_player import _serialize_primitive, export_player, player_scene
 from mra.make_html import SVG_SCALE
-from mra.simai_parser import parse_maidata
-from mra.visualize import LABEL_AREA_H, LABEL_GAP, NOTE_AREA_H, NOTE_CY, NOTE_OUTER_DIAMETER
+from mra.simai_parser import parse_maidata, parse_maidata_content
+from mra.visualize import LABEL_AREA_H, LABEL_GAP, NOTE_AREA_H, NOTE_CY, NOTE_OUTER_DIAMETER, PX_PER_BEAT
 
 
 def sample_scene():
@@ -99,15 +99,17 @@ class RhythmStripTests(unittest.TestCase):
         self.item.set_scene(*sample_scene())
         # 窄屏沿用网页的 20% 判定位置。第一拍正好在判定点右边 100px。
         self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
-        self.item.zoom = 2
+        # 低倍速下容许成比例放大轨道和拍距，圆点不能只在水平方向拉伸。
+        self.item.playbackRate = .5
+        self.item.setHeight(120)
         image = self.render()
-        self.assertEqual(image.pixelColor(200, 23).name(), "#10151e")
-        self.assertEqual(image.pixelColor(300, 23).name(), "#237dda")
+        self.assertEqual(image.pixelColor(200, 46).name(), "#10151e")
+        self.assertEqual(image.pixelColor(300, 46).name(), "#237dda")
         self.item.positionMs = 500
-        self.assertEqual(self.render().pixelColor(100, 23).name(), "#237dda")
+        self.assertEqual(self.render().pixelColor(100, 46).name(), "#237dda")
         self.item.positionMs = 4500
         # 导出器的 line.x1 是远在视口左边的起点，右端 x2 仍然可见。
-        self.assertEqual(self.render().pixelColor(400, 5).name(), "#d7ebfa")
+        self.assertEqual(self.render().pixelColor(400, 10).name(), "#d7ebfa")
 
     def test_measure_and_event_navigation_uses_mixed_timing(self):
         manifest, scene = sample_scene()
@@ -137,12 +139,98 @@ class RhythmStripTests(unittest.TestCase):
         self.assertEqual(self.item.eventAt(200, 23)["seconds"], .5)
         self.assertEqual(self.item.eventAt(30, 23), {})
         self.assertEqual(self.item.eventAt(200, 54), {})
-        self.item.zoom = 2
-        self.assertEqual(self.item.eventAt(200, 23), {})
-        self.assertTrue(self.item.eventAt(300, 23)["marked"])
+        self.item.playbackRate = .5
+        self.item.setHeight(120)
+        self.assertEqual(self.item.eventAt(200, 46), {})
+        self.assertTrue(self.item.eventAt(300, 46)["marked"])
         self.item.positionMs = 500
-        self.assertTrue(self.item.eventAt(100, 23)["marked"])
-        self.assertEqual(self.item.eventAt(300, 23)["index"], 2)
+        self.assertTrue(self.item.eventAt(100, 46)["marked"])
+        self.assertEqual(self.item.eventAt(300, 46)["index"], 2)
+
+    def test_preview_keeps_sixteenths_tangent_and_limits_actual_speed(self):
+        item = self.item
+        for width, height, bpm, rate, zoom in (
+            (1440, 810, 120, 1, 1), (1440, 810, 170, 1, 1), (1440, 810, 240, 1, 1),
+            (1040, 660, 339, 2, 1), (1280, 720, 230.42, 1.5, 2), (1920, 1080, 370, .5, 1),
+        ):
+            with self.subTest(width=width, bpm=bpm, rate=rate, zoom=zoom):
+                manifest, scene = sample_scene()
+                scene["px_per_beat"] = PX_PER_BEAT
+                timing = manifest["timing"]
+                timing["bpm_timeline"] = [{"time_sec": 0, "beat": 0, "bpm": bpm}]
+                timing["rhythm_events"] = [(0, 0, False), (15 / bpm, .25, True)]
+                item.setWidth(width)
+                item.setHeight(round(item.defaultHeight(height) * zoom))
+                item.playbackRate = rate
+                item.positionMs = 0
+                item.set_scene(manifest, scene)
+                layout = item._readout.layout
+                self.assertTrue(all(t.zoom == layout.zoom for t in item._tiles))
+                diameter = NOTE_OUTER_DIAMETER * item.height() / scene["height"] * layout.zoom
+                self.assertAlmostEqual(diameter, PX_PER_BEAT * layout.scale_x / 4)
+                self.assertGreater(layout.marker - layout.radius * layout.scale, layout.plate_width)
+                y = item.height() * NOTE_CY / scene["height"]
+                self.assertTrue(item.eventAt(layout.marker + diameter, y)["marked"])
+                origin = item._content.x()
+                item.positionMs = 15000 / bpm
+                self.assertAlmostEqual(origin - item._content.x(), diameter)
+                self.assertTrue(item.eventAt(layout.marker, y)["marked"])
+                item.positionMs = rate * 1000
+                movement = origin - item._content.x()
+                self.assertLessEqual(movement, 648 + 1e-6)
+                self.assertGreaterEqual((width - layout.marker) / movement, 1.8 - 1e-6)
+                if width == 1440 and bpm <= 170:
+                    self.assertGreater(diameter, NOTE_OUTER_DIAMETER * SVG_SCALE)
+
+    def test_rendered_sixteenths_touch_across_tiles_at_high_bpm(self):
+        song = parse_maidata_content(
+            "&title=Series\n&wholebpm=240\n&first=0\n&lv_5=13\n&inote_5=(240){16}" + "1," * 32 + "E\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest, scene = player_scene(Path(tmp), song, 5, live=True)
+        item = self.item
+        item.setWidth(1440)
+        item.setHeight(146)
+        item.set_scene(manifest, scene)
+        image = self.render()
+        layout = item._readout.layout
+        self.assertTrue(item.speedLimited)
+        y = round(item.height() * NOTE_CY / scene["height"])
+        step = PX_PER_BEAT * layout.scale_x / 4
+        # 直接检查渲染图。相邻圆心之间的中点应落在白色外圈上，允许亚像素抗锯齿。
+        for i in range(1, 24):
+            x = layout.marker + step * i
+            self.assertEqual(item.eventAt(x, y)["index"], i)
+            self.assertGreater(image.pixelColor(round(x), y).blue(), 200)
+            edge = round(x + step / 2)
+            pixels = [image.pixelColor(j, y) for j in (edge - 1, edge)]
+            self.assertGreater(max(min(c.getRgb()[:3]) for c in pixels), 180)
+        item.set_scene(manifest, _Scene(manifest, scene, lazy=True))
+        self.assertEqual(image, self.render())
+
+    def test_tempo_change_keeps_one_scale_and_retimes_without_zoom_jump(self):
+        manifest, scene = sample_scene()
+        manifest["timing"]["bpm_timeline"][1]["bpm"] = 300
+        self.item.setWidth(1440)
+        self.item.setHeight(146)
+        self.item.set_scene(manifest, scene)
+        layout = self.item._readout.layout
+        self.assertTrue(self.item.speedLimited)
+        self.item.positionMs = 1999
+        before = self.item._content.x()
+        self.item.positionMs = 2000
+        middle = self.item._content.x()
+        self.item.positionMs = 2001
+        self.assertAlmostEqual(before - middle, .648 * 120 / 300)
+        self.assertAlmostEqual(middle - self.item._content.x(), .648)
+        self.assertIs(layout, self.item._readout.layout)
+        self.item.positionMs = 1999
+        self.assertAlmostEqual(before, self.item._content.x())
+        self.item.playbackRate = .5
+        self.assertFalse(self.item.speedLimited)
+        self.assertEqual(self.item.positionMs, 1999)
+        self.item.set_scene({}, {})
+        self.assertFalse(self.item.speedLimited)
 
     def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
         item = self.item
@@ -216,10 +304,10 @@ class RhythmStripTests(unittest.TestCase):
         self.assertGreater(image.pixelColor(x + radius - 1, y).lightness(), 247)
         self.assertLess(image.pixelColor(x + radius, y).red(), 16)
         # 同一横坐标在尖端和上下边缘分别穿过白边和深色底。
-        self.assertEqual(image.pixelColor(133, 54).name(), "#ffffff")
-        self.assertEqual(image.pixelColor(133, 2).name(), "#10151e")
-        self.assertEqual(image.pixelColor(140, 54).name(), "#282828")
-        self.assertEqual(image.pixelColor(120, 54).name(), "#282828")
+        self.assertEqual(image.pixelColor(122, 54).name(), "#ffffff")
+        self.assertEqual(image.pixelColor(122, 2).name(), "#10151e")
+        self.assertEqual(image.pixelColor(128, 54).name(), "#282828")
+        self.assertEqual(image.pixelColor(110, 54).name(), "#282828")
         # 变速后只有数值发生变化，BPM 标题和五边形不动。
         item.positionMs = 2000
         updated = self.render()

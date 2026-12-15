@@ -33,6 +33,7 @@
 - 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的实时圆盘，按音轨时码选帧。`movie_audio.py` 混合原曲和键音。`export_movie.py` 将圆盘、`movie_strip.py` 的节奏条和 `movie_panel.py` 的曲目信息逐帧送入 FFmpeg，直接编码为 1080p60 的 MP4。
 - `mra/desktop/live.py`、`viewer_session.py` 和 `thumbnail.py` 管理实时播放、MajdataViewX 会话和 Windows DWM 窗口合成。`playfield.py` 为 DWM 和本地视频提供同一圆形遮罩。实时预览通过第二层静态缩略图遮住四角，源窗口保留校时所需的时间码。
 - `mra/majdata_runtime.py` 为桌面实时预览、视频导出和打包准备同一版本的 MajdataViewX，完整包只读取随附的播放器。
+- `mra/strip_sizing.py` 提供桌面和网页预览共用的轨道高度、滚速上限和预读时间参数。按谱面最高 BPM 与当前倍速计算拍距，音符外径和拍距等比缩放。切换谱面、倍速或窗口布局时重新计算，播放中经过变速点时沿用同一拍距。
 - `mra/desktop/strip.py` 在工作线程为节奏条建立横向索引，按视口创建矢量路径并分段缓存。播放时平移整层，BPM 和判定圈独立绘制。滚动与点击定位使用真实拍位，静态折叠谱使用排版拍位。实时预览的音频和键音由 MajdataViewX 播放。
 - `mra/desktop_backend.py`、`mra/export_player.py`：分析子进程、共享内存场景和 JSON 导出
 - `mra/run_all.py`

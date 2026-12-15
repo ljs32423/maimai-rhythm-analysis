@@ -77,10 +77,26 @@ GlassPopup {
         }
         RowLayout {
             Ink { text: "节奏条缩放" }
+            Ink {
+                visible: player.stripModel.speedLimited
+                text: "已限制滚速"
+                font.pixelSize: 12
+                color: panel.accent
+                ToolTip.visible: speedHint.hovered
+                ToolTip.text: "已按最高 BPM 和播放倍速缩小拍距。降低倍速可以放大节奏点。"
+                HoverHandler { id: speedHint }
+            }
             Item { Layout.fillWidth: true }
-            StepButton { glyph: "minus"; enabled: player.zoom > .51; hint: "缩小节奏条"; onClicked: player.zoom -= .1 }
-            Ink { text: Math.round(player.zoom * 100) + "%"; font.bold: true; Layout.preferredWidth: 50; horizontalAlignment: Text.AlignHCenter }
-            StepButton { glyph: "plus"; enabled: player.zoom < 1.99; hint: "放大节奏条"; onClicked: player.zoom += .1 }
+            StepButton {
+                glyph: "minus"; enabled: player.stripModel.displayZoom > .5; hint: "缩小节奏条"
+                onClicked: player.stripModel.adjustZoom(player.stripModel.displayZoom - .1)
+            }
+            Ink { text: Math.round(player.stripModel.displayZoom * 100) + "%"; font.bold: true; Layout.preferredWidth: 50; horizontalAlignment: Text.AlignHCenter }
+            StepButton {
+                glyph: "plus"; enabled: player.stripModel.displayZoom < player.stripModel.maxZoom
+                hint: "放大节奏条"
+                onClicked: player.stripModel.adjustZoom(player.stripModel.displayZoom + .1)
+            }
         }
         RowLayout {
             Choice { glyph: "back"; text: "上一首"; onClicked: { panel.close(); player.skip(-1) } }

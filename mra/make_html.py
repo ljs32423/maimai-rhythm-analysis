@@ -21,8 +21,8 @@ maimai 节奏解析网页生成器
   - align_audio.py（外部工具）: 产出 offset 文本，驱动 PV 与节奏条同步。
 
 关键约定/公式:
-  - 页面与可视化输出共用 SVG 源像素坐标，仅在外层按 SVG_SCALE 统一缩放；
-    每拍屏幕像素 = PX_PER_BEAT * SVG_SCALE，调低 SVG_SCALE 即减慢滚动观感。
+  - 页面与可视化输出共用 SVG 源像素坐标。外层按视口、谱面最高 BPM 和倍速
+    等比缩放，内层仍使用源像素滚动，经过变速点时不改变拍距。
   - 时间线一律使用“谱面时间”（不含 offset）；浏览器侧统一扣除视频偏移与
     手动毫秒延迟后再驱动滚动与状态栏。
   - PLAYER_RENDERER_VERSION 参与缓存指纹与 HTML 属性，播放器逻辑升级时递增。
@@ -44,6 +44,7 @@ from urllib.parse import quote
 
 from .simai_parser import parse_maidata, time_to_beat
 from .meter import load_meter_map
+from .strip_sizing import HEIGHT_RATIO, MAX_BASE_HEIGHT, MAX_SCROLL_SPEED, READ_AHEAD_SECONDS
 from .visualize import (compute_rhythm_events, PX_PER_BEAT, PAD_X,
                         AnalysisContext,
                         NOTE_AREA_H, LABEL_GAP, LABEL_AREA_H, NOTE_CY,
@@ -63,12 +64,11 @@ from .sweep_marks import apply_sweep_maidata
 from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
                           media_fingerprint)
 
-# 与可视化输出共用 SVG 像素坐标，页面仅在外层统一缩放。
-# 降低滚动条整体缩放，等价于降低屏幕上“每拍经过的像素数”，从而减慢观感滚动速度。
+# 静态首帧与视频导出的基准比例。交互页面加载后按窗口尺寸重新计算。
 SVG_SCALE = 1.8
 # 播放器渲染器版本：写入 HTML 的 data-renderer-version 属性并计入缓存指纹。
 # 前端播放/滚动/分段拼接逻辑有结构性变化时手动递增，使旧页面与旧缓存一并失效。
-PLAYER_RENDERER_VERSION = 16
+PLAYER_RENDERER_VERSION = 17
 
 
 # 生成页面旁的本地服务器脚本：根目录覆盖同难度的 HTML 与媒体输出目录。
@@ -604,14 +604,12 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
             f'width="{svg_w}" height="{svg_h}"></object>'
         )
 
-    # 网页滚动单位: 每拍 = PX_PER_BEAT * SVG_SCALE (屏幕像素)。
+    # 首帧的滚动单位为 PX_PER_BEAT * SVG_SCALE，脚本启动后更新尺寸。
     # 五边形、三层错位阴影与播放标记沿用可视化 SVG 的相对几何并按屏幕高度等比
     # 外推（宽高比 173.2/130.8、错位 7.2/18.0 来自原设计比例）；标记圈直径取
     # 判定圈外径加 2px 边框，并按 NOTE_CY 判定行垂直居中。
     rhythm_height = int(math.ceil(svg_h * SVG_SCALE))
     pentagon_width = int(round(rhythm_height * (173.2 / 130.8)))
-    pentagon_white_shift = round(rhythm_height * (7.2 / 130.8), 1)
-    pentagon_dark_shift = round(rhythm_height * (18.0 / 130.8), 1)
     marker_size = int(round((NOTE_OUTER_DIAMETER + 2) * SVG_SCALE))
     marker_top = round(NOTE_CY * SVG_SCALE - marker_size / 2, 1)
 
@@ -627,6 +625,9 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
 /* 几何变量由 Python 与 SVG 尺寸一起生成，判定圆、标签和滚动内容共用比例。 */
 :root {{
     --rhythm-height: {rhythm_height}px;
+    --strip-scale: {SVG_SCALE};
+    --strip-top: 0px;
+    --label-top: {NOTE_AREA_H * SVG_SCALE}px;
     --play-position: 16.8%;
     --marker-size: {marker_size}px;
     --marker-top: {marker_top}px;
@@ -754,9 +755,10 @@ body {{
     background:
         linear-gradient(to bottom,
             #0a0a14 0,
-            #0a0a14 {NOTE_AREA_H * SVG_SCALE}px,
-            #ffffff {NOTE_AREA_H * SVG_SCALE}px,
-            #ffffff 100%);
+            #0a0a14 var(--label-top),
+            #fff var(--label-top),
+            #fff calc(100% - var(--strip-top)),
+            #0a0a14 calc(100% - var(--strip-top)));
     border-top: none;
     box-shadow: none;
 }}
@@ -777,9 +779,9 @@ body {{
 }}
 /* 外层负责缩放，内层负责以 SVG 像素平移；分离两层能避免位移重复乘缩放值。 */
 .scrolling-stage {{
-    position: absolute; top: 0; left: 0;
+    position: absolute; top: var(--strip-top); left: 0;
     width: {svg_w}px; height: {svg_h}px;
-    transform: scale({SVG_SCALE});
+    transform: scale(var(--strip-scale));
     transform-origin: top left;
     contain: layout paint style;
 }}
@@ -816,7 +818,7 @@ body {{
 }}
 .play-marker {{
     position: absolute; left: calc(var(--play-position) - (var(--marker-size) / 2)); top: var(--marker-top);
-    width: var(--marker-size); height: var(--marker-size); border: 2px solid #fff; border-radius: 50%;
+    width: var(--marker-size); height: var(--marker-size); border: clamp(1px, calc(var(--marker-size) * .08), 2px) solid #fff; border-radius: 50%;
     z-index: 9; box-shadow: 0 0 0 1px rgba(0,0,0,0.72);
     pointer-events: none;
 }}
@@ -825,7 +827,7 @@ body {{
     left: 0;
     top: 50%;
     transform: translateY(-50%);
-    width: calc(var(--pentagon-width) - 20px);
+    width: calc(var(--pentagon-width) * .86);
     text-align: center; color: #fff;
     font-family: 'Noto Sans ExtraCondensed', 'Consolas', sans-serif;
     z-index: 6;
@@ -836,7 +838,8 @@ body {{
     letter-spacing: 0.18em; color: rgba(255,255,255,0.92);
 }}
 .bpm-readout strong {{
-    display: block; margin-top: 5px; font-size: 34px; line-height: 0.95; font-weight: 700;
+    display: block; margin-top: 5px; line-height: 0.95; font-weight: 700;
+    font-size: min(42px, calc(var(--pentagon-width) * var(--number-ratio, .26)));
     font-variant-numeric: tabular-nums;
 }}
 
@@ -1074,9 +1077,8 @@ body {{
     .song-difficulty {{ font-size: 11px; }}
     .chart-details {{ margin-top: 8px; column-gap: 12px; }}
     .detail-item {{ padding: 5px 0; }}
-    .bpm-readout {{ width: calc(var(--pentagon-width) - 10px); }}
     .bpm-readout span {{ font-size: 8px; }}
-    .bpm-readout strong {{ margin-top: 4px; font-size: 26px; }}
+    .bpm-readout strong {{ margin-top: 4px; }}
     .controls {{ gap: 5px; padding: 7px 8px; }}
     .control-buttons {{ gap: 4px; }}
     .controls button {{ width: 24px; height: 24px; }}
@@ -1183,8 +1185,8 @@ body {{
         </div>
     </div>
     <div class="left-pentagon" style="background-color: #282828; z-index: 2; left: 0;"></div>
-    <div class="left-pentagon" style="background-color: #ffffff; z-index: 3; left: -{pentagon_white_shift}px;"></div>
-    <div class="left-pentagon" style="background-color: #282828; z-index: 4; left: -{pentagon_dark_shift}px;"></div>
+    <div class="left-pentagon" style="background-color: #ffffff; z-index: 3; left: calc(var(--pentagon-width) * -.042);"></div>
+    <div class="left-pentagon" style="background-color: #282828; z-index: 4; left: calc(var(--pentagon-width) * -.104);"></div>
     <div class="bpm-readout">
         <span>BPM</span>
         <strong id="bpmNumber">{bpm:g}</strong>
@@ -1850,10 +1852,11 @@ renderStatus(0, true);
 <script>
 // ===== 高性能分段 SVG 播放器 =====
 // 数据中的 time 与 VIDEO_OFFSET 使用秒，手动 delay 使用毫秒，beat 使用累计拍数；
-// SVG 几何使用源像素，由外层统一乘 SVG_DISPLAY_SCALE 变成屏幕像素。
+// SVG 几何使用源像素，由外层等比缩放到屏幕像素。
 const PX_PER_BEAT_SVG = {PX_PER_BEAT};
 const PAD_X_SVG = {PAD_X};
-const SVG_DISPLAY_SCALE = {SVG_SCALE};
+const PEAK_BPM_SVG = {bpm_max};
+let displayScaleSvg = {SVG_SCALE};
 const TIMINGS_SVG = {json.dumps(timings_js)};
 const MEASURE_BOUNDARIES_SVG = {json.dumps(measure_boundaries)};
 const METER_SECTIONS_SVG = {json.dumps(meter_sections, ensure_ascii=False)};
@@ -2077,6 +2080,35 @@ function playbackTimeSvg(timestamp = performance.now()) {{
     return Math.max(0, Math.min(duration, predicted));
 }}
 
+function layoutStripSvg() {{
+    // 轨道高度不随播放而跳动。用整首谱面的峰值限制滚速，避免变速时拉扯音符。
+    const width = window.innerWidth;
+    const height = Math.round(Math.min({MAX_BASE_HEIGHT}, width * .24,
+        Math.max(64, window.innerHeight * {HEIGHT_RATIO})));
+    // 页面隐藏或容器折叠时沿用上一次有效比例，避免偏移和分段窗口除以零。
+    if (height <= 0) return;
+    const compact = width <= 700 || window.innerHeight <= 620;
+    const marker = width * (compact ? .20 : .168);
+    const speed = Math.min({MAX_SCROLL_SPEED}, (width - marker) / {READ_AHEAD_SECONDS});
+    displayScaleSvg = Math.min(height / {svg_h},
+        speed * 60 / (PEAK_BPM_SVG * pvSvg.playbackRate * PX_PER_BEAT_SVG));
+    const top = (height - {svg_h} * displayScaleSvg) / 2;
+    const diameter = {NOTE_OUTER_DIAMETER + 2} * displayScaleSvg;
+    const plate = Math.max(0, Math.min(height * 173.2 / 130.8,
+        width * (compact ? .16 : .105), marker - diameter / 2 - 6));
+    const style = document.documentElement.style;
+    style.setProperty('--rhythm-height', height + 'px');
+    style.setProperty('--strip-scale', displayScaleSvg);
+    style.setProperty('--strip-top', top + 'px');
+    style.setProperty('--label-top', top + {NOTE_AREA_H} * displayScaleSvg + 'px');
+    style.setProperty('--marker-size', diameter + 'px');
+    style.setProperty('--marker-top', top + {NOTE_CY} * displayScaleSvg - diameter / 2 + 'px');
+    style.setProperty('--pentagon-width', plate + 'px');
+    markerCenterSvg = null;
+    lastDistanceSvg = null;
+    seekRectSvg = null;
+}}
+
 function scrollDistanceSvg(beat) {{
     // 判定圆中心是屏幕像素，先除显示比例，再与源 SVG 中的拍位置相减。
     if (markerCenterSvg === null) {{
@@ -2085,7 +2117,7 @@ function scrollDistanceSvg(beat) {{
     }}
     return beat * PX_PER_BEAT_SVG
         + PAD_X_SVG
-        - markerCenterSvg / SVG_DISPLAY_SCALE;
+        - markerCenterSvg / displayScaleSvg;
 }}
 
 function stripTransformSvg(beat) {{
@@ -2298,6 +2330,7 @@ function updateStatusSvg(videoTime, state, force = false) {{
     if (state.bpm !== lastBpmSvg) {{
         lastBpmSvg = state.bpm;
         bpmNumberSvg.textContent = formatBpmSvg(state.bpm);
+        bpmNumberSvg.style.setProperty('--number-ratio', Math.min(.26, 1.2 / bpmNumberSvg.textContent.length));
     }}
     const measure = findMeasureNumberSvg(state.beat);
     if (measure !== lastMeasureSvg) {{
@@ -2523,7 +2556,10 @@ function segmentWindowForTimeSvg(videoTime) {{
     const lookaheadBeats = lookaheadBpm / 60
         * SEGMENT_LOOKAHEAD_SECONDS_SVG
         * playbackRate;
+    const segmentWidth = SEGMENT_BEATS_SVG * PX_PER_BEAT_SVG * displayScaleSvg;
+    const marker = markerCenterSvg ?? 0;
     const ahead = Math.max(
+        Math.ceil((window.innerWidth - marker) / segmentWidth),
         SEGMENT_MIN_AHEAD_SVG,
         Math.min(
             SEGMENT_MAX_AHEAD_SVG,
@@ -2532,7 +2568,7 @@ function segmentWindowForTimeSvg(videoTime) {{
     );
     return {{
         current,
-        first: Math.max(0, current - SEGMENT_WINDOW_BEHIND_SVG),
+        first: Math.max(0, current - Math.max(SEGMENT_WINDOW_BEHIND_SVG, Math.ceil(marker / segmentWidth))),
         last: Math.min(SEGMENTS_SVG.length - 1, current + ahead),
     }};
 }}
@@ -2840,18 +2876,15 @@ function setRateSvg(value) {{
     );
     const current = playbackTimeSvg();
     pvSvg.playbackRate = rate;
-    if (stripAnimationSvg !== null) {{
-        stripAnimationSvg.playbackRate = rate;
-    }}
     anchorClockSvg(current, clockActiveSvg);
+    layoutStripSvg();
+    rebuildStripAnimationSvg(current);
+    renderAllSvg(true);
     const progress = (rate - 0.25) / 1.75 * 100;
     speedSliderSvg.style.setProperty('--speed-progress', progress + '%');
     speedSliderSvg.value = rate.toFixed(2);
     if (document.activeElement !== speedInputSvg) {{
         speedInputSvg.value = rate.toFixed(2);
-    }}
-    if (segmentsReadySvg) {{
-        updateSegmentWindowSvg(current).catch(handleSegmentWindowErrorSvg);
     }}
 }}
 
@@ -2953,11 +2986,9 @@ document.addEventListener('keydown', (event) => {{
 
 pvSvg.addEventListener('loadedmetadata', () => {{
     seekSliderSvg.value = 0;
-    buildStripAnimationSvg();
     refreshAvailabilitySvg();
-    setRateSvg(Number.parseFloat(speedSliderSvg.value) || 1);
     anchorClockSvg(0, false);
-    renderAllSvg(true);
+    setRateSvg(Number.parseFloat(speedSliderSvg.value) || 1);
 }});
 pvSvg.addEventListener('playing', () => {{
     if (!playingSvg) return;
@@ -3005,8 +3036,7 @@ pvSvg.addEventListener('timeupdate', () => {{
 
 // 视口变化使判定圆中心与进度条矩形缓存失效，需同步重建滚动动画的几何。
 window.addEventListener('resize', () => {{
-    markerCenterSvg = null;
-    seekRectSvg = null;
+    layoutStripSvg();
     rebuildStripAnimationSvg();
     renderAllSvg(true);
 }});

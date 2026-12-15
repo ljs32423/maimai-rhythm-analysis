@@ -1250,6 +1250,24 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('class="left-pentagon"', html)
             self.assertNotIn('<div class="detail-item"><span>拍号</span>', html)
 
+    def test_html_sizes_the_strip_for_peak_bpm_and_refreshes_on_rate_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart = MAIDATA_WITH_REMASTER.replace("1,2,E", "1,2,(300)3,4,(120)5,E")
+            (root / "maidata.txt").write_text(chart, encoding="utf-8")
+            (root / "ReMASTER_strip.svg").write_text(
+                '<svg width="640" height="60"></svg>', encoding="utf-8"
+            )
+            output = make_html.generate_html(str(root), "test", diff_id=6)
+            html = Path(output).read_text(encoding="utf-8")
+            self.assertIn('const PEAK_BPM_SVG = 300.0;', html)
+            self.assertIn('transform: scale(var(--strip-scale));', html)
+            self.assertIn('speed * 60 / (PEAK_BPM_SVG * pvSvg.playbackRate * PX_PER_BEAT_SVG)', html)
+            self.assertIn('markerCenterSvg / displayScaleSvg', html)
+            rate = html.split('function setRateSvg(value)', 1)[1].split('function setDelaySvg', 1)[0]
+            self.assertLess(rate.index('pvSvg.playbackRate = rate'), rate.index('layoutStripSvg()'))
+            self.assertLess(rate.index('layoutStripSvg()'), rate.index('rebuildStripAnimationSvg(current)'))
+
     def test_html_fine_tune_delay_control_present(self):
         """页面包含微调延迟滑块及其输入/更新绑定。"""
         with tempfile.TemporaryDirectory() as tmp:
