@@ -5,9 +5,12 @@ import hashlib
 import json
 import math
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QSaveFile, QIODevice, QStandardPaths, QTimer, Signal, Slot
+
+from ..movie_settings import MovieSettings
 
 
 def profile_path(root: Path) -> Path:
@@ -39,6 +42,7 @@ class Preferences(QObject):
     collectionChanged = Signal(str, str)
     bookmarksChanged = Signal()
     appearanceChanged = Signal()
+    movieSettingsChanged = Signal()
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -61,15 +65,38 @@ class Preferences(QObject):
         self.played = keys("played")[:100]
         self.imports = keys("imports")
         self._playback = _playback(data.get("playback"))
+        try:
+            self.movie_settings = MovieSettings(**data.get("movieSettings", {}))
+        except (TypeError, ValueError):
+            self.movie_settings = MovieSettings()
         self._glass = data.get("glass", True) is not False
         bookmarks = data.get("bookmarks")
         self._marks = {}
         if isinstance(bookmarks, dict):
             self._marks = {key: sorted({n for n in values if type(n) is int and 0 < n < 2**31})
                            for key, values in bookmarks.items() if isinstance(values, list)}
+        starts = data.get("coverStarts")
+        self._cover_starts = {}
+        if isinstance(starts, dict):
+            self._cover_starts = {key: value for key, value in starts.items()
+                                  if type(value) in (int, float) and 0 <= value <= 2**31}
 
     # 播放控件只在创建时读取一次，后续写回不打断滑块拖动。
     initialPlayback = Property("QVariantMap", lambda self: dict(self._playback), constant=True)
+    movieSettings = Property("QVariantMap", lambda self: asdict(self.movie_settings),
+                             notify=movieSettingsChanged)
+
+    def save_movie_settings(self, settings: MovieSettings):
+        previous = self.movie_settings
+        if settings == previous:
+            return
+        self.movie_settings = settings
+        self._dirty = True
+        self.flush()
+        if self._dirty:
+            self.movie_settings = previous
+            raise OSError("无法保存导出设置，请检查个人配置目录的写入权限")
+        self.movieSettingsChanged.emit()
 
     @Property(bool, notify=appearanceChanged)
     def glass(self):
@@ -113,6 +140,20 @@ class Preferences(QObject):
     def bookmarks(self, key, difficulty):
         return self._marks.get(f"{difficulty}:{key}", []).copy()
 
+    def cover_start(self, key: str, difficulty: int) -> float | None:
+        return self._cover_starts.get(f"{difficulty}:{key}")
+
+    def set_cover_start(self, key: str, difficulty: int, seconds: float | None):
+        """仅记手选起点的谱面时间。恢复自动后，下次导出会重新计算。"""
+        index = f"{difficulty}:{key}"
+        if self._cover_starts.get(index) == seconds:
+            return
+        if seconds is None:
+            self._cover_starts.pop(index, None)
+        else:
+            self._cover_starts[index] = seconds
+        self._schedule()
+
     @Slot(str, int, int)
     def toggleBookmark(self, key, difficulty, measure):
         if not key or not 1 <= difficulty <= 7 or measure < 1:
@@ -137,7 +178,8 @@ class Preferences(QObject):
             return
         payload = json.dumps(dict(favorites=sorted(self.favorites), played=self.played,
                                   imports=self.imports, playback=self._playback, bookmarks=self._marks,
-                                  glass=self._glass),
+                                  glass=self._glass, coverStarts=self._cover_starts,
+                                  movieSettings=asdict(self.movie_settings)),
                              ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

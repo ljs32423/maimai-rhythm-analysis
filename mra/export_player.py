@@ -38,6 +38,7 @@ from .visualize import (
     NOTE_AREA_H,
     PAD_X,
     PX_PER_BEAT,
+    VISUAL_BUILD_REVISION,
     _prim_x_bounds,
     build_primitives,
     compute_rhythm_events,
@@ -160,6 +161,7 @@ def _file_fingerprints(song_dir: Path, difficulty: int,
     sweep = sweep_source_path(song_dir, difficulty)
     result: dict[str, Any] = {
         "exporter_revision": EXPORTER_REVISION,
+        "visual_revision": VISUAL_BUILD_REVISION,
         "maidata_sha256": _sha256(maidata),
         "sweep_sha256": _sha256(sweep),
         "meter_sha256": _sha256(meter),

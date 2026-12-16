@@ -16,6 +16,7 @@ const state = {
   settings: null,
   // 在客户端分批展示，避免一次创建整个歌曲库的 DOM；并非服务端分页。
   visibleSongs: 120,
+  descending: false,
   // songRequest 选择最新歌曲请求；editorEpoch 区分编辑器所属歌曲/难度会话；
   // editorRevision 在输入时递增，用于发现等待网络期间产生的新修改。
   songRequest: 0,
@@ -199,42 +200,169 @@ function toast(message, type = "info") {
   toast.timer = setTimeout(() => el.classList.add("hidden"), type === "error" ? 6000 : 3500);
 }
 
-/** 按曲名、谱面类型和艺术家过滤，只渲染当前页的卡片。 */
+const collator = new Intl.Collator("zh-CN", {numeric: true, sensitivity: "base"});
+const normalize = text => text.normalize("NFKC").trim().toLowerCase();
+const songFilters = ["versionFilter", "genreFilter", "typeFilter", "difficultyFilter"];
+const shortNames = ["", "EAS", "BAS", "ADV", "EXP", "MAS", "Re:M", "UTO"];
+const unknownVersion = "未标注版本", unknownGenre = "未分类";
+// 统一不同转换器对这四个分类的写法，保留第三方曲包的自定义名称。
+const genreTitles = new Map(["POPS＆アニメ", "niconico＆ボーカロイド", "ゲーム＆バラエティ", "オンゲキ＆CHUNITHM"]
+  .map(name => [normalize(name).replace("&", ""), name]));
+
+// 缺失项总放在最后，版本号 0 和歌曲编号 0 都有效。
+function compareValues(a, b, descending) {
+  if (a == null || b == null) return Number(a == null) - Number(b == null);
+  const order = typeof a === "number" ? a - b : collator.compare(a, b);
+  return descending ? -order : order;
+}
+
+function setChoices(id, entries) {
+  const select = $(id);
+  const previous = select.value;
+  select.replaceChildren(select.options[0], ...entries.map(([value, label]) => new Option(label, value)));
+  select.value = previous;
+  if (select.selectedIndex < 0) select.selectedIndex = 0;
+}
+
+// 每档整数等级留出一个位置给 “+”，确保 13.9 < 13+ < 14，无需猜测实际定数。
+function levelKey(text) {
+  const level = normalize(text || "");
+  if (!/^\d{1,2}(?:\.\d+|\+)?$/.test(level)) return null;
+  const n = parseFloat(level);
+  return n + Math.floor(n) + Number(level.endsWith("+"));
+}
+
+/** 选项取自整个曲库；筛选、分页不改变可选范围，刷新后保留还在的选项。 */
+function setCatalog(songs) {
+  const versions = new Map(), genres = new Set(), difficulties = new Map();
+  for (const song of songs) {
+    song.title ||= song.id;
+    song.difficulties ||= [];
+    song.version ||= song.version_id != null ? `版本 #${song.version_id}` : "";
+    if (versions.get(song.version) == null) versions.set(song.version, song.version_id);
+    song.genre = genreTitles.get(normalize(song.genre || "").replace("&", "")) || song.genre;
+    genres.add(song.genre);
+    song.search = normalize([song.title, song.artist, song.chart_type, song.version,
+                             song.genre, song.genre?.replace("＆", "")].join(" "));
+    for (const chart of song.difficulties) {
+      if (song.chart_type !== "宴") difficulties.set(chart.id, chart.name);
+      chart.levelKey = levelKey(chart.level);
+      if (chart.levelKey != null && (!song.highest || chart.levelKey > song.highest.levelKey)) {
+        song.highest = chart;
+      }
+    }
+  }
+  for (const song of songs) song.version_id = versions.get(song.version);
+  const versionNames = Array.from(versions.keys()).sort((a, b) =>
+    compareValues(versions.get(a), versions.get(b), true) || compareValues(a || null, b || null, true));
+  setChoices("versionFilter", versionNames.map(name => [name || unknownVersion, name || unknownVersion]));
+  setChoices("genreFilter", Array.from(genres)
+    .sort((a, b) => compareValues(a || null, b || null)).map(name => [name || unknownGenre, name || unknownGenre]));
+  setChoices("difficultyFilter", Array.from(difficulties).sort(([a], [b]) => a - b));
+  state.songs = songs;
+}
+
+function sortSongs(songs, field, descending, difficulty) {
+  if (!field) {
+    if (descending) songs.reverse();
+    return;
+  }
+  const value = song => {
+    if (field === "level") {
+      const chart = difficulty ? song.difficulties.find(d => d.id === difficulty) : song.highest;
+      return chart?.levelKey;
+    }
+    if (field === "count") return song.difficulties.length;
+    if (field === "bpm") return Number.isFinite(song.bpm) && song.bpm > 0 ? song.bpm : null;
+    return song[field] === "" ? null : song[field];
+  };
+  const keys = new Map(songs.map(song => [song, value(song)]));
+  songs.sort((a, b) => {
+    if (field === "version") {
+      const order = compareValues(a.version_id, b.version_id, descending);
+      if (order) return order;
+    }
+    return compareValues(keys.get(a), keys.get(b), descending);
+  });
+}
+
+/** 整库筛选排序后再分页。宴谱沿用 5/6 槽位，但不能当成 MASTER 或 Re:MASTER。 */
 function renderSongs() {
-  const query = $("searchInput").value.trim().toLowerCase();
+  const query = normalize($("searchInput").value);
+  const words = query.split(/\s+/);
+  const version = $("versionFilter").value, genre = $("genreFilter").value;
+  const type = $("typeFilter").value;
+  $("difficultyFilter").disabled = type === "宴";
+  if (type === "宴") $("difficultyFilter").selectedIndex = 0;
+  const difficulty = Number($("difficultyFilter").value);
+  const field = $("sortBy").value;
+  $("levelOrder").textContent = difficulty ? "所选定数" : "最高定数";
+  $("sortDirection").disabled = !state.songs.length;
+  $("sortDirection").textContent = state.descending ? "↓ 降序" : "↑ 升序";
+  $("sortDirection").title = state.descending ? "切换为升序" : "切换为降序";
+  $("clearFilters").disabled = !query && !version && !genre && !type && !difficulty;
   const songs = state.songs.filter(song =>
-    `${song.title || ""} ${song.artist || ""}`.toLowerCase().includes(query) ||
-    `${song.title || ""} ${song.chart_type || ""}`.toLowerCase().includes(query)
+    (!version || (song.version || unknownVersion) === version) &&
+    (!genre || (song.genre || unknownGenre) === genre) &&
+    (!type || song.chart_type === type) &&
+    (!difficulty || (song.chart_type !== "宴" && song.difficulties.some(d => d.id === difficulty))) &&
+    words.every(word => song.search.includes(word) ||
+      (song.short_id != null && word.replace(/^#/, "") === String(song.short_id)))
   );
+  sortSongs(songs, field, state.descending, difficulty);
   const visible = songs.slice(0, state.visibleSongs);
   $("songCount").textContent = visible.length < songs.length
-    ? `已显示 ${visible.length} / ${songs.length} 首`
+    ? `${songs.length} 首 · 已显示 ${visible.length} 首`
     : `${songs.length} 首`;
   $("loadMoreButton").classList.toggle("hidden", visible.length >= songs.length);
   if (!songs.length) {
     $("songGrid").innerHTML = `<div class="empty-state panel">${
-      query ? `没有匹配「${escapeHtml($("searchInput").value.trim())}」的歌曲` : "歌曲库为空"
+      state.songs.length ? "没有符合条件的歌曲，请修改搜索或清空筛选。" : "歌曲库为空"
     }</div>`;
     return;
   }
-  $("songGrid").innerHTML = visible.map(song => `
-    <article class="song-card panel" data-song="${encodeURIComponent(song.id)}" tabindex="0" role="button">
-      ${song.cover_url ? `<img class="song-cover" src="${song.cover_url}" loading="lazy" decoding="async" alt="">` : ""}
-      <div class="song-content">
-        <div class="song-heading">
-          <h3 class="song-title">${escapeHtml(song.title)}</h3>
-          ${song.chart_type ? `<span class="chart-type${song.chart_type === "DX" ? " dx" : ""}">${escapeHtml(song.chart_type)}</span>` : ""}
-        </div>
-        <p class="song-artist">${escapeHtml(song.artist || "未知艺术家")}</p>
-        <p class="song-meta">BPM ${escapeHtml(String(song.bpm || "—"))}</p>
-        <div class="badges">
-          ${(song.difficulties || []).map(diff =>
-            `<span class="badge badge-d${diff.id}">${escapeHtml(diff.name)} · ${escapeHtml(String(diff.level))}</span>`
-          ).join("")}
-        </div>
+  $("songGrid").innerHTML = visible.map(song =>
+    songCard(song, difficulty || (field === "level" && song.highest?.id))
+  ).join("");
+}
+
+function songCard(song, selected) {
+  if (song.error) {
+    return `<article class="song-card panel song-error">
+      <h3 class="song-title">${escapeHtml(song.title)}</h3>
+      <p>谱面读取失败，请检查文件后刷新歌曲。</p>
+      <p class="song-artist" title="${escapeHtml(song.error)}">${escapeHtml(song.error)}</p>
+    </article>`;
+  }
+  return `
+    <article class="song-card panel" data-song="${encodeURIComponent(song.id)}" data-chart="${selected || ""}">
+      ${song.cover_url ? `<img class="song-cover" src="${escapeHtml(song.cover_url)}" loading="lazy" decoding="async" alt="">`
+        : '<div class="song-cover" aria-hidden="true">♫</div>'}
+      <div class="song-content" tabindex="0" role="button">
+        <h3 class="song-title" title="${escapeHtml(song.title)}">${escapeHtml(song.title)}</h3>
+        <p class="song-artist" title="${escapeHtml(song.artist || "")}">${escapeHtml(song.artist || "未知艺术家")}</p>
+        <p class="song-meta">
+          ${song.chart_type ? `<span class="chart-type" data-type="${escapeHtml(song.chart_type)}">${escapeHtml(song.chart_type)}</span>` : ""}
+          <span>BPM ${escapeHtml(song.bpm || "—")}</span>
+          ${song.short_id == null ? "" : `<span class="song-id">#${song.short_id}</span>`}
+        </p>
+      </div>
+      <p class="song-release">
+        <span>${escapeHtml(song.version || unknownVersion)}</span>
+        <span>${escapeHtml(song.genre || unknownGenre)}</span>
+      </p>
+      <div class="badges">
+        ${song.difficulties.map(diff =>
+          `<button type="button" class="badge badge-d${diff.id}${diff.id === selected ? " selected" : ""}"
+                   data-difficulty="${diff.id}" title="打开 ${escapeHtml(diff.name)}"
+                   aria-label="打开 ${escapeHtml(diff.name)} ${escapeHtml(diff.level || "")}">
+            <span>${song.difficulties.length > 4 ? shortNames[diff.id] : escapeHtml(diff.name)}</span>
+            <b>${escapeHtml(diff.level || "—")}</b>
+          </button>`
+        ).join("")}
       </div>
     </article>
-  `).join("");
+  `;
 }
 
 /** 加载期间保持歌曲网格的占位结构；骨架卡片不会响应点击或键盘激活。 */
@@ -268,7 +396,7 @@ async function loadSongs(refresh = false) {
   renderSongSkeletons();
   try {
     const data = await api(`/api/songs?catalog=true${refresh ? "&refresh=true" : ""}`);
-    state.songs = data.songs;
+    setCatalog(data.songs);
     renderSongs();
   } catch (error) {
     renderSongError(error.message);
@@ -628,13 +756,29 @@ async function loadSystem(refresh = false) {
  */
 function bind() {
   let searchTimer = null;
+  function updateSongs() {
+    clearTimeout(searchTimer);
+    state.visibleSongs = 120;
+    renderSongs();
+  }
   // 输入停止 150 毫秒后再过滤，连续键入不会为每个字符重建整个卡片网格。
   $("searchInput").addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      state.visibleSongs = 120;
-      renderSongs();
-    }, 150);
+    searchTimer = setTimeout(updateSongs, 150);
+  });
+  for (const id of songFilters) $(id).addEventListener("change", updateSongs);
+  $("clearFilters").addEventListener("click", () => {
+    $("searchInput").value = "";
+    for (const id of songFilters) $(id).selectedIndex = 0;
+    updateSongs();
+  });
+  $("sortBy").addEventListener("change", () => {
+    state.descending = ["version", "bpm", "level", "count"].includes($("sortBy").value);
+    updateSongs();
+  });
+  $("sortDirection").addEventListener("click", () => {
+    state.descending = !state.descending;
+    updateSongs();
   });
   $("loadMoreButton").addEventListener("click", () => {
     state.visibleSongs += 120;
@@ -642,20 +786,20 @@ function bind() {
   });
   // 事件委托：一次绑定，重渲染后无需重复挂监听
   $("songGrid").addEventListener("click", event => {
-    const card = event.target.closest(".song-card");
-    if (!card || card.classList.contains("skeleton")) return;
+    const card = event.target.closest(".song-card[data-song]");
+    if (!card) return;
     const id = decodeURIComponent(card.dataset.song);
-    // 再次点击当前打开的歌曲时保持已选难度
+    // 直接点难度优先，其次是筛选或定数排序匹配的谱面，最后保留当前歌曲已选难度。
+    const chosen = event.target.closest(".badge")?.dataset.difficulty;
     const keep = state.activeSong && state.activeSong.id === id ? state.difficulty : null;
-    guard(openSong)(id, keep);
+    guard(openSong)(id, Number(chosen || card.dataset.chart) || keep);
   });
   // 键盘可达：Enter/空格 激活聚焦的卡片
   $("songGrid").addEventListener("keydown", event => {
     if (event.key !== "Enter" && event.key !== " ") return;
-    const card = event.target.closest(".song-card");
-    if (!card || card.classList.contains("skeleton")) return;
+    if (!event.target.matches(".song-content")) return;
     event.preventDefault();
-    card.click();
+    event.target.click();
   });
   $("refreshButton").addEventListener("click", guard(() => loadSongs(true)));
   $("settingsButton").addEventListener("click", () => $("settingsPanel").classList.toggle("hidden"));

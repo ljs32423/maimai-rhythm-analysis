@@ -21,7 +21,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import wave
 from pathlib import Path
 import numpy as np
 from scipy import signal
@@ -32,11 +31,12 @@ from .visualize import AnalysisContext, compute_rhythm_events
 from .difficulty import (DIFFICULTY_NAMES, default_target_difficulties,
                          find_preview_video, offset_file_path, preview_video_candidates)
 from .song_library import PROJECT_ROOT, find_song_dirs
+from .ffmpeg_capabilities import require_binary
 from .build_cache import file_fingerprint, fingerprint_digest, media_fingerprint
 
 ALIGN_SAMPLE_RATE = 22050  # 单位 Hz；预览与原曲使用相同采样率，才能直接比较采样点位移。
 # 修改匹配算法时递增版本，使已有偏移不能误用旧算法的缓存。
-ALIGNMENT_CACHE_REVISION = 1
+ALIGNMENT_CACHE_REVISION = 2
 
 
 def write_offset_file(path, offset):
@@ -139,24 +139,23 @@ def _write_alignment_cache(
 
 def extract_audio_mono(path, sr=22050, duration=None):
     """
-    使用 FFmpeg 将视频或音频解码成指定采样率的单声道 WAV。
+    以媒体时间零点为起点，解码为指定采样率的单声道 PCM。
 
     sr 的单位为 Hz，duration 为可选的截取秒数。返回归一化 float32 波形及
-    采样率，波形一个元素对应一个采样点；未生成临时文件时返回 (None, sr)。
+    采样率，波形一个元素对应一个采样点；无法解码时返回 (None, sr)。
     """
-    tmp = tempfile.mktemp(suffix='.wav')
-    cmd = ['ffmpeg', '-y', '-i', path, '-vn', '-ac', '1', '-ar', str(sr), '-f', 'wav']
+    # 直接导出 PCM 会丢掉音频流相对视频的起始时间戳。按 PTS 补齐前导静音或
+    # 裁掉零点以前的采样，让相关匹配和首音检测得到的秒数都落在播放器时间轴上。
+    cmd = [
+        require_binary("ffmpeg"), '-nostdin', '-loglevel', 'error', '-i', path, '-vn', '-ac', '1',
+        '-af', f'aresample={sr}:first_pts=0', '-f', 's16le',
+    ]
     if duration:
         cmd += ['-t', str(duration)]
-    cmd.append(tmp)
-    subprocess.run(cmd, capture_output=True)
-    if not os.path.exists(tmp):
+    result = subprocess.run([*cmd, 'pipe:1'], capture_output=True)
+    if result.returncode != 0 or not result.stdout:
         return None, sr
-    with wave.open(tmp, 'rb') as w:
-        frames = w.readframes(w.getnframes())
-        # FFmpeg 默认输出 16 位 PCM：转成 float32 后除以 32768，把幅值归一化到 [-1, 1]。
-        audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-    os.remove(tmp)
+    audio = np.frombuffer(result.stdout, dtype='<i2').astype(np.float32) / 32768.0
     return audio, sr
 
 
@@ -167,33 +166,32 @@ def detect_first_onset(audio, sr, min_duration=0.3):
     min_duration 的单位为秒，候选窗口中超过六成帧达到半阈值才接受，
     因而允许持续音中存在短暂低谷。返回相对视频音轨开头的秒数，未找到则为 None。
     """
-    if audio is None or len(audio) < sr:
+    if audio is None or len(audio) < min_duration * sr:
         return None
 
-    frame_size = int(sr * 0.005)  # 5ms 帧 (原 10ms)，更精细的时间粒度
-    hop = int(sr * 0.0025)        # 2.5ms 跳跃 (原 5ms)
+    frame_size = max(1, int(sr * 0.005))
+    hop = max(1, int(sr * 0.0025))
     energy = []
-    for i in range(0, len(audio) - frame_size, hop):
+    for i in range(0, len(audio) - frame_size + 1, hop):
         e = np.sqrt(np.mean(audio[i:i+frame_size]**2))
         energy.append(e)
     energy = np.array(energy)
     energy_smooth = uniform_filter1d(energy, size=5)
 
     # 用非静音帧的分位数适应音量，再设绝对下限，避免把底噪当成首音。
-    threshold = np.percentile(energy_smooth[energy_smooth > 1e-6], 40) * 0.3  # P40 (原 P50)，更低阈值更敏感
-    if threshold < 0.01:
-        threshold = 0.01
+    audible = energy_smooth[energy_smooth > 1e-6]
+    if not audible.size:
+        return None
+    threshold = max(0.01, np.percentile(audible, 40) * 0.3)
 
-    # 找首个"持续高能量"段
-    min_frames = int(min_duration / 0.0025)
-    start_frame = int(1.0 / 0.0025)  # 跳过前 1 秒 (原 2s)，捕获更早的 onset
-
-    for i in range(start_frame, len(energy_smooth) - min_frames):
-        if energy_smooth[i] > threshold:
+    # 视频从首音附近开始时也要检查第一秒。用未平滑的帧确定起点，避免平滑
+    # 窗口把后方声音提前扩散到静音区，只用平滑结果验证能量是否持续。
+    min_frames = max(1, 1 + int((min_duration * sr - frame_size) / hop))
+    for i in range(len(energy_smooth) - min_frames + 1):
+        if energy[i] > threshold:
             segment = energy_smooth[i:i + min_frames]
             if np.mean(segment > threshold * 0.5) > 0.6:
-                onset_time = i * hop / sr
-                return onset_time
+                return (i * hop + frame_size / 2) / sr if i else 0.0
     return None
 
 

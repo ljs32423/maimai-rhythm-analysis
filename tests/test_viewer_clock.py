@@ -64,6 +64,16 @@ class ViewerClockTests(unittest.TestCase):
         pixels[9:13, 33] = 255
         self.assertIsNone(clock_ms(image))
 
+    def test_recording_tolerates_soft_glyph_edges_and_rejects_bad_time(self):
+        image = timestamp("2:25.7500")
+        pixels = np.frombuffer(image.bits(), np.uint8).reshape(27, -1)
+        pixels[:5, 33] = 215
+        pixels[9:20, 187:199] = 220
+        self.assertIsNone(clock_ms(image))
+        self.assertAlmostEqual(clock_ms(image, recording=True), 145750.)
+        for bad in ("", "0:60.0000", "0.22.5549"):
+            self.assertIsNone(clock_ms(timestamp(bad), recording=True))
+
     def test_no_advance_in_buffer_period_at_any_rate(self):
         for rate in (.5, 1., 1.5, 2.):
             running = ViewerClock(4000).play(1., rate)

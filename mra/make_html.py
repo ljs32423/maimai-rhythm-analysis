@@ -21,8 +21,8 @@ maimai 节奏解析网页生成器
   - align_audio.py（外部工具）: 产出 offset 文本，驱动 PV 与节奏条同步。
 
 关键约定/公式:
-  - 页面与可视化输出共用 SVG 源像素坐标。外层按视口、谱面最高 BPM 和倍速
-    等比缩放，内层仍使用源像素滚动，经过变速点时不改变拍距。
+  - 页面与可视化输出共用 SVG 源像素坐标。外层按轨道高度等比缩放，
+    内层使用源像素滚动。BPM 与播放倍速只改变滚速。
   - 时间线一律使用“谱面时间”（不含 offset）；浏览器侧统一扣除视频偏移与
     手动毫秒延迟后再驱动滚动与状态栏。
   - PLAYER_RENDERER_VERSION 参与缓存指纹与 HTML 属性，播放器逻辑升级时递增。
@@ -44,7 +44,7 @@ from urllib.parse import quote
 
 from .simai_parser import parse_maidata, time_to_beat
 from .meter import load_meter_map
-from .strip_sizing import HEIGHT_RATIO, MAX_BASE_HEIGHT, MAX_SCROLL_SPEED, READ_AHEAD_SECONDS
+from .strip_sizing import HEIGHT_RATIO, MAX_BASE_HEIGHT
 from .visualize import (compute_rhythm_events, PX_PER_BEAT, PAD_X,
                         AnalysisContext,
                         NOTE_AREA_H, LABEL_GAP, LABEL_AREA_H, NOTE_CY,
@@ -67,7 +67,7 @@ from .build_cache import (BuildCache, file_fingerprint, fingerprint_digest,
 SVG_SCALE = 1.8
 # 播放器渲染器版本：写入 HTML 的 data-renderer-version 属性并计入缓存指纹。
 # 前端播放/滚动/分段拼接逻辑有结构性变化时手动递增，使旧页面与旧缓存一并失效。
-PLAYER_RENDERER_VERSION = 18
+PLAYER_RENDERER_VERSION = 20
 
 
 # 生成页面旁的本地服务器脚本：根目录覆盖同难度的 HTML 与媒体输出目录。
@@ -297,6 +297,7 @@ def _html_input_fingerprint(
         "requested_offset": round(float(requested_offset), 9),
         "svg_scale": SVG_SCALE,
         "segment_bleed_px": STRIP_SEGMENT_BLEED_PX,
+        "segment_marker": STRIP_SEGMENT_MARKER,
         "maidata": file_fingerprint(song_root / "maidata.txt"),
         "sweep": file_fingerprint(sweep_source_path(song_root, difficulty)),
         "meter": file_fingerprint(meter_file_path(song_root, difficulty)),
@@ -367,16 +368,18 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
         offset_file = legacy_offset_file
     # 自动对齐：offset_file 存放带符号秒数的文本；读取失败或文件缺失时静默保留
     # 请求值——自动对齐只是可选校准，不应阻断页面生成。
+    if not math.isfinite(offset):
+        raise ValueError(f'无效的音频偏移: {offset!r}')
     auto_offset = offset
-    if os.path.exists(offset_file):
+    if offset == 0.0 and os.path.exists(offset_file):
         try:
-            with open(offset_file, 'r') as f:
-                auto_offset = float(f.read().strip())
-            print(f'  [{song_id}] 自动对齐 offset={auto_offset:+.3f}s')
+            with open(offset_file, 'r', encoding='utf-8-sig') as f:
+                detected_offset = float(f.read().strip())
+            if math.isfinite(detected_offset):
+                auto_offset = detected_offset
+                print(f'  [{song_id}] 自动对齐 offset={auto_offset:+.3f}s')
         except (OSError, ValueError):
             pass
-    if offset != 0.0:
-        auto_offset = offset
 
     if not os.path.exists(maidata):
         print(f'  [{song_id}] 无 maidata.txt')
@@ -616,7 +619,6 @@ def generate_html(song_dir, song_id, diff_id=5, offset=0.0, *,
 :root {{
     --rhythm-height: {rhythm_height}px;
     --strip-scale: {SVG_SCALE};
-    --strip-top: 0px;
     --label-top: {NOTE_AREA_H * SVG_SCALE}px;
     --play-position: 16.8%;
     --marker-size: {marker_size}px;
@@ -756,9 +758,7 @@ body {{
         linear-gradient(to bottom,
             #0a0a14 0,
             #0a0a14 var(--label-top),
-            #fff var(--label-top),
-            #fff calc(100% - var(--strip-top)),
-            #0a0a14 calc(100% - var(--strip-top)));
+            #fff var(--label-top));
     border-top: none;
     box-shadow: none;
 }}
@@ -779,7 +779,7 @@ body {{
 }}
 /* 外层负责缩放，内层负责以 SVG 像素平移；分离两层能避免位移重复乘缩放值。 */
 .scrolling-stage {{
-    position: absolute; top: var(--strip-top); left: 0;
+    position: absolute; top: 0; left: 0;
     width: {svg_w}px; height: {svg_h}px;
     transform: scale(var(--strip-scale));
     transform-origin: top left;
@@ -1857,7 +1857,6 @@ renderStatus(0, true);
 // SVG 几何使用源像素，由外层等比缩放到屏幕像素。
 const PX_PER_BEAT_SVG = {PX_PER_BEAT};
 const PAD_X_SVG = {PAD_X};
-const PEAK_BPM_SVG = {bpm_max};
 let displayScaleSvg = {SVG_SCALE};
 const TIMINGS_SVG = {json.dumps(timings_js)};
 const MEASURE_BOUNDARIES_SVG = {json.dumps(measure_boundaries)};
@@ -1869,7 +1868,7 @@ const SEGMENTS_SVG = {json.dumps(segments_js, ensure_ascii=False)};
 const VIDEO_SOURCES_SVG = {json.dumps(video_sources_js, ensure_ascii=False)};
 const HAS_SEGMENTS_SVG = SEGMENTS_SVG.length > 0;
 const STATUS_INTERVAL_SVG_MS = 100;
-const VIDEO_FRAME_SYNC_TOLERANCE_SVG = 0.035;
+const VIDEO_FRAME_SYNC_TOLERANCE_SVG = 1 / 60;
 const VIDEO_FRAME_STALL_TIMEOUT_SVG_MS = 350;
 const SEGMENT_BEATS_SVG = {SEGMENT_BEATS};
 const SEGMENT_WINDOW_BEHIND_SVG = 2;
@@ -2046,11 +2045,12 @@ function anchorClockSvg(
     active = playingSvg
         && !seekingSvg
         && !pvSvg.paused
-        && !pvSvg.ended
+        && !pvSvg.ended,
+    timestamp = performance.now()
 ) {{
     // 暂停、变速、跳转和实际呈现帧都重建锚点，禁止沿用失效的时间推算基准。
     clockMediaSvg = Number.isFinite(mediaTime) ? mediaTime : 0;
-    clockPerfSvg = performance.now();
+    clockPerfSvg = timestamp;
     clockActiveSvg = active;
 }}
 
@@ -2083,7 +2083,7 @@ function playbackTimeSvg(timestamp = performance.now()) {{
 }}
 
 function layoutStripSvg() {{
-    // 轨道高度不随播放而跳动。用整首谱面的峰值限制滚速，避免变速时拉扯音符。
+    // 拍距与节奏点随轨道一起等比缩放，变速时保持十六分音符相切。
     const width = window.innerWidth;
     const height = Math.round(Math.min({MAX_BASE_HEIGHT}, width * .24,
         Math.max(64, window.innerHeight * {HEIGHT_RATIO})));
@@ -2091,20 +2091,16 @@ function layoutStripSvg() {{
     if (height <= 0) return;
     const compact = width <= 700 || window.innerHeight <= 620;
     const marker = width * (compact ? .20 : .168);
-    const speed = Math.min({MAX_SCROLL_SPEED}, (width - marker) / {READ_AHEAD_SECONDS});
-    displayScaleSvg = Math.min(height / {svg_h},
-        speed * 60 / (PEAK_BPM_SVG * pvSvg.playbackRate * PX_PER_BEAT_SVG));
-    const top = (height - {svg_h} * displayScaleSvg) / 2;
+    displayScaleSvg = height / {svg_h};
     const diameter = {NOTE_OUTER_DIAMETER + 2} * displayScaleSvg;
     const plate = Math.max(0, Math.min(height * 173.2 / 130.8,
         width * (compact ? .16 : .105), marker - diameter / 2 - 6));
     const style = document.documentElement.style;
     style.setProperty('--rhythm-height', height + 'px');
     style.setProperty('--strip-scale', displayScaleSvg);
-    style.setProperty('--strip-top', top + 'px');
-    style.setProperty('--label-top', top + {NOTE_AREA_H} * displayScaleSvg + 'px');
+    style.setProperty('--label-top', {NOTE_AREA_H} * displayScaleSvg + 'px');
     style.setProperty('--marker-size', diameter + 'px');
-    style.setProperty('--marker-top', top + {NOTE_CY} * displayScaleSvg - diameter / 2 + 'px');
+    style.setProperty('--marker-top', {NOTE_CY} * displayScaleSvg - diameter / 2 + 'px');
     style.setProperty('--pentagon-width', plate + 'px');
     markerCenterSvg = null;
     lastDistanceSvg = null;
@@ -2209,11 +2205,16 @@ function syncStripAnimationSvg(videoTime) {{
     ) * 1000;
 }}
 
-function reanchorToVideoFrameSvg(videoTime, force = false) {{
+function reanchorToVideoFrameSvg(
+    videoTime, force = false, timestamp = performance.now(), displayTime = timestamp
+) {{
     // 每个呈现帧都校准推算时钟；合成动画只在漂移超过容差时重定位，以保持平滑。
     if (!Number.isFinite(videoTime)) return;
     presentedVideoTimeSvg = videoTime;
-    anchorClockSvg(videoTime, playingSvg && !videoBufferingSvg);
+    // mediaTime 是该帧预计上屏时刻的媒体时间，回调可能提前一个刷新周期。
+    // 与合成动画比较前，先换算到同一时刻。缓冲时仍保留原始呈现帧。
+    videoTime = Math.max(0, videoTime + (timestamp - displayTime) / 1000 * pvSvg.playbackRate);
+    anchorClockSvg(videoTime, playingSvg && !videoBufferingSvg, timestamp);
     if (!compositorScrollSvg || stripAnimationSvg === null) return;
     const animationTime = Number(stripAnimationSvg.currentTime) / 1000;
     if (
@@ -2235,8 +2236,11 @@ function observeVideoFrameSvg(timestamp, metadata) {{
     const videoTime = Number.isFinite(metadata.mediaTime)
         ? metadata.mediaTime
         : pvSvg.currentTime;
-    reanchorToVideoFrameSvg(videoTime, recovering);
-    if (recovering) startStripAnimationSvg(videoTime);
+    const displayTime = Number.isFinite(metadata.mediaTime)
+        && Number.isFinite(metadata.expectedDisplayTime)
+        ? metadata.expectedDisplayTime : timestamp;
+    reanchorToVideoFrameSvg(videoTime, recovering, timestamp, displayTime);
+    if (recovering) startStripAnimationSvg(clockMediaSvg);
     scheduleVideoFrameSvg();
 }}
 
@@ -2261,6 +2265,7 @@ function stopVideoFramesSvg() {{
 
 function pauseForVideoBufferingSvg() {{
     // 停住推算时钟和合成动画，避免网络/解码卡顿期间音符仍然穿过判定圆。
+    if (!playingSvg || pvSvg.paused || pvSvg.seeking || seekingSvg) return;
     videoBufferingSvg = true;
     const mediaTime = Number.isFinite(presentedVideoTimeSvg)
         ? presentedVideoTimeSvg
@@ -2385,6 +2390,13 @@ function frameSvg(timestamp) {{
     if (pvSvg.paused) {{
         pauseSvg();
         return;
+    }}
+    // 没有视频帧回调时，播放启动和变速的解码延迟不能靠墙钟推算。
+    if (
+        typeof pvSvg.requestVideoFrameCallback !== 'function'
+        && clockActiveSvg && !seekingSvg && !pvSvg.seeking
+    ) {{
+        reanchorToVideoFrameSvg(pvSvg.currentTime, false, timestamp);
     }}
     if (
         !videoBufferingSvg
@@ -2862,6 +2874,10 @@ function seekSvg(time) {{
     // 将目标秒数限制在视频范围内；异步 seek 完成前保持动画暂停并更新资源窗口。
     if (!pvReadySvg || !Number.isFinite(time)) return;
     const duration = Number.isFinite(pvSvg.duration) ? pvSvg.duration : time;
+    stopVideoFramesSvg();
+    videoBufferingSvg = false;
+    presentedVideoTimeSvg = null;
+    lastPresentedFrameAtSvg = null;
     pvSvg.currentTime = Math.max(0, Math.min(duration, time));
     anchorClockSvg(pvSvg.currentTime, false);
     pauseStripAnimationSvg(pvSvg.currentTime);
@@ -2879,7 +2895,6 @@ function setRateSvg(value) {{
     const current = playbackTimeSvg();
     pvSvg.playbackRate = rate;
     anchorClockSvg(current, clockActiveSvg);
-    layoutStripSvg();
     rebuildStripAnimationSvg(current);
     renderAllSvg(true);
     const progress = (rate - 0.25) / 1.75 * 100;
@@ -2959,6 +2974,7 @@ speedInputSvg.addEventListener('input', (event) => {{
 }});
 speedInputSvg.addEventListener('change', () => {{
     setRateSvg(speedInputSvg.value || 1);
+    speedInputSvg.value = pvSvg.playbackRate.toFixed(2);
 }});
 delaySliderSvg.addEventListener('input', (event) => {{
     setDelaySvg(event.target.value);
@@ -2968,6 +2984,7 @@ delayInputSvg.addEventListener('input', (event) => {{
 }});
 delayInputSvg.addEventListener('change', () => {{
     setDelaySvg(delayInputSvg.value || 0);
+    delayInputSvg.value = delaySvgMs;
 }});
 
 // 编辑输入框时不处理全局快捷键，避免空格/方向键影响文本输入。
@@ -3009,6 +3026,8 @@ pvSvg.addEventListener('waiting', () => {{
     pauseForVideoBufferingSvg();
 }});
 pvSvg.addEventListener('stalled', () => {{
+    // 暂时没有新数据下载时，已缓冲的视频仍可正常播放。
+    if (pvSvg.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
     videoStallCountSvg += 1;
     document.body.dataset.videoStallCount = String(videoStallCountSvg);
     pauseForVideoBufferingSvg();
@@ -3077,6 +3096,7 @@ window.__RHYTHM_ANALYSIS__ = {{
 }};
 
 // 视频元数据与首个分段窗口独立准备；统一的可用性检查在两者就绪后开放控件。
+layoutStripSvg();
 setRateSvg(1);
 setDelaySvg(0);
 refreshAvailabilitySvg();

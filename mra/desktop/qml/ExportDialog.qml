@@ -11,8 +11,10 @@ GlassPopup {
     width: 520; padding: 24
     modal: true; focus: true
     required property bool sameChart
+    required property bool canChooseCover
     property bool coversOnly: false
     signal chooseFolder()
+    signal chooseCover()
     readonly property var job: coversOnly ? desk.coverJob : desk.job
     readonly property bool running: coversOnly ? job.status === "running" : desk.exporting
     readonly property bool completed: job.status === "completed"
@@ -52,13 +54,15 @@ GlassPopup {
                 Ink {
                     Layout.fillWidth: true
                     text: (panel.job.chartType || "") + "  " + (panel.job.difficultyName || "")
-                          + (panel.coversOnly ? "   ·   JPG" : "   ·   1080p   ·   60 fps   ·   MP4")
+                          + (panel.coversOnly ? "   ·   JPG" : "   ·   " + (panel.job.videoSize || "F11 全屏")
+                             + "   ·   " + (panel.job.fps || 60) + " fps")
                     color: panel.muted
                 }
                 Ink {
                     visible: !!panel.job.stripHeight
                     Layout.fillWidth: true
-                    text: "原速播放   ·   轨道 " + (panel.job.stripHeight || 0) + " px   ·   高 BPM 自动限速"
+                    text: "F11 直录   ·   节奏条 " + (panel.job.stripHeight || 0)
+                          + " px   ·   键音 " + (panel.job.keyVolume ?? 100) + "%"
                     color: panel.muted; font.pixelSize: 12
                 }
             }
@@ -179,11 +183,17 @@ GlassPopup {
                 text: "停止导出"; onClicked: desk.cancel()
             }
             ActionButton {
-                visible: !panel.running && panel.sameChart
+                visible: !panel.running && panel.sameChart && !panel.coversOnly
                 enabled: !desk.loading
                 text: panel.failed ? "重试" : "重新导出"
                 highlighted: !panel.completed
                 onClicked: panel.chooseFolder()
+            }
+            ActionButton {
+                visible: panel.completed && panel.sameChart && panel.canChooseCover
+                text: "封面选段"; glyph: "picture"
+                hint: "调整节奏段，单独导出两张封面"
+                onClicked: { panel.close(); panel.chooseCover() }
             }
             Item { Layout.fillWidth: true }
             ActionButton {

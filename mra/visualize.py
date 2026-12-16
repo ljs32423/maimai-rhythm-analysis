@@ -729,19 +729,16 @@ def compute_rhythm_events(chart: Chart):
         # 配色用: 到最近音符的时值 (min(前方间距, 后方间距))
         delta_prev = b - beats[idx - 1] if idx > 0 else float('inf')
         delta_next = beats[idx + 1] - b if idx + 1 < len(events) else float('inf')
-        if idx == 0 and deltas:
-            nearest = delta_next
-            nearest_frac = delta_fracs[0]
-        elif idx == len(events) - 1 and deltas:
-            nearest = delta_prev
-            nearest_frac = delta_fracs[-1]
+        if not deltas:
+            # 全谱只有一个节奏点时没有时值间隔，仍需绘制按键外环。
+            nearest, nearest_frac = 0.0, None
         elif delta_prev <= delta_next:
             nearest = delta_prev
             nearest_frac = delta_fracs[idx - 1]
         else:
             nearest = delta_next
             nearest_frac = delta_fracs[idx]
-        nv_for_style, style_label = _delta_to_nv(nearest, nearest_frac if deltas else None)
+        nv_for_style, style_label = _delta_to_nv(nearest, nearest_frac)
         result.append({'time': t, 'beat': b, 'display_beat': display_b, 'notes': grp,
                        'nv': nv_for_style, 'nv_label': nv_label,
                        'style_label': style_label})
@@ -775,8 +772,8 @@ SEGMENT_BEATS = 8         # 控制 GPU 纹理宽度；在高 DPI 屏上也避免
 # 暴露单侧纹理的透明边，因此相邻两段都跨过逻辑边界绘制相同内容。
 STRIP_SEGMENT_BLEED_PX = 4
 # 分段 SVG 格式标记：前端据此识别旧格式分段并自动重建。
-STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v4 -->"
-VISUAL_BUILD_REVISION = 3
+STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v5 -->"
+VISUAL_BUILD_REVISION = 4
 NOTE_R = 11.5             # 节奏点填充半径；外环与填充之间保留 1px 黑色间隔
 NOTE_RING_GAP = 1.0       # 节奏点填充与外环之间的黑色间隔
 NOTE_RING_W = 1.0         # 节奏点外环宽度（不影响终点空心圆）
@@ -865,8 +862,9 @@ def _event_ring_style(notes, is_sweep_start=False):
 
     同时押中的实际输入全部具有保护判定时才画虚线；空输入集合不适用。
     """
-    has_break = any(note.is_break for note in notes)
     pressable_notes = [note for note in notes if _note_requires_press(note)]
+    # 绝赞星头和滑条路径不染色，星头仍参与 EX 虚线判断。
+    has_break = any(note.is_break and not note.is_star for note in pressable_notes)
     all_protected = bool(pressable_notes) and all(
         _note_has_protected_judgement(note) for note in pressable_notes
     )

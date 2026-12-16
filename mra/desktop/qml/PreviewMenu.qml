@@ -44,6 +44,12 @@ GlassPopup {
                 font.pixelSize: 12
             }
             Item { Layout.fillWidth: true }
+            ActionButton {
+                objectName: "playerMovieSettings"
+                text: "导出设置"; glyph: "download"; font.pixelSize: 12
+                implicitHeight: 30
+                onClicked: { panel.close(); player.showMovieSettings() }
+            }
             StepButton { glyph: "close"; hint: "关闭"; onClicked: panel.close() }
         }
         RowLayout {
@@ -84,15 +90,6 @@ GlassPopup {
                 text: Math.round(player.stripModel.height / player.stripModel.baseHeight * 100) + "%"
                 color: panel.muted; font.pixelSize: 12
             }
-            Ink {
-                visible: player.stripModel.speedLimited
-                text: "已限制滚速"
-                font.pixelSize: 12
-                color: panel.accent
-                ToolTip.visible: speedHint.hovered
-                ToolTip.text: "已按最高 BPM 和播放倍速缩小拍距。降低倍速可以放大节奏点。"
-                HoverHandler { id: speedHint }
-            }
             Item { Layout.fillWidth: true }
             StepButton {
                 objectName: "stripHeightMinus"
@@ -126,6 +123,14 @@ GlassPopup {
         RowLayout {
             Choice { text: "编辑拍号"; glyph: "edit"; enabled: !player.exporting && !desk.savingSweep
                      onClicked: { panel.close(); player.editMeter() } }
+            Choice {
+                objectName: "chooseCover"
+                text: "封面选段"; glyph: "picture"
+                enabled: player.canChooseCover
+                checked: desk.coverStart != null
+                hint: checked ? "已手动选段，点击调整或恢复自动" : "预览或选择封面底部的五拍"
+                onClicked: { panel.close(); player.chooseCover(-1) }
+            }
             Choice { text: "歌曲目录"; glyph: "folder"; onClicked: desk.openFolder("song") }
         }
         Separator {}

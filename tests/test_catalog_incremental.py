@@ -45,6 +45,52 @@ class CatalogIncrementalTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["B", "C"])
         self.assertEqual(self.check_reads(self.new_index(), []), rows)
 
+    def test_utage_slots_are_not_regular_difficulties(self):
+        for key, header, slots in (
+            ("A", "&genre=宴会場", [2]),
+            ("B", "&genreid=107", [5, 6]),
+        ):
+            body = "".join(f"&inote_{n}=(120){{4}}A1,2,3,E\n" for n in slots)
+            (self.root / key / "maidata.txt").write_text(f"{header}\n{body}", encoding="utf-8")
+        single, buddy = self.index.get()
+        self.assertEqual([single["chart_type"], buddy["chart_type"]], ["宴", "宴"])
+        self.assertEqual(single["difficulties"][0]["name"], "宴谱")
+        self.assertEqual([(d["id"], d["name"]) for d in buddy["difficulties"]],
+                         [(5, "左侧"), (6, "右侧")])
+
+    def test_filter_fields_survive_cache_and_update_incrementally(self):
+        first = self.root / "A" / "maidata.txt"
+        first.write_text(
+            "&version= maimai PLUS \n&genre= 東方Project \n&versionid= 0 \n&shortid=00146\n"
+            "&inote_5=(120){4}1,2,3,E\n", encoding="utf-8")
+        song, missing = self.index.get()
+        self.assertEqual((song["version"], song["genre"]), ("maimai PLUS", "東方Project"))
+        self.assertEqual((song["version_id"], song["short_id"]), (0, 146))
+        self.assertEqual((missing["version"], missing["genre"]), ("", ""))
+        self.assertEqual((missing["version_id"], missing["short_id"]), (None, None))
+        self.assertEqual(self.check_reads(self.new_index(), []), [song, missing])
+
+        first.write_text(
+            "&version=PRiSM\n&versionid=-1\n&shortid=12x\n&inote_5=(120){4}1,2,3,E\n",
+            encoding="utf-8")
+        edited, _ = self.check_reads(self.new_index(), ["A"], recheck=True)
+        self.assertEqual(edited["version"], "PRiSM")
+        self.assertEqual((edited["version_id"], edited["short_id"]), (None, None))
+
+    def test_legacy_cards_without_filter_fields_are_rebuilt_before_display(self):
+        self.index.get()
+        data = json.loads(self.cache.read_text(encoding="utf-8"))
+        data["version"] = 3
+        for song in data["songs"]:
+            for field in ("genre", "version", "version_id", "short_id"):
+                song.pop(field)
+        self.cache.write_text(json.dumps(data), encoding="utf-8")
+        batches = []
+        rows = self.check_reads(self.new_index(), ["A", "B"], recheck=True, on_batch=batches.append)
+        self.assertEqual(batches, [])
+        self.assertIn("version_id", rows[0])
+        self.assertEqual(self.check_reads(self.new_index(), []), rows)
+
     def test_root_change_uses_disk_cache_for_existing_songs(self):
         self.index.get()
         previous = self.root.stat().st_mtime_ns

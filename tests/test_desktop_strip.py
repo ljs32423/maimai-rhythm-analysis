@@ -61,6 +61,18 @@ class RhythmStripTests(unittest.TestCase):
         self.item.setWidth(500)
         self.item.setHeight(60)
 
+    def test_tempo_change_on_a_rounded_frame_boundary(self):
+        manifest, picture = sample_scene()
+        manifest["timing"]["bpm_timeline"] = [
+            {"time_sec": 0, "beat": 0, "bpm": 180},
+            {"time_sec": 10.666666667, "beat": 32, "bpm": 160},
+            {"time_sec": 11.416666667, "beat": 34, "bpm": 140},
+        ]
+        scene = _Scene(manifest, picture)
+        for frame, before, after in ((640, 180, 160), (685, 160, 140)):
+            self.assertEqual(scene.state((frame - 1) * 1000 / 60)[1], before)
+            self.assertEqual(scene.state(frame * 1000 / 60)[1], after)
+
     def render(self):
         image = QImage(int(self.item.width()), int(self.item.height()),
                        QImage.Format.Format_ARGB32_Premultiplied)
@@ -133,8 +145,7 @@ class RhythmStripTests(unittest.TestCase):
         self.item.set_scene(*sample_scene())
         # 窄屏沿用网页的 20% 判定位置。第一拍正好在判定点右边 100px。
         self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
-        # 低倍速下容许成比例放大轨道和拍距，圆点不能只在水平方向拉伸。
-        self.item.playbackRate = .5
+        # 轨道和拍距成比例放大，圆点不能只在水平方向拉伸。
         self.item.setHeight(120)
         image = self.render()
         self.assertEqual(image.pixelColor(200, 46).name(), "#10151e")
@@ -173,7 +184,6 @@ class RhythmStripTests(unittest.TestCase):
         self.assertEqual(self.item.eventAt(200, 23)["seconds"], .5)
         self.assertEqual(self.item.eventAt(30, 23), {})
         self.assertEqual(self.item.eventAt(200, 54), {})
-        self.item.playbackRate = .5
         self.item.setHeight(120)
         self.assertEqual(self.item.eventAt(200, 46), {})
         self.assertTrue(self.item.eventAt(300, 46)["marked"])
@@ -181,7 +191,7 @@ class RhythmStripTests(unittest.TestCase):
         self.assertTrue(self.item.eventAt(100, 46)["marked"])
         self.assertEqual(self.item.eventAt(300, 46)["index"], 2)
 
-    def test_preview_keeps_sixteenths_tangent_and_limits_actual_speed(self):
+    def test_height_alone_sets_diameter_and_sixteenths_stay_tangent(self):
         item = self.item
         for width, height, bpm, rate, zoom in (
             (1440, 810, 120, 1, 1), (1440, 810, 170, 1, 1), (1440, 810, 240, 1, 1),
@@ -195,12 +205,12 @@ class RhythmStripTests(unittest.TestCase):
                 timing["rhythm_events"] = [(0, 0, False), (15 / bpm, .25, True)]
                 item.setWidth(width)
                 item.setHeight(round(item.defaultHeight(height) * zoom))
-                item.playbackRate = rate
                 item.positionMs = 0
                 item.set_scene(manifest, scene)
                 layout = item._readout.layout
                 self.assertTrue(all(t.zoom == layout.zoom for t in item._tiles))
-                diameter = NOTE_OUTER_DIAMETER * item.height() / scene["height"] * layout.zoom
+                self.assertEqual(layout.zoom, 1.)
+                diameter = NOTE_OUTER_DIAMETER * item.height() / scene["height"]
                 self.assertAlmostEqual(diameter, PX_PER_BEAT * layout.scale_x / 4)
                 self.assertGreater(layout.marker - layout.radius * layout.scale, layout.plate_width)
                 y = item.height() * NOTE_CY / scene["height"]
@@ -211,10 +221,7 @@ class RhythmStripTests(unittest.TestCase):
                 self.assertTrue(item.eventAt(layout.marker, y)["marked"])
                 item.positionMs = rate * 1000
                 movement = origin - item._content.x()
-                self.assertLessEqual(movement, 648 + 1e-6)
-                self.assertGreaterEqual((width - layout.marker) / movement, 1.8 - 1e-6)
-                if width == 1440 and bpm <= 170:
-                    self.assertGreater(diameter, NOTE_OUTER_DIAMETER * SVG_SCALE)
+                self.assertAlmostEqual(movement, 4 * diameter * bpm * rate / 60)
 
     def test_rendered_sixteenths_touch_across_tiles_at_high_bpm(self):
         song = parse_maidata_content(
@@ -228,11 +235,14 @@ class RhythmStripTests(unittest.TestCase):
         item.set_scene(manifest, scene)
         image = self.render()
         layout = item._readout.layout
-        self.assertTrue(item.speedLimited)
+        self.assertEqual(layout.zoom, 1.)
         y = round(item.height() * NOTE_CY / scene["height"])
         step = PX_PER_BEAT * layout.scale_x / 4
+        self.assertAlmostEqual(step, 65.7)
         # 直接检查渲染图。相邻圆心之间的中点应落在白色外圈上，允许亚像素抗锯齿。
-        for i in range(1, 24):
+        visible = int((item.width() - layout.marker) / step - .5)
+        self.assertGreater(visible, 15)
+        for i in range(1, visible + 1):
             x = layout.marker + step * i
             self.assertEqual(item.eventAt(x, y)["index"], i)
             self.assertGreater(image.pixelColor(round(x), y).blue(), 200)
@@ -242,6 +252,30 @@ class RhythmStripTests(unittest.TestCase):
         item.set_scene(manifest, _Scene(manifest, scene, lazy=True))
         self.assertEqual(image, self.render())
 
+    def test_f11_134px_same_sixteenths_render_identically_across_tempos(self):
+        item = self.item
+        item.setWidth(1440)
+        item.setHeight(134)
+        reference = None
+        with tempfile.TemporaryDirectory() as tmp:
+            for bpm in (150, 180, 220, 256, 300, 370):
+                with self.subTest(bpm=bpm):
+                    song = parse_maidata_content(
+                        f"&title=Size\n&wholebpm={bpm}\n&first=0\n&lv_5=14\n"
+                        f"&inote_5=({bpm}){{16}}" + "1," * 64 + "E\n"
+                    )
+                    item.set_scene(*player_scene(Path(tmp), song, 5, live=True))
+                    # 各曲均定位到第 2 小节起点。只对比轨道，排除左侧 BPM 数字。
+                    item.positionMs = 4 * 60000 / bpm
+                    layout = item._readout.layout
+                    self.assertAlmostEqual(item._beat, 4)
+                    self.assertAlmostEqual(PX_PER_BEAT * layout.scale_x / 4, 60.3)
+                    notes = self.render().copy(320, 0, 1120, 134)
+                    if reference is None:
+                        reference = notes
+                    else:
+                        self.assertEqual(notes, reference)
+
     def test_tempo_change_keeps_one_scale_and_retimes_without_zoom_jump(self):
         manifest, scene = sample_scene()
         manifest["timing"]["bpm_timeline"][1]["bpm"] = 300
@@ -249,22 +283,21 @@ class RhythmStripTests(unittest.TestCase):
         self.item.setHeight(146)
         self.item.set_scene(manifest, scene)
         layout = self.item._readout.layout
-        self.assertTrue(self.item.speedLimited)
+        self.assertEqual(layout.zoom, 1.)
         self.item.positionMs = 1999
         before = self.item._content.x()
         self.item.positionMs = 2000
         middle = self.item._content.x()
         self.item.positionMs = 2001
-        self.assertAlmostEqual(before - middle, .648 * 120 / 300)
-        self.assertAlmostEqual(middle - self.item._content.x(), .648)
+        pitch = scene["px_per_beat"] * 146 / scene["height"]
+        self.assertAlmostEqual(before - middle, pitch * 120 / 60000)
+        self.assertAlmostEqual(middle - self.item._content.x(), pitch * 300 / 60000)
         self.assertIs(layout, self.item._readout.layout)
         self.item.positionMs = 1999
         self.assertAlmostEqual(before, self.item._content.x())
-        self.item.playbackRate = .5
-        self.assertFalse(self.item.speedLimited)
         self.assertEqual(self.item.positionMs, 1999)
         self.item.set_scene({}, {})
-        self.assertFalse(self.item.speedLimited)
+        self.assertIsNone(self.item._readout.layout)
 
     def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
         item = self.item

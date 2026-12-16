@@ -1,4 +1,4 @@
-"""为实时界面录制混合原曲与 MajdataViewX 6 的键音，不采集系统音频。"""
+"""为桌面练习和视频导出在同一条采样时间线上混合原曲与 MajdataViewX 6 键音。"""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -35,16 +35,19 @@ def _decode_track(track: Path) -> np.ndarray:
     return np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2).copy()
 
 
-def _sound(path: Path) -> np.ndarray:
+def _sound(path: Path, playback_rate: float = 1.) -> np.ndarray:
     if not path.is_file():
         raise FileNotFoundError(f"缺少 MajdataViewX 键音 {path.name}")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", wavfile.WavFileWarning)
         rate, data = wavfile.read(path)
     sample = _audio_as_float(data)
-    if rate != SAMPLE_RATE:
-        divisor = math.gcd(rate, SAMPLE_RATE)
-        sample = resample_poly(sample, SAMPLE_RATE // divisor, rate // divisor, axis=0)
+    # 预览中 BASS 会将整条音轨变速。仅预先反向伸缩键音波形，保持听到的
+    # 音高和时长不变。事件起点仍在原曲采样坐标上，不能再乘一次倍速。
+    target = round(SAMPLE_RATE * playback_rate)
+    if rate != target:
+        divisor = math.gcd(rate, target)
+        sample = resample_poly(sample, target // divisor, rate // divisor, axis=0)
     # v6 按文件名前缀分组，例如 slide_break_start 使用 Slide 的音量。
     return sample * MAJDATA_X_VOLUME[path.stem.split("_", 1)[0].capitalize()]
 
@@ -110,12 +113,12 @@ def _events(notes: list[Note], first: float) -> dict[str, list[tuple[int, int | 
     return events
 
 
-def prepare_audio(track: Path, notes: list[Note], first: float, sfx: Path, output: Path) -> float:
-    """生成与界面从零开始的音频时间一致的双声道 PCM，并返回原曲秒数。"""
-    mixed = _decode_track(track)
-    mixed *= MAJDATA_X_VOLUME["Track"]
-    for name, intervals in _events(notes, first).items():
-        sample = _sound(sfx / f"{name}.wav")
+def _add_keys(mixed: np.ndarray, notes: list[Note], first: float, sfx: Path,
+              key_volume: int, playback_rate: float) -> None:
+    events = _events(notes, first) if key_volume else {}
+    for name, intervals in events.items():
+        sample = _sound(sfx / f"{name}.wav", playback_rate)
+        sample *= key_volume / 100
         for start, stop in intervals:
             # 负 &first 可能让音效跨过原曲零点，只截去零点前的部分。
             left = max(0, start)
@@ -123,6 +126,27 @@ def prepare_audio(track: Path, notes: list[Note], first: float, sfx: Path, outpu
             if right > left:
                 mixed[left:right] += sample[left - start:right - start]
 
+
+def preview_audio(track: np.ndarray, notes: list[Note], first: float, sfx: Path,
+                  output: Path, rate: float) -> None:
+    """桌面练习可随时切回原曲。保留原曲电平，只对叠加后的大峰值做双声道软限幅。"""
+    mixed = track.copy()
+    _add_keys(mixed, notes, first, sfx, 100, rate)
+    peak = np.maximum(np.abs(mixed[:, 0]), np.abs(mixed[:, 1]))
+    loud = np.flatnonzero(peak > .9)
+    high = peak[loud]
+    mixed[loud] *= ((.9 + .1 * np.tanh((high - .9) * 10)) / high)[:, None]
+    mixed *= 32767
+    np.rint(mixed, out=mixed)
+    wavfile.write(output, SAMPLE_RATE, mixed.astype(np.int16))
+
+
+def prepare_audio(track: Path, notes: list[Note], first: float, sfx: Path, output: Path, *,
+                  key_volume: int = 100) -> float:
+    """按原速导出，键音百分比以播放器各类音效的默认音量为基准。"""
+    mixed = _decode_track(track)
+    mixed *= MAJDATA_X_VOLUME["Track"]
+    _add_keys(mixed, notes, first, sfx, key_volume, 1.)
     # 仅在峰值会溢出时统一衰减，保留原曲、左右声道和各类键音的相对音量。
     peak = max(abs(float(mixed.min())), abs(float(mixed.max())))
     mixed *= 32767 / max(1., peak)

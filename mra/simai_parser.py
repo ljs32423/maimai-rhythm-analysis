@@ -54,8 +54,8 @@ class NoteType:
     """音符类型常量"""
     TAP = "tap"
     HOLD = "hold"
-    BREAK = "break"          # 大触 (黄色)
-    EX = "ex"                # 绝赞 (紫色)
+    BREAK = "break"          # 绝赞
+    EX = "ex"                # EX 保护判定
     SLIDE = "slide"          # 星星/滑条
     TOUCH = "touch"          # 触摸 (屏幕传感器)
     TOUCH_HOLD = "touch_hold"  # 触摸长按
@@ -90,12 +90,12 @@ class Note:
 
     @property
     def is_ex(self) -> bool:
-        """是否为 EX (绝赞) 音符"""
+        """是否为 EX 音符"""
         return bool(self.extra.get('is_ex'))
 
     @property
     def is_break(self) -> bool:
-        """是否为 Break (大触) 音符"""
+        """是否为 Break (绝赞) 音符"""
         return self.note_type == NoteType.BREAK or bool(self.extra.get('is_break'))
 
     @property
@@ -617,8 +617,8 @@ def parse_digit(text: str, pos: int, cur: float, bpm: float) -> Tuple[int, List[
     note_type 判断所有组合修饰。
 
     修饰符号 (可按任意顺序叠加):
-      b     — Break (大触, 黄色)
-      x     — Ex (绝赞, 紫色)
+      b     — Break (绝赞)
+      x     — EX (保护判定)
       h     — Hold (长按), 后可选 x/b/[$]
       $     — 星星标记
       $$    — 旋转星
@@ -664,12 +664,12 @@ def parse_digit(text: str, pos: int, cur: float, bpm: float) -> Tuple[int, List[
             had_hold = True
             ntype = NoteType.HOLD
             i += 1
-            if i < len(text) and text[i] == 'x':
-                is_ex = True
-                i += 1
-            if i < len(text) and text[i] == 'b':
-                is_break = True
-                ntype = NoteType.BREAK
+            # 同时带 Break 和 EX 时，hbx 与 hxb 都要先读完修饰再读取时长。
+            while i < len(text) and text[i] in 'bx':
+                if text[i] == 'b':
+                    is_break = True
+                else:
+                    is_ex = True
                 i += 1
             if i < len(text) and text[i] == '[':
                 e = text.find(']', i)
@@ -735,6 +735,11 @@ def parse_digit(text: str, pos: int, cur: float, bpm: float) -> Tuple[int, List[
     return (i, [Note(ntype, btn, cur, 0, 0, extra)])
 
 
+def _is_v_turn(text: str, pos: int) -> bool:
+    """V 形滑条须有通过点和终点，单数字 V 仍按旧式速度标记处理。"""
+    return pos + 2 < len(text) and text[pos + 1].isdigit() and text[pos + 2].isdigit()
+
+
 def try_slide(text: str, pos: int, from_btn: int, cur: float, bpm: float) -> Tuple[int, List[Note]]:
     """
     尝试解析滑条后缀。如果当前位置不是滑条操作符，返回 (pos, [])。
@@ -762,11 +767,8 @@ def try_slide(text: str, pos: int, from_btn: int, cur: float, bpm: float) -> Tup
         return slide_body(text, pos + 2, from_btn, cur, bpm, text[pos:pos + 2], star_variant)
     ch = text[pos]
     if ch in SLIDE_OPS_SINGLE:
-        # V 特殊：后跟多位数字 → slide（通过点）；后跟单位数字 → velocity 标记
-        if ch == 'V':
-            if pos + 1 < len(text) and text[pos + 1].isdigit():
-                if pos + 2 >= len(text) or not text[pos + 2].isdigit():
-                    return (pos, [])
+        if ch == 'V' and not _is_v_turn(text, pos):
+            return (pos, [])
         return slide_body(text, pos + 1, from_btn, cur, bpm, ch, star_variant)
     return (pos, [])
 
@@ -823,6 +825,8 @@ def slide_body(text: str, pos: int, from_btn: int, cur: float, bpm: float,
 
     def next_op_is(j: int) -> Optional[str]:
         """检查当前位置是否为下一个操作符"""
+        if text.startswith('V', j) and not _is_v_turn(text, j):
+            return None
         if j + 1 < len(text) and text[j:j + 2] in SLIDE_OPS_DOUBLE:
             return text[j:j + 2]
         if j < len(text) and text[j] in SLIDE_OPS_SINGLE:
@@ -840,7 +844,7 @@ def slide_body(text: str, pos: int, from_btn: int, cur: float, bpm: float,
                 break
             segs.append(seg)
             nop = next_op_is(i)
-            if nop is None or nop == 'V':  # 保持对旧式 V 速度标记的兼容
+            if nop is None:
                 break
             op = nop
             i += len(op)

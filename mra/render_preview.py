@@ -36,7 +36,7 @@ from .difficulty import (default_target_difficulties, difficulty_name,
                          legacy_difficulty_path, preview_video_path)
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, run_with_fallback
 from .majdata_runtime import VERSION as MAJDATA_VERSION
-from .simai_parser import parse_maidata
+from .simai_parser import parse_hold_duration, parse_maidata
 from .song_library import PROJECT_ROOT, discover_song_folders
 
 
@@ -746,11 +746,31 @@ def find_recording_image(work_dir: Path) -> Path | None:
     return None
 
 
+def _majdatax_slide_waits(fumen: str, bpm: float) -> str:
+    """MajSimai 2.0.9 会丢弃 [2:1##8:1] 这类滑条。仅把等待段换成秒。"""
+    def convert(match: re.Match) -> str:
+        nonlocal bpm
+        if match["tempo"]:
+            bpm = float(match["tempo"])
+        elif match["wait"]:
+            seconds = parse_hold_duration(match["wait"], bpm)
+            if seconds > 0 and math.isfinite(seconds):
+                return f"[{seconds:.12f}##"
+        return match[0]
+
+    # 顺序跟踪变速，略过行尾注释里的伪 BPM 和谱面示例。移动段保持原样。
+    return re.sub(
+        r"\|\|[^\n]*|\(\s*(?P<tempo>\d+(?:\.\d+)?)\s*\)"
+        r"|\[(?P<wait>(?:\d+(?:\.\d+)?#)?\d+:\d+)##",
+        convert, fumen,
+    )
+
+
 def majdatax_record_payload(song_dir: Path, difficulty: int, work_dir: Path,
                             pv_path: Path | None) -> tuple[dict, dict, dict]:
     """构造新版接口的 (设置, 素材加载, 录制播放) 三份请求数据。
 
-    maidata 的 &first 作为秒级 Offset 原样传递，谱面保留原始多行文本；
+    maidata 的 &first 作为秒级 Offset 原样传递，仅适配滑条的分数等待写法。
     项目难度编号从 1 开始，传给 MajdataViewX 时转换为从 0 开始的编号。
     """
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8")
@@ -762,13 +782,15 @@ def majdatax_record_payload(song_dir: Path, difficulty: int, work_dir: Path,
     fumen = read_maidata_field(content, f"inote_{difficulty}")
     if not fumen:
         raise ValueError(f"maidata.txt 中缺少 &inote_{difficulty}")
+    if "##" in fumen:
+        fumen = _majdatax_slide_waits(fumen, float(read_maidata_line(content, "wholebpm") or 120))
 
     first = float(read_maidata_line(content, "first", "0") or 0)
     level = read_maidata_line(content, f"lv_{difficulty}", "0") or "0"
     designer = read_maidata_line(content, f"des_{difficulty}", "") or ""
     # 三份请求体分别对应控制协议的 设置 / 素材加载 / 录制播放 三类消息：
     # setting 携带视图与音量设置，load 声明音轨/封面/PV 素材，play 携带整份
-    # 谱面文本与播放参数。新版接口不再经桥接器转 JSON，谱面以原始多行文本下发。
+    # 谱面文本与播放参数。新版接口不再经桥接器转 JSON，谱面以多行文本下发。
     setting = {
         "ViewSetting": {
             "TapSpeed": DEFAULT_TAP_SPEED,

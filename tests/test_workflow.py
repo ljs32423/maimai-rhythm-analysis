@@ -21,6 +21,7 @@ import mra.render_preview as render_preview
 import mra.render_strip_video as render_strip_video
 import mra.run_all as run_all
 import mra.visualize as visualize
+from mra.config import DEFAULT_CONFIG
 from mra.difficulty import (analysis_html_path, difficulty_file_stem, difficulty_name,
                             find_preview_video, meter_file_path, offset_file_path,
                             preview_video_path,
@@ -175,14 +176,20 @@ class WorkflowTests(unittest.TestCase):
                  mock.patch.object(render_preview, "SIBLING_TOOLS_ROOT", Path(tmp) / "required-programs" / ".tools"):
                 self.assertEqual(render_preview.default_majdata_home(), sibling_tools)
 
-    def test_preview_recording_uses_2k_at_60_fps(self):
-        """录制窗口为 2560x1440，ffmpeg 参数固定 60fps、cfr 与 ultrafast。"""
-        self.assertEqual(render_preview.render_window_size(), (2560, 1440))
-        arguments = render_preview.recorder_ffmpeg_arguments()
-        self.assertIn('-s "{0}x{1}"', arguments)
-        self.assertIn('-r 60', arguments)
-        self.assertIn('-preset ultrafast', arguments)
-        self.assertIn('-fps_mode cfr', arguments)
+    def test_preview_recording_uses_configured_fps_for_input_and_output(self):
+        """预览默认 2560×1440、60 fps，也支持用户选择 120 fps。"""
+        defaults = DEFAULT_CONFIG["recording"]
+        self.assertEqual(defaults["fps"], 60)
+        for fps in (60, 120):
+            with self.subTest(fps=fps), mock.patch.multiple(
+                render_preview, RECORD_WIDTH=defaults["width"], RECORD_HEIGHT=defaults["height"], RECORD_FPS=fps
+            ):
+                self.assertEqual(render_preview.render_window_size(), (2560, 1440))
+                arguments = render_preview.recorder_ffmpeg_arguments()
+                self.assertIn('-s "{0}x{1}"', arguments)
+                self.assertEqual(arguments.count(f'-r {fps} '), 2)
+                self.assertIn('-preset ultrafast', arguments)
+                self.assertIn('-fps_mode cfr', arguments)
 
     def test_recording_skips_pv_preparation_when_disabled(self):
         """关闭 PV 播放后不执行任何子进程，也不在工作目录生成 pv.mp4。"""
@@ -202,7 +209,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((work / "pv.mp4").exists())
 
     def test_recording_pv_is_normalized_without_overwriting_source(self):
-        """开启 PV 播放时把源 pv 规范化为 baseline/60fps 的工作副本，源文件保持原字节。"""
+        """PV 工作副本使用预览帧率，源文件保持原字节。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             song = root / "song"
@@ -218,17 +225,17 @@ class WorkflowTests(unittest.TestCase):
                 commands.append(factory("libx264"))
                 return mock.Mock(returncode=0), "libx264"
 
-            with mock.patch.object(
-                render_preview, "run_with_fallback", side_effect=run_with_fallback,
-            ) as run, mock.patch.object(render_preview, "ENABLE_PV_PLAYBACK", True):
-                output = render_preview.prepare_recording_assets("ffmpeg", song, work)
-
-            self.assertEqual(output, work / "pv.mp4")
-            self.assertEqual(source.read_bytes(), b"source")
-            command = commands[0]
-            self.assertIn("baseline", command)
-            self.assertIn("setpts=PTS-STARTPTS,fps=60", command)
-            self.assertEqual(run.call_args.kwargs["cwd"], work)
+            for fps in (60, 120):
+                with self.subTest(fps=fps), mock.patch.multiple(
+                    render_preview, ENABLE_PV_PLAYBACK=True, RECORD_FPS=fps
+                ), mock.patch.object(render_preview, "run_with_fallback", side_effect=run_with_fallback) as run:
+                    output = render_preview.prepare_recording_assets("ffmpeg", song, work)
+                    self.assertEqual(output, work / "pv.mp4")
+                    self.assertEqual(source.read_bytes(), b"source")
+                    command = commands[-1]
+                    self.assertIn("baseline", command)
+                    self.assertIn(f"setpts=PTS-STARTPTS,fps={fps}", command)
+                    self.assertEqual(run.call_args.kwargs["cwd"], work)
 
     def test_recording_does_not_control_an_existing_majdataviewx(self):
         """已有实时预览占用端口时仍可读取缓存，强制录制则在启动前退出。"""
@@ -1253,7 +1260,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('class="left-pentagon"', html)
             self.assertNotIn('<div class="detail-item"><span>拍号</span>', html)
 
-    def test_html_sizes_the_strip_for_peak_bpm_and_refreshes_on_rate_change(self):
+    def test_html_strip_only_scales_by_height_even_on_fast_charts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chart = MAIDATA_WITH_REMASTER.replace("1,2,E", "1,2,(300)3,4,(120)5,E")
@@ -1263,13 +1270,15 @@ class WorkflowTests(unittest.TestCase):
             )
             output = make_html.generate_html(str(root), "test", diff_id=6)
             html = Path(output).read_text(encoding="utf-8")
-            self.assertIn('const PEAK_BPM_SVG = 300.0;', html)
+            self.assertNotIn('PEAK_BPM_SVG', html)
             self.assertIn('transform: scale(var(--strip-scale));', html)
-            self.assertIn('speed * 60 / (PEAK_BPM_SVG * pvSvg.playbackRate * PX_PER_BEAT_SVG)', html)
+            layout = html.split('function layoutStripSvg()', 1)[1].split('function scrollDistanceSvg', 1)[0]
+            self.assertIn('displayScaleSvg = height / 60;', layout)
+            self.assertNotIn('playbackRate', layout)
             self.assertIn('markerCenterSvg / displayScaleSvg', html)
             rate = html.split('function setRateSvg(value)', 1)[1].split('function setDelaySvg', 1)[0]
-            self.assertLess(rate.index('pvSvg.playbackRate = rate'), rate.index('layoutStripSvg()'))
-            self.assertLess(rate.index('layoutStripSvg()'), rate.index('rebuildStripAnimationSvg(current)'))
+            self.assertNotIn('layoutStripSvg()', rate)
+            self.assertLess(rate.index('pvSvg.playbackRate = rate'), rate.index('rebuildStripAnimationSvg(current)'))
 
     def test_html_fine_tune_delay_control_present(self):
         """页面包含微调延迟滑块及其输入/更新绑定。"""
@@ -1990,22 +1999,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(rings[1][4], '#ffffff')
         self.assertEqual(rings[2][4], visualize.BREAK_RING_COLOR)
 
-    def test_break_hold_star_head_uses_break_ring_color(self):
-        """Break 长按星滑头事件以 Break 色环标记。"""
-        chart = Chart(level=12, designer="Tester", bpm_timeline=[(0.0, 120.0)])
-        events = [
-            {'beat': 0.0, 'nv': 16, 'nv_label': '16',
-             'notes': [
-                 Note(NoteType.HOLD, 1, 0.0, duration_sec=0.5,
-                      extra={'is_break': True, 'star': True}),
-                 Note(NoteType.SLIDE, 1, 0.0, duration_sec=1.0, end_button=4),
-             ], 'time': 0.0},
-        ]
-        primitives, _ = visualize.build_primitives(events, 4, 4, 120, chart)
-        rings = [primitive for primitive in primitives if primitive[0] == 'ring']
+    def test_only_non_star_break_presses_color_the_ring(self):
+        """绝赞星头和滑条路径不染色，同押中另有普通绝赞时仍用橙红环。"""
+        for token, colored in (
+            ("1b$", False), ("1b$$", False), ("1b-4[4:1]", False),
+            ("1bh[4:1]-4[4:1]", False), ("1-4b[4:1]", False),
+            ("1?-4[4:1]b", False), ("1b-4[4:1]b/5", False),
+            ("1b-4[4:1]/5b", True), ("1bh[4:1]", True), ("1b@-4[4:1]", True),
+        ):
+            with self.subTest(token=token):
+                notes, timeline, _ = parse_inote(f"{{4}}{token},E", 120)
+                self.assertTrue(any(note.is_break for note in notes))
+                chart = Chart(level=12, designer="Tester", notes=notes, bpm_timeline=timeline)
+                events = visualize.compute_rhythm_events(chart)
+                primitives, _ = visualize.build_primitives(events, 4, 4, 120, chart)
+                colors = [p[4] for p in primitives if p[0] == 'ring']
+                self.assertEqual(colors, [visualize.BREAK_RING_COLOR if colored else '#ffffff'])
 
-        self.assertEqual(len(rings), 1)
-        self.assertEqual(rings[0][4], visualize.BREAK_RING_COLOR)
+    def test_break_star_keeps_ex_dash_and_sweep_color(self):
+        notes, _, _ = parse_inote("{4}1bx-4[4:1]b,E", 120)
+        self.assertEqual(visualize._event_ring_style(notes, is_sweep_start=True),
+                         (visualize.SWEEP_RING_COLOR, visualize.NOTE_RING_DASH))
 
     def test_slide_objects_do_not_create_multi_press_ring_color(self):
         """同一时刻存在滑条不算多键，普通 TAP 环不被误染成特殊颜色。"""

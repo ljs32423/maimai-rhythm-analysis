@@ -13,7 +13,7 @@ from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtQuick import QQuickItem, QQuickPaintedItem
 
-from ..strip_sizing import default_height, preview_zoom
+from ..strip_sizing import default_height
 from ..sweeps import beat_key
 
 
@@ -186,8 +186,6 @@ class _Scene:
                        for t in timing["bpm_timeline"]]
         if not self.tempos or any(t[2] <= 0 for t in self.tempos):
             raise ValueError("BPM 时间轴无效")
-        # 只在加载时扫描一次，避免经过变速点时临时缩放整条谱面。
-        self.peak_bpm = max(bpm for _, _, bpm in self.tempos)
         self.boundaries = [_number(v) for v in timing["measure_boundaries"]]
         self.meters = [(_number(m["start_beat"]), str(m["signature"]))
                        for m in timing["meter_sections"]] or [(0, "4/4")]
@@ -284,7 +282,8 @@ class _Scene:
                 item = self.glyphs[i] = _glyph(item)
             yield item
 
-    def paint_tile(self, painter: QPainter, x, width, height, zoom, *, fit_labels=False):
+    def paint_tile(self, painter: QPainter, x, width, height, zoom, *, fit_labels=False,
+                   note_x_range: tuple[float, float] | None = None):
         """在桌面纹理和导出视频中按同一比例、相同的覆盖顺序绘制一段。"""
         scale = height / self.height
         size = min(zoom, 1.0)
@@ -296,6 +295,10 @@ class _Scene:
             painter.fillRect(QRectF(0, y, width / scale, h), brush)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for g in self.visible(left, right):
+            # 静态节选只过滤范围外的音符和时值，保留背景网格、拍号和变速标注。
+            if (note_x_range is not None and g.kind not in ("line", "rect", "dot")
+                    and g.y >= self.center_y and not note_x_range[0] <= g.x <= note_x_range[1]):
+                continue
             painter.save()
             painter.translate((g.x - left) * zoom, g.y)
             if g.kind in ("rect", "line"):
@@ -315,7 +318,9 @@ class _Scene:
 
     def state(self, position_ms):
         seconds = position_ms / 1000
-        index = bisect_right(self.tempos, seconds, key=lambda t: t[0]) - 1
+        # BPM 时间线保留九位小数。按相同精度比较，避免 640 / 60 这样的
+        # 循环小数在恰好变速时把读数推迟一帧。
+        index = bisect_right(self.tempos, round(seconds, 9), key=lambda t: t[0]) - 1
         start, beat, bpm = self.tempos[max(0, index)]
         # 与网页播放器一致，前导视频期间保持第一拍，最后一小节之后不再增加编号。
         beat += max(0.0, seconds - start) * bpm / 60
@@ -369,20 +374,18 @@ class _StripTile(QQuickPaintedItem):
 class _StripLayout:
     """桌面预览和视频导出使用相同的判定点、BPM 底板和滚动坐标。"""
 
-    def __init__(self, scene, width, height, zoom=1., compact=False, *, playback_rate=None):
+    def __init__(self, scene, width, height, zoom=None, compact=False):
         self.compact = compact
         self.scale = height / _STRIP_HEIGHT
         self.marker = width * (.20 if compact else .168)
-        # 预览和视频都按播放倍率限速，音符外径、拍距、判定圈和命中共用同一缩放。
-        if playback_rate is not None:
-            zoom = preview_zoom(width - self.marker, scene.spacing * height / scene.height,
-                                scene.peak_bpm, playback_rate)
-        self.zoom = zoom
-        self.scale_x = height / scene.height * zoom
+        # 播放时拍距和外径只由轨道高度决定，变速只推进谱面时钟。
+        # 只有静态封面等显式指定横向比例的调用方会调整节选范围。
+        self.zoom = 1. if zoom is None else zoom
+        self.scale_x = height / scene.height * self.zoom
         self.point = QPointF(self.marker / self.scale, scene.center_y * _STRIP_HEIGHT / scene.height)
-        self.radius = _MARKER_DIAMETER * min(zoom, 1.0) / 2
+        self.radius = _MARKER_DIAMETER * min(self.zoom, 1.0) / 2
         self.plate_width = _PLATE_WIDTH * self.scale
-        if playback_rate is not None:
+        if zoom is None:
             # 尽量保留判定圈左边刚经过的一个十六分音符，窄窗口也不能盖住判定圈。
             self.plate_width = min(self.plate_width, width * (.16 if compact else .105),
                                    max(0., self.marker - self.radius * self.scale - 6))
@@ -421,8 +424,6 @@ class _Readout(QQuickPaintedItem):
 class RhythmStrip(QQuickItem):
     manifestPathChanged = Signal()
     positionMsChanged = Signal()
-    playbackRateChanged = Signal()
-    speedLimitedChanged = Signal()
     timingChanged = Signal()
 
     def __init__(self, parent=None):
@@ -430,8 +431,6 @@ class RhythmStrip(QQuickItem):
         self._path = self._error = ""
         self._scene = None
         self._position = self._beat = 0.0
-        self._rate = 1.0
-        self._limited = False
         self._timing = (0.0, 0, "")
         self.setImplicitHeight(_STRIP_HEIGHT)
         self.setClip(True)
@@ -447,7 +446,6 @@ class RhythmStrip(QQuickItem):
     bpm = Property(float, lambda self: self._timing[0], notify=timingChanged)
     measure = Property(int, lambda self: self._timing[1], notify=timingChanged)
     signature = Property(str, lambda self: self._timing[2], notify=timingChanged)
-    speedLimited = Property(bool, lambda self: self._limited, notify=speedLimitedChanged)
 
     @Slot(float, result=int)
     def defaultHeight(self, window_height):
@@ -527,17 +525,6 @@ class RhythmStrip(QQuickItem):
             self._sync()
             self.positionMsChanged.emit()
 
-    @Property(float, notify=playbackRateChanged)
-    def playbackRate(self):
-        return self._rate
-
-    @playbackRate.setter
-    def playbackRate(self, value):
-        if math.isfinite(value) and value > 0 and value != self._rate:
-            self._rate = value
-            self._layout()
-            self.playbackRateChanged.emit()
-
     def _sync(self):
         state = self._scene.state(self._position) if self._scene else (0.0, 0.0, 0, "")
         self._beat = state[0]
@@ -558,7 +545,6 @@ class RhythmStrip(QQuickItem):
             self._content.setVisible(False)
             self._readout.setVisible(False)
             self._readout.layout = None
-            self._set_limited(False)
             for tile in self._tiles:
                 tile.scene = None
             return
@@ -574,17 +560,11 @@ class RhythmStrip(QQuickItem):
         window = self.window()
         compact = width <= 700 or (window is not None and window.height() <= 620)
         plate = self._readout
-        plate.layout = _StripLayout(scene, width, height, compact=compact, playback_rate=self._rate)
-        self._set_limited(plate.layout.zoom < 1.)
+        plate.layout = _StripLayout(scene, width, height, compact=compact)
         plate.setWidth(plate.layout.readout_width)
         plate.setHeight(height)
         plate.update()
         self._scroll()
-
-    def _set_limited(self, value):
-        if self._limited != value:
-            self._limited = value
-            self.speedLimitedChanged.emit()
 
     def _scroll(self):
         scene = self._scene

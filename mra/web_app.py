@@ -48,7 +48,7 @@ from pydantic import BaseModel, Field
 
 from .config import (ConfigError, load_config, resolve_songs_root, save_config,
                      validate_config)
-from .difficulty import (DIFFICULTY_NAMES, analysis_html_path,
+from .difficulty import (analysis_html_path, difficulty_name,
                          difficulty_output_dir, meter_file_path,
                          preview_video_path, rhythm_svg_path,
                          sweep_json_path, sweep_source_path)
@@ -262,7 +262,9 @@ def _safe_library_file(root: Path, relative: str) -> Path:
 
 def _song_info(song_dir: Path) -> dict[str, Any]:
     """解析单首歌曲并探测每个难度的产物，供工作区展示编辑状态与分析入口。"""
-    song = parse_maidata(str(song_dir / "maidata.txt"))
+    content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
+    song = parse_maidata_content(content)
+    kind = chart_type(song_dir, content)
     cover = _cover_path(song_dir)
     difficulties = []
     any_difficulty_sweep = False
@@ -272,7 +274,7 @@ def _song_info(song_dir: Path) -> dict[str, Any]:
         any_difficulty_sweep = any_difficulty_sweep or difficulty_sweep
         difficulties.append({
             "id": difficulty,
-            "name": DIFFICULTY_NAMES.get(difficulty, str(difficulty)),
+            "name": difficulty_name(difficulty, kind, song.charts),
             "level": chart.level,
             "designer": chart.designer,
             "outputs": {
@@ -287,6 +289,7 @@ def _song_info(song_dir: Path) -> dict[str, Any]:
     return {
         "id": song_dir.name,
         "title": song.title or song_dir.name,
+        "chart_type": kind,
         "artist": song.artist,
         "bpm": song.bpm,
         "genre": song.genre,
@@ -304,6 +307,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     无法转换为数字的 BPM 原样保留，避免异常头字段阻断整首歌曲的展示。
     """
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
+    kind = chart_type(song_dir, content)
     cover = _cover_path(song_dir)
     # maidata 行首头字段约定：&lv_N=难度等级、&des_N=谱师、&inote_N=谱面正文起点，
     # N∈1..7 与难度编号一致（见 difficulty.DIFFICULTY_NAMES）。此处仅用正则提取头部，
@@ -327,7 +331,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
         any_difficulty_sweep = any_difficulty_sweep or difficulty_sweep
         difficulties.append({
             "id": difficulty,
-            "name": DIFFICULTY_NAMES.get(difficulty, str(difficulty)),
+            "name": difficulty_name(difficulty, kind, charts),
             "level": levels.get(difficulty, ""),
             "designer": designers.get(difficulty, ""),
             "outputs": {
@@ -347,7 +351,7 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     return {
         "id": song_dir.name,
         "title": maidata_field(content, "title", song_dir.name),
-        "chart_type": chart_type(song_dir, content),
+        "chart_type": kind,
         "artist": maidata_field(content, "artist"),
         "bpm": bpm,
         "genre": maidata_field(content, "genre"),
@@ -358,14 +362,23 @@ def _song_summary(song_dir: Path) -> dict[str, Any]:
     }
 
 
+def _catalog_id(content: str, field: str) -> int | None:
+    """编号按数字排序。零是有效版本号，缺失或异常的编号单独保留为空。"""
+    value = maidata_field(content, field)
+    try:
+        return int(value) if value.isdecimal() else None
+    except ValueError:  # 超出 Python 整数转换的位数限制。
+        return None
+
+
 def _song_catalog_summary(song_dir: Path, *, files: dict[str, os.DirEntry[str]] | None = None) -> dict[str, Any]:
     """返回歌曲卡片所需的最小元数据，不探测每个难度的生成产物。
 
     完整摘要会为每个难度检查多个文件和目录，在大型歌曲库中累计出大量
-    文件系统调用；卡片只展示标题、谱面类型、艺术家、BPM、封面与难度等级，因此可
-    省略这些检查，并将结果交给目录索引复用。
+    文件系统调用。卡片展示、筛选与排序只需谱面头字段和封面信息，交给目录索引复用。
     """
     content = (song_dir / "maidata.txt").read_text(encoding="utf-8-sig")
+    kind = chart_type(song_dir, content)
     cover = _cover_entry(files if files is not None else song_files(song_dir))
     levels = {
         int(match.group(1)): match.group(2).strip()
@@ -383,15 +396,19 @@ def _song_catalog_summary(song_dir: Path, *, files: dict[str, os.DirEntry[str]] 
     return {
         "id": song_dir.name,
         "title": maidata_field(content, "title", song_dir.name),
-        "chart_type": chart_type(song_dir, content),
+        "chart_type": kind,
         "artist": maidata_field(content, "artist"),
         "bpm": bpm,
+        "genre": maidata_field(content, "genre"),
+        "version": maidata_field(content, "version"),
+        "version_id": _catalog_id(content, "versionid"),
+        "short_id": _catalog_id(content, "shortid"),
         "cover_file": cover.name if cover else None,
         "cover_url": _cover_url(song_dir, cover),
         "difficulties": [
             {
                 "id": difficulty,
-                "name": DIFFICULTY_NAMES.get(difficulty, str(difficulty)),
+                "name": difficulty_name(difficulty, kind, charts),
                 "level": levels.get(difficulty, ""),
             }
             for difficulty in sorted(charts)
@@ -406,7 +423,7 @@ class _SongCatalogIndex:
     只重读有变化的卡片。显式 refresh 始终重新读取全部谱面。
     """
 
-    VERSION = 2  # 新增 chart_type，旧缓存自动重建。
+    VERSION = 4  # 增加版本、分类和排序用编号，旧摘要需重建。
 
     def __init__(self, root: Path):
         """用规范化根路径生成稳定缓存名，并为并发 HTTP 请求共用一把构建锁。"""
@@ -520,6 +537,10 @@ class _SongCatalogIndex:
                     songs.append({
                         "id": directory.name,
                         "title": directory.name,
+                        "genre": "",
+                        "version": "",
+                        "version_id": None,
+                        "short_id": None,
                         "error": str(exc),
                         "difficulties": [],
                     })

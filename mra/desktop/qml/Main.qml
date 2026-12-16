@@ -23,11 +23,15 @@ ApplicationWindow {
     readonly property alias dialogTexture: backdrop.dialogTexture
     function disableGlass() { backdrop.failed = true }
     readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible || exports.visible || covers.visible
-                                    || queue.visible || importFolder.active || exportFolder.active || confirmOverwrite.visible || confirmQuit.visible
+                                    || movieSettings.visible || coverPicker.visible || queue.visible || importFolder.active || exportFolder.active
+                                    || confirmOverwrite.visible || confirmQuit.visible
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
 
     function openSong(key) {
-        const preferred = library.matchedDifficulty(key)
+        openChart(key, 0)
+    }
+    function openChart(key, difficulty) {
+        const preferred = difficulty || library.matchedDifficulty(key)
         if (key !== desk.selected || !song.key || (preferred && song.difficulty !== preferred))
             desk.select(key, preferred)
         showingLibrary = false
@@ -86,7 +90,7 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; enabled: win.hotkeys; onActivated: stage.immersive ? win.fullscreen() : win.home(false) }
     Connections {
         target: desk
-        function onNotice(text) { win.tell(text) }
+        function onNotice(text) { if (!desk.recording) win.tell(text) }
         function onImported() { catalog.showImported() }
         function onOverwriteRequested(folder, path) {
             confirmOverwrite.folder = folder
@@ -106,7 +110,7 @@ ApplicationWindow {
         anchors.fill: parent
         visible: win.showingLibrary
         canReturn: !!win.song.key
-        onChoose: key => win.openSong(key)
+        onChoose: (key, difficulty) => win.openChart(key, difficulty)
         onBrowse: { win.showingLibrary = false; stage.forceActiveFocus() }
         onSettings: settingsDialog.open()
         onImportRequested: importFolder.active = true
@@ -124,6 +128,8 @@ ApplicationWindow {
         onHome: win.home(false)
         onSkip: step => win.skip(step)
         onEditMeter: editorDialog.show(win.song.key, win.song.difficulty, win.song.title)
+        onChooseCover: index => coverPicker.show(index)
+        onShowMovieSettings: movieSettings.open()
         onExportCovers: exportFolder.choose(false, true)
         onShowExport: chooseFolder => {
             if (batchExport.running) queue.open()
@@ -156,19 +162,32 @@ ApplicationWindow {
         }
     }
     EditorDialog { id: editorDialog; objectName: "editorDialog"; onSaved: desk.reload() }
-    SettingsDialog { id: settingsDialog; objectName: "settingsDialog"; glassSupported: win.glassAvailable }
+    SettingsDialog {
+        id: settingsDialog; objectName: "settingsDialog"; glassSupported: win.glassAvailable
+        onShowMovieSettings: movieSettings.open()
+    }
+    MovieSettingsDialog { id: movieSettings }
+    CoverPicker {
+        id: coverPicker
+        player: stage
+    }
     ExportDialog {
         id: exports
         sameChart: stage.sameChart
+        canChooseCover: !win.showingLibrary && stage.canChooseCover
+        onChooseCover: coverPicker.show(-1)
         onChooseFolder: exportFolder.choose(false)
     }
     ExportDialog {
         id: covers
         coversOnly: true
-        sameChart: false
+        sameChart: job.song === stage.song.key && job.difficulty === stage.song.difficulty
+        canChooseCover: !win.showingLibrary && stage.canChooseCover
+        onChooseCover: coverPicker.show(-1)
     }
     BatchDialog {
         id: queue
+        onShowMovieSettings: movieSettings.open()
         onChooseFolder: exportFolder.choose(true)
     }
     Loader {

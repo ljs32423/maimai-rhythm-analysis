@@ -19,6 +19,7 @@ from .viewer_session import HEARTBEAT_MS, ViewerSession
 class LiveViewer(QObject):
     changed = Signal()
     preparing = Signal(str)
+    warning = Signal(str)
     _result = Signal(int, str, object, object, str)
 
     def __init__(self, root: Path, parent=None):
@@ -128,7 +129,7 @@ class LiveViewer(QObject):
         self._clock = ViewerClock(max(0., ms))
         if self._session is None:
             self._abort = Event()
-            self._session = ViewerSession(self._abort, self.preparing.emit)
+            self._session = ViewerSession(self._abort, self.preparing.emit, self.warning.emit)
         self._submit("load")
 
     @Slot()
@@ -145,8 +146,15 @@ class LiveViewer(QObject):
 
     @Slot(float, bool)
     def audio(self, volume, keys):
+        switch_track = keys != self._keys
         self._volume, self._keys = volume, keys
-        if self._session is not None:
+        if self._session is None:
+            return
+        if switch_track:
+            # 键音已和原曲合成一条音轨，切换时沿用定位的防抖和播放状态。
+            self._mixer.stop()
+            self.seek(self.position())
+        else:
             self._mixer.start()
 
     def _mix(self):
@@ -176,9 +184,10 @@ class LiveViewer(QObject):
             try:
                 hwnd = 0
                 if action == "heartbeat":
-                    session.keep_alive()
-                    return
-                if action == "load":
+                    clock = session.keep_alive(calibrate=True)
+                    if clock is None:
+                        return
+                elif action == "load":
                     folder = _safe_song(self._root, quote(key, safe=""))
                     hwnd = session.start()
                     if revision != self._revision:
@@ -188,14 +197,14 @@ class LiveViewer(QObject):
                     clock = session.play(folder, difficulty, *args)
                 elif action == "mix":
                     # 改主音量时 Unity 会暂时停住，校准完成前同步冻结节奏条。
-                    clock = session.audio(volume, keys, on_pause=lambda paused:
+                    clock = session.audio(volume, on_pause=lambda paused:
                                           self._result.emit(revision, "mix", 0, paused, ""))
                     if clock is None:
                         return
                 elif action == "pause":
                     clock = session.pause()
                 else:
-                    session.audio(volume, keys)
+                    session.audio(volume)
                     clock = session.resume()
                 self._result.emit(revision, action, hwnd, clock, "")
             except Exception as exc:
@@ -213,7 +222,7 @@ class LiveViewer(QObject):
             self._fail(error)
             return
         self._clock = clock
-        if action == "mix":
+        if action in ("mix", "heartbeat"):
             return  # 播放时由 FrameAnimation 逐帧取最新时钟。
         if action == "load":
             self._source = hwnd

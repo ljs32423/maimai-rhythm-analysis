@@ -25,19 +25,24 @@
 - `mra/desktop/`：PySide6 原生界面，`qml/Main.qml` 管理卡片曲库和分析页面之间的导航
 - `qml/Main.qml` 统一绘制纯黑背景。`GlassBackdrop.qml` 仅在打开弹窗时取静态快照，分析页只取右侧控件，避免读取谱面和节奏条。`GlassPane.qml` 负责折射和高光，`GlassPopup.qml` 统一弹窗外观，`Artwork.qml` 显示封面。软件渲染或选择轻量模式时使用普通 Qt Quick 控件。
 - `qml/shaders/` 同时保存 GLSL 源码和预编译的 `.qsb`。修改 `.frag` 后在仓库根目录运行 `python tools/build_shaders.py` 并一同提交生成文件。使用 `requirements-runtime.txt` 锁定版本的 PySide6 时，可运行 `python tools/build_shaders.py --check` 检查两者是否一致。
-- `qml/LibraryPage.qml`、`LibraryFilters.qml` 和 `mra/desktop/library.py` 负责卡片、组合检索、筛选与分页。`preferences.py` 按曲库保存收藏、近期记录、小节书签和播放设置。
+- `qml/LibraryPage.qml` 使用 GridView 复用可见区域附近的卡片，`LibraryChoice.qml` 和 `LibraryFilters.qml` 提供版本、排序和组合筛选控件。`mra/desktop/library.py` 根据曲库生成版本与分类选项，对检索结果排序，并为打开歌曲和批量导出选取匹配谱面。`preferences.py` 按曲库保存收藏、近期记录、小节书签和播放设置。
 - `Player.qml`、`AnalysisControls.qml` 组织谱面、曲目信息和播放控件。`PreviewMenu.qml` 提供附加播放选项，`NavigationPopup.qml` 支持按小节、变速点、扫键起点和书签定位。
 - `mra/desktop/workspace.py` 负责后台扫描与导入、谱面缓存与加载、节奏条扫键编辑和单曲导出。`batch.py`、`qml/BatchDialog.qml` 管理多谱面选择、顺序录制、停止与重试，两种导出共用 `web_jobs.JobManager`。
 - `mra/desktop/song_import.py`：递归查找曲包内的歌曲，按谱面和音频内容去重，复制素材及人工拍号、扫键文件
 - `mra/web_app.py` 中的 `_SongCatalogIndex` 由桌面版和网页版共用。内存和临时目录中的 JSON 缓存保存歌曲卡片、谱面及封面的文件大小和修改时间。导入歌曲或曲库目录变动后只重新解析有变化的歌曲，点击「刷新歌曲」可强制重读全部谱面。
 - `mra/sweeps.py` 按原始四分拍位叠加人工修正，桌面编辑、Web 工作区、分析缓存和视频导出都使用同一份 `sweep.json`。`sweep_marks.py` 负责旧版 `/S` 文件的无损迁移与旧接口兼容。
-- `mra/analysis_layout.py` 提供分析页和视频共用的两栏布局、曲目信息及难度配色。`mra/movie_panel.py` 缓存玻璃卡片与封面，只按时码刷新读数和进度。
-- 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的实时圆盘，按音轨时码选帧后再由合成器裁切圆形游玩区。`movie_audio.py` 混合原曲和键音。`export_movie.py` 将圆盘、`movie_strip.py` 的节奏条和 `movie_panel.py` 的曲目信息逐帧送入 FFmpeg，直接编码为 1080p60 的 MP4。
-- `mra/movie_cover.py` 将原曲绘、谱面信息和 `MovieStrip.cover_frame()` 选取的真实节奏片段排成 16:9、4:3 两张 JPG。`difficulty.movie_cover_paths()` 从最终视频名生成配套路径。`--covers-only` 可独立制作封面。
+- `mra/analysis_layout.py` 提供播放页的两栏布局、曲目信息及难度配色。单曲和批量导出都使用同一个 `Player.qml`，全屏显示尺寸和节奏条受窗口逻辑高度、显示缩放及轨道比例控制。
+- 桌面导出入口是 `mra/movie_job.py`。`movie_capture.py` 通过 Windows Graphics Capture 采集本次启动的 MajdataViewX，按时码选择谱面帧。`desktop/recording.py` 管理独立的 F11 窗口与 `VideoOutput`。`desktop/window_capture.py` 按原速播放，通过 Qt Quick 的渲染信号和 Direct3D 11 交换链异步录制整窗画面。解码和编码在后台进行。缺少相应硬件支持时用 `grabWindow()` 兼容取帧。录制窗口禁止获取焦点或接收输入。
+- `desktop/qml/MovieSettingsDialog.qml` 提供单首和批量共用的导出设置。`movie_settings.py` 校验参数并计算节奏条比例及成片尺寸。`desktop/preferences.py` 按曲库保存设置，任务启动时由 `web_jobs.py` 传入录制进程。
+- `movie_audio.py` 按选定键音音量混合原曲和键音。`export_movie.py` 将整窗像素和音轨送入 FFmpeg，适配输出尺寸并校验 MP4。封面独立使用 `movie_strip.py` 生成节奏条选段。
+- `mra/rhythm_complexity.py` 遍历当前难度已合并同时押的落键点，按四分拍比较五拍内的时值分布、相邻时值组合和条件熵、连音切换、切分与密度。自动选取最高分片段，手动选取则按谱面秒数吸附到最近的落键点。
+- `qml/CoverPicker.qml` 和 `desktop/cover_preview.py` 预览五拍，和 `MovieStrip.cover_frame()` 共用 `cover_strip_image()`。桌面版将手选起点按曲库、歌曲和难度存入 `preferences.py` 管理的个人记录，启动单曲和批量任务时将起点传给导出进程。两种封面共用同一张节奏条。
+- `mra/movie_cover.py` 将原曲绘、谱面信息和节奏条排成 16:9、4:3 两张 JPG。`difficulty.movie_cover_paths()` 从最终视频名生成配套路径。`--covers-only` 可独立制作封面。
 - `mra/desktop/live.py`、`viewer_session.py` 和 `thumbnail.py` 管理实时播放、MajdataViewX 会话和 Windows DWM 窗口合成。`playfield.py` 为 DWM 和本地视频提供同一圆形遮罩。实时预览通过第二层静态缩略图遮住四角，源窗口保留校时所需的时间码。
 - `mra/majdata_runtime.py` 为桌面实时预览、视频导出和打包准备同一版本的 MajdataViewX，完整包只读取随附的播放器。
-- `mra/strip_sizing.py` 提供桌面、网页预览和成片共用的轨道高度、滚速上限和预读时间参数。按谱面最高 BPM 与当前倍速计算拍距，音符外径和拍距等比缩放。切换谱面、倍速或窗口布局时重新计算，播放中经过变速点时沿用同一拍距。
-- `mra/desktop/strip.py` 在工作线程为节奏条建立横向索引，按视口创建矢量路径并分段缓存。播放时平移整层，BPM 和判定圈独立绘制。滚动与点击定位使用真实拍位，静态折叠谱使用排版拍位。实时预览的音频和键音由 MajdataViewX 播放。
+- `mra/strip_sizing.py` 提供桌面、网页预览和成片共用的轨道高度参数。节奏点外径和拍距只随轨道高度等比缩放。BPM 与倍速影响滚动速度，连续十六分音符保持相切。
+- `mra/desktop/strip.py` 在工作线程为节奏条建立横向索引，按视口创建矢量路径并分段缓存。播放时平移整层，BPM 和判定圈独立绘制。滚动与点击定位使用真实拍位，静态折叠谱使用排版拍位。
+- 桌面练习与导出共用 `movie_audio.py` 的键音事件表。启用键音时，`viewer_session.py` 按曲目、谱面和倍速缓存临时 WAV，关闭 MajdataViewX 单独触发的键音。变速只预先伸缩键音波形，播放时由播放器统一改变音轨速度。关闭键音直接播放原曲。后台心跳低频读取圆盘时码，`viewer_clock.py` 在两次采样确认偏差后平滑修正节奏条。
 - `mra/desktop_backend.py`、`mra/export_player.py`：分析子进程、共享内存场景和 JSON 导出
 - `mra/run_all.py`
 - `mra/build_cache.py`

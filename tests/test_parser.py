@@ -128,6 +128,26 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(head.is_break)
         self.assertTrue(head.is_star)
 
+    def test_ex_break_hold_modifiers_do_not_split_duration_into_taps(self):
+        for modifiers in ("hbx", "hxb", "bxh", "xbh", "bhx", "xhb"):
+            with self.subTest(modifiers=modifiers):
+                notes, _, _ = parse_inote(f"4{modifiers}[8:1]/8hb[8:1],E", 120)
+                self.assertEqual([n.button for n in notes], [4, 8])
+                self.assertTrue(all(n.note_type == NoteType.HOLD and n.is_break for n in notes))
+                self.assertTrue(notes[0].is_ex)
+                self.assertFalse(notes[1].is_ex)
+                self.assertAlmostEqual(notes[0].duration_sec, 0.25)
+
+    def test_connected_slide_with_v_turn_keeps_timing_and_path(self):
+        notes, _, _ = parse_inote("4bxv7V51[2:1]b,1-4V68-5[8:9],E", 120)
+        self.assertEqual(len(notes), 4)
+        first, second = notes[1], notes[3]
+        self.assertTrue(first.is_break)
+        self.assertAlmostEqual(first.duration_sec, 1.5)
+        self.assertEqual(first.extra["path"][-1], {"op": "V", "pass": 5, "to": 1})
+        self.assertEqual([s["to"] for s in second.extra["path"]], [4, 8, 5])
+        self.assertAlmostEqual(second.duration_sec, 2.75)
+
     def test_connected_slide(self):
         """多段路径（q 连接）属于同一滑条对象，需保留 connected、末端按钮与完整路径段数。"""
         # 多段路径属于同一滑条对象，末端按钮和路径段数都必须保留。

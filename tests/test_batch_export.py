@@ -10,6 +10,7 @@ from PySide6.QtGui import QGuiApplication
 
 from mra.desktop.workspace import Workspace
 from mra.difficulty import movie_path
+from mra.movie_settings import MovieSettings
 from mra.web_jobs import AnalysisJob
 
 
@@ -126,6 +127,21 @@ class BatchExportTests(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"old")
         self.assertEqual(self.ws.exportFolder(), self.url)
 
+    def test_settings_stay_fixed_until_the_next_queue(self):
+        first = MovieSettings(1920, 1080, 30, "balanced", 120, 45)
+        self.ws.preferences.save_movie_settings(first)
+        self.q.addResults()
+        self.start()
+        self.ws.preferences.save_movie_settings(MovieSettings(key_volume=0))
+        self.complete()
+        self.complete()
+        self.complete()
+        self.assertEqual([job.settings for job in self.jobs], [first] * 3)
+        self.q.selectMode(True)
+        self.q.addResults()
+        self.start()
+        self.assertEqual(self.jobs[-1].settings, MovieSettings(key_volume=0))
+
     def test_same_filename_is_disambiguated_and_keep_both_never_overwrites(self):
         self.lib.all_rows[1]["chart_type"] = "标准"
         self.q.addResults()
@@ -135,6 +151,19 @@ class BatchExportTests(unittest.TestCase):
         self.complete()
         self.assertTrue(self.jobs[1].output_name.endswith(" (2).mp4"))
         self.assertTrue(self.jobs[1].keep_both)
+
+    def test_each_cover_start_is_captured_when_batch_starts(self):
+        self.q.toggle("同名曲", 4)
+        self.q.toggle("同名曲", 5)
+        self.q.toggle("同名曲 [DX]", 5)
+        self.ws.preferences.set_cover_start("同名曲", 4, 0.)
+        self.ws.preferences.set_cover_start("同名曲", 5, 42.125)
+        self.start()
+        self.ws.preferences.set_cover_start("同名曲", 5, 99.)
+        self.complete()
+        self.complete()
+        self.complete()
+        self.assertEqual([job.cover_start_seconds for job in self.jobs], [0., 42.125, None])
 
     def test_failed_cover_warns_without_repeating_a_successful_recording(self):
         self.q.addResults()

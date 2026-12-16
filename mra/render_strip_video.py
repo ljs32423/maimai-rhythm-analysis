@@ -42,6 +42,7 @@ from .visualize import (
     NOTE_AREA_H,
     PAD_X,
     PX_PER_BEAT,
+    VISUAL_BUILD_REVISION,
     compute_rhythm_events,
     render_compact_strip_png,
     render_strip_svg,
@@ -118,6 +119,7 @@ def _source_fingerprint(song_dir: Path, diff_id: int) -> str:
     digest = hashlib.sha256()
     digest.update(json.dumps({
         "version": STRIP_VIDEO_FORMAT_VERSION,
+        "visual_revision": VISUAL_BUILD_REVISION,
         "difficulty": diff_id,
         "fps": STRIP_VIDEO_FPS,
         "width": STRIP_VIDEO_WIDTH,

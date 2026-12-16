@@ -12,20 +12,16 @@
   <!-- 页面标题与运行环境摘要；环境检测由启动脚本异步完成后替换占位文本。 -->
   <header>
     <div>
-      <p class="eyebrow">LOCAL RHYTHM WORKSPACE</p>
       <h1>Maimai Rhythm Analysis</h1>
+      <div class="system" id="systemStatus">正在检测运行环境…</div>
     </div>
-    <div class="system" id="systemStatus">正在检测运行环境…</div>
+    <div class="library-actions">
+      <button id="refreshButton">刷新歌曲</button>
+      <button id="settingsButton" class="secondary">运行设置</button>
+    </div>
   </header>
 
   <main>
-    <!-- 歌曲操作入口：搜索在浏览器中筛选，刷新按钮要求服务端重建目录索引。 -->
-    <section class="toolbar panel">
-      <input id="searchInput" type="search" placeholder="搜索歌曲、艺术家或谱面类型">
-      <button id="refreshButton">刷新歌曲</button>
-      <button id="settingsButton" class="secondary">运行设置</button>
-    </section>
-
     <!-- 可折叠的运行设置。表单只编辑完整配置的一部分，保存时由脚本保留其余字段。 -->
     <section id="settingsPanel" class="panel settings hidden">
       <div class="section-heading">
@@ -65,13 +61,41 @@
     </section>
 
     <!-- 歌曲库数据异步加载；计数、卡片及“再显示”按钮由同一个渲染流程维护。 -->
-    <section class="section-heading">
-      <div>
-        <p class="eyebrow">SONG LIBRARY</p>
+    <section class="library-heading">
+      <div class="song-total">
         <h2>歌曲库</h2>
+        <span id="songCount" role="status"></span>
       </div>
-      <span id="songCount"></span>
+      <div class="song-order">
+        <label for="sortBy">排序</label>
+        <select id="sortBy">
+          <option value="">默认顺序</option>
+          <option value="version">版本</option>
+          <option value="title">曲名</option>
+          <option value="artist">艺术家</option>
+          <option value="bpm">BPM</option>
+          <option value="level" id="levelOrder">最高定数</option>
+          <option value="genre">分类</option>
+          <option value="chart_type">谱面类型</option>
+          <option value="count">谱面数量</option>
+          <option value="short_id">歌曲编号</option>
+        </select>
+        <button id="sortDirection" class="secondary" disabled>↑ 升序</button>
+      </div>
     </section>
+    <div class="library-filters" role="search" aria-label="筛选歌曲">
+      <input id="searchInput" type="search" aria-label="搜索歌曲" placeholder="搜索曲名、艺术家、编号或谱面类型">
+      <select id="versionFilter" aria-label="版本"><option value="">全部版本</option></select>
+      <select id="genreFilter" aria-label="分类"><option value="">全部分类</option></select>
+      <select id="typeFilter" aria-label="谱面类型">
+        <option value="">全部类型</option>
+        <option>标准</option>
+        <option>DX</option>
+        <option>宴</option>
+      </select>
+      <select id="difficultyFilter" aria-label="难度"><option value="">全部难度</option></select>
+      <button id="clearFilters" class="secondary" disabled>清空筛选</button>
+    </div>
     <!-- 加载时放骨架卡片，成功后放歌曲卡片；点击/键盘事件委托到此容器。 -->
     <section id="songGrid" class="song-grid"></section>
     <div class="load-more">

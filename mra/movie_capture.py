@@ -32,12 +32,11 @@ def _regulate_playback(session, pending, stopped):
         stopped.wait(.02)
 
 
-def _samples(session: ViewerSession, hwnd: int, side: int):
-    """只采集本任务启动的窗口。缩放后交给编码线程，队列不会随曲长增长。"""
+def _samples(session: ViewerSession, hwnd: int):
+    """只采集本任务启动的窗口。保留原始大小，由桌面播放器负责显示。"""
     if not hwnd or not session.alive():
         raise RuntimeError("未找到实时预览窗口")
     try:
-        import cv2
         from windows_capture import WindowsCapture
     except ImportError as exc:
         raise RuntimeError("缺少 Windows 窗口采集组件，请安装项目依赖或使用完整发行包。") from exc
@@ -58,12 +57,12 @@ def _samples(session: ViewerSession, hwnd: int, side: int):
             # 这里直接用本帧时码，消除捕获延迟、音频缓冲和渲染帧率差异。
             stamp = pixels[STAMP_TOP:STAMP_TOP + STAMP_HEIGHT, :STAMP_WIDTH].copy()
             ms = clock_ms(QImage(stamp.data, STAMP_WIDTH, STAMP_HEIGHT,
-                                 stamp.strides[0], QImage.Format_RGB32))
+                                 stamp.strides[0], QImage.Format_RGB32), recording=True)
             if ms is None or ms <= last_ms:
                 return
             last_ms = ms
-            image = cv2.resize(pixels, (side, side), interpolation=cv2.INTER_AREA)
-            pending.put_nowait((ms / 1000, image))
+            # 窗口捕获回调返回后，帧缓冲会被下一次采集复用。
+            pending.put_nowait((ms / 1000, pixels.copy()))
         except Full:
             error = "视频编码速度过慢，无法连续录制"
         except Exception as exc:
@@ -118,10 +117,10 @@ def _resample(samples, frames: int, fps: int):
         yield nearest[1]
 
 
-def live_frames(song_dir: Path, difficulty: int, frames: int, fps: int, side: int):
+def live_frames(song_dir: Path, difficulty: int, frames: int, fps: int, *, tap_speed=DEFAULT_TAP_SPEED):
     """沿用桌面版的静音实时播放，音轨由原曲和谱面键音单独提供。"""
     with closing(ViewerSession(Event())) as session:
         hwnd = session.start()
-        session.play(song_dir, difficulty, 0., 1., DEFAULT_TAP_SPEED, 0., False, paused=True)
-        with closing(_samples(session, hwnd, side)) as samples:
+        session.play(song_dir, difficulty, 0., 1., tap_speed, 0., False, paused=True)
+        with closing(_samples(session, hwnd)) as samples:
             yield from _resample(samples, frames, fps)

@@ -15,7 +15,17 @@ def paint_corners(painter: QPainter, bounds: QRectF) -> None:
 
 
 class PlayfieldMask(QQuickPaintedItem):
+    _software_frame = None
+
+    def set_software_frame(self, image):
+        # Qt Quick 的纯软件后端不会显示 VideoOutput 的纹理。
+        self._software_frame = image
+        self.update()
+
     def paint(self, painter):
+        if self._software_frame is not None:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(self.boundingRect(), self._software_frame)
         paint_corners(painter, self.boundingRect())
 
 

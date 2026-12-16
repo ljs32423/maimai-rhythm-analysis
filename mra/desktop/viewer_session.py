@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -34,19 +35,26 @@ def _launch(home: Path) -> subprocess.Popen:
 class ViewerSession:
     """持有本次启动的 Unity 进程、控制连接和已加载素材。"""
 
-    def __init__(self, abort: threading.Event, notify: Callable[[str], None] = print):
+    def __init__(self, abort: threading.Event, notify: Callable[[str], None] = print,
+                 warn: Callable[[str], None] = print):
         self._abort = abort
         self._notify = notify
+        self._warn = warn
         self._process: subprocess.Popen | None = None
         self._hwnd = 0
         self._clock = ViewerClock(0)
+        self._next_sample = 0.
+        self._drift = None
         self._rate = 1.
         self._ws = None
         self._loaded: dict | None = None
         self._setting: dict | None = None
         self._paused = False
         self._volume = 1.0
-        self._keys = True
+        self._native_keys = False
+        self._mix_dir = None
+        self._track_key = self._samples = None
+        self._mix_key = self._mix_file = None
 
     def _check_abort(self) -> None:
         if self._abort.is_set():
@@ -74,6 +82,7 @@ class ViewerSession:
             )
         self._check_abort()
         self._process = _launch(home)
+        self._sfx = home / "SFX"
         try:
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
@@ -113,15 +122,75 @@ class ViewerSession:
             return
         level = 0.0 if muted else self._volume
         mix = {
-            name: level * weight if self._keys else 0.0
+            name: level * weight if self._native_keys else 0.0
             for name, weight in self._setting["VolumeSetting"].items()
         }
         mix["Track"] = level
         self._request(0, 200, {**self._setting, "VolumeSetting": mix})
 
-    def keep_alive(self) -> None:
+    def keep_alive(self, *, calibrate: bool = False) -> ViewerClock | None:
         # 长时间不操作也要读取心跳并应答 Ping，否则再按暂停时控制连接已断开。
         self._request(6, 200)
+        # 视频录制本身逐帧读取时间戳，无需额外截取时码。
+        if not calibrate or self._paused or not self._clock.rate:
+            return None
+        now = time.perf_counter()
+        if now < self._next_sample:
+            return None
+        # v6 的 Timeline 一直为 0。只在后台低频读取本进程的时码，取样开始
+        # 时刻对应 Unity 已提交的画面，不能把 PrintWindow 等待时间算进偏移。
+        self._next_sample = now + 4.
+        previous, self._drift = self._drift, None
+        stamp = self._read_clock_ms()
+        if stamp is None or time.perf_counter() - now > .06:
+            return None
+        delta = stamp - self._clock.at(now)
+        # 忽略一帧内的波动。明显的偏差必须在下一次心跳得到确认，
+        # 避免单张旧帧、特效遮挡或数字误读拉偏整首歌。
+        if not 16 * self._rate < abs(delta) <= 500 * self._rate:
+            return None
+        if previous is None or abs(delta - previous) > 20 * self._rate:
+            self._drift = delta
+            self._next_sample = now + .25
+            return None
+        self._clock = ViewerClock(self._clock.at(now), now, self._rate, (previous + delta) / 2)
+        return self._clock
+
+    def _start_clock(self, now: float) -> None:
+        self._clock = self._clock.play(now, self._rate)
+        self._next_sample = now + .2
+        self._drift = None
+
+    def _mixed_track(self, folder: Path, difficulty: int, rate: float) -> Path:
+        """复用当前曲目的采样和混音。定位、暂停、调音量和音符流速均无需重新混音。"""
+        from .. import movie_audio
+        from ..simai_parser import parse_maidata
+
+        track = folder / "track.mp3"
+        chart = folder / "maidata.txt"
+        stat = track.stat()
+        source = (track, stat.st_size, stat.st_mtime_ns)
+        stat = chart.stat()
+        key = (source, stat.st_size, stat.st_mtime_ns, difficulty, rate)
+        if key == self._mix_key and self._mix_file.is_file():
+            return self._mix_file
+        if self._mix_dir is None:
+            self._mix_dir = tempfile.TemporaryDirectory(prefix="mra-preview-", ignore_cleanup_errors=True)
+        # BASS 在加载下一首前仍持有旧文件。只轮换两个文件，不覆盖正在使用的音轨。
+        directory = Path(self._mix_dir.name)
+        output = directory / "a.wav"
+        if self._mix_file == output:
+            output = directory / "b.wav"
+        if source != self._track_key:
+            self._samples = self._track_key = None
+            self._samples = movie_audio._decode_track(track)
+            self._track_key = source
+        self._check_abort()
+        song = parse_maidata(chart)
+        movie_audio.preview_audio(self._samples, song.charts[difficulty].notes,
+                                  song.first_offset, self._sfx, output, rate)
+        self._mix_key, self._mix_file = key, output
+        return output
 
     def play(self, folder: Path, difficulty: int, position_ms: float, rate: float,
              speed: float, volume: float, keys: bool, paused: bool) -> ViewerClock:
@@ -134,7 +203,22 @@ class ViewerSession:
         setting["ViewSetting"].update(TapSpeed=speed, TouchSpeed=speed)
         play.update(Mode=0, StartAt=max(0.0, position_ms) / 1000.0, Speed=rate)
         self._setting = setting
-        self._volume, self._keys = volume, keys
+        self._volume = volume
+        self._native_keys = False
+        # v6 逐帧检查播放位置后才触发键音，会额外经过一轮输出缓冲。
+        # 同轨播放让原曲和键音共用采样时钟，同时关闭原生键音，避免双响。
+        if keys:
+            try:
+                load["TrackPath"] = str(self._mixed_track(folder, difficulty, rate))
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                self._native_keys = True
+                self._warn(f"无法预混键音，已切回 MajdataViewX 实时键音：{exc}")
+        if not self._native_keys:
+            # v6 将一个 60 Hz 帧加在原曲秒数上。随倍速换算，避免慢放时
+            # 这帧补偿在 0.25× 下变成 66.7 ms。原生键音回退保留上游时序。
+            setting["ViewSetting"]["GlobalAudioOffset"] = (rate - 1.) / 60
         # 暂停定位也要先 Play 才有谱面画面，须在 Play 前把音轨和按键音都静音。
         self._configure(muted=paused)
         if self._loaded != load:
@@ -150,7 +234,7 @@ class ViewerSession:
             self._request(3, 204)
             self._paused = True
         else:
-            self._clock = self._clock.play(anchor, rate)
+            self._start_clock(anchor)
         return self._clock
 
     def _read_clock_ms(self) -> float | None:
@@ -181,7 +265,7 @@ class ViewerSession:
     def _resume(self) -> None:
         self._request(4, 202)
         self._paused = False
-        self._clock = self._clock.play(time.perf_counter(), self._rate)
+        self._start_clock(time.perf_counter())
 
     def resume(self) -> ViewerClock:
         if self._paused:
@@ -189,22 +273,18 @@ class ViewerSession:
             self._resume()
         return self._clock
 
-    def audio(self, volume: float, keys: bool,
+    def audio(self, volume: float,
               on_pause: Callable[[ViewerClock], None] | None = None) -> ViewerClock | None:
         """只有音轨被临时暂停时才需要更新节奏条的时钟。"""
-        change_track = self._volume != volume
-        if not change_track and self._keys == keys:
+        if self._volume == volume:
             return None
-        self._volume, self._keys = volume, keys
+        self._volume = volume
         if self._setting is None or self._paused:
             return None
-        # v6 只在播放或恢复时应用 Track 音量，键音设置则立即生效。
-        if change_track:
-            self._pause(muted=False, on_pause=on_pause)
-            self._resume()
-            return self._clock
-        self._configure(muted=False)
-        return None
+        # v6 只在播放或恢复时应用 Track 音量。
+        self._pause(muted=False, on_pause=on_pause)
+        self._resume()
+        return self._clock
 
     def stop(self) -> None:
         if self._setting is not None:
@@ -231,3 +311,8 @@ class ViewerSession:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=2)
+        self._track_key = self._samples = None
+        self._mix_key = self._mix_file = None
+        if self._mix_dir is not None:
+            self._mix_dir.cleanup()
+            self._mix_dir = None

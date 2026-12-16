@@ -15,6 +15,7 @@ GlassPopup {
     font.pixelSize: 14
 
     required property bool glassSupported
+    signal showMovieSettings()
     property string revision
     property string error
     property string notice
@@ -93,7 +94,15 @@ GlassPopup {
 
     contentItem: ColumnLayout {
         spacing: 16
-        Caption { text: "运行设置"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
+        RowLayout {
+            Caption { text: "运行设置"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                objectName: "openMovieSettings"
+                glyph: "download"; text: "导出设置"
+                onClicked: panel.showMovieSettings()
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 7
@@ -123,7 +132,7 @@ GlassPopup {
             rowSpacing: 8
             columnSpacing: 14
             Caption { text: "视频编码器" }
-            Caption { text: "画质" }
+            Caption { text: "默认画质" }
             Choice {
                 id: encoder
                 Layout.preferredWidth: 310
@@ -139,9 +148,9 @@ GlassPopup {
             columns: 3
             rowSpacing: 8
             columnSpacing: 14
-            Caption { text: "录制宽度  /  px" }
-            Caption { text: "录制高度  /  px" }
-            Caption { text: "录制帧率  /  fps" }
+            Caption { text: "预览宽度  /  px" }
+            Caption { text: "预览高度  /  px" }
+            Caption { text: "预览帧率  /  fps" }
             Field { id: widthField; Accessible.name: "宽度" }
             Field { id: heightField; Accessible.name: "高度" }
             Field { id: fpsField; Accessible.name: "帧率" }
@@ -161,7 +170,7 @@ GlassPopup {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "桌面直录固定为 1080p、60 fps。上方宽高和帧率仅用于独立预览视频。"
+                text: panel.probing ? "正在试编码，请稍候…" : panel.probeResult || "上方宽高和帧率仅用于独立预览视频。节奏解析视频请在右上角「导出设置」中调整。"
             }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.line }

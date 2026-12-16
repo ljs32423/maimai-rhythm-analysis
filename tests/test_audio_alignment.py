@@ -4,9 +4,13 @@
 保证可复现且无需真实歌曲素材；默认难度用例通过 mock 替换文件发现与对齐流程，
 只检查 CLI 传入的难度编号。"""
 
-import unittest
-from unittest import mock
+import shutil
+import subprocess
 import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -40,6 +44,45 @@ class AudioAlignmentTests(unittest.TestCase):
         offset, confidence = estimate_track_offset(video, track, sr)
         self.assertAlmostEqual(offset, expected_offset, delta=0.025)
         self.assertGreater(confidence, 0.5)
+
+    def test_extraction_uses_resolved_ffmpeg_without_system_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "随附工具" / "ffmpeg.exe"
+            binary.parent.mkdir()
+            binary.touch()
+            with mock.patch.dict("os.environ", {"PATH": "", "MRA_FFMPEG": str(binary)}), \
+                 mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                     [], 0, stdout=bytes(4))) as run:
+                audio, _ = align_audio.extract_audio_mono("track.mp3")
+            self.assertEqual(Path(run.call_args.args[0][0]), binary.resolve())
+            self.assertEqual(len(audio), 2)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "需要 FFmpeg 生成带时间戳的预览视频")
+    def test_extraction_keeps_audio_stream_delay_on_video_timeline(self):
+        # 音频流本身没有前导静音，只有容器里的时间戳将首音放在 312 ms。
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.mp4"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=s=32x32:d=2",
+                "-itsoffset", "0.312", "-f", "lavfi", "-i", "sine=duration=1",
+                "-c:v", "mpeg4", "-c:a", "aac", preview,
+            ], check=True)
+            audio, sr = align_audio.extract_audio_mono(preview)
+        self.assertIsNotNone(audio)
+        first = np.flatnonzero(np.abs(audio) > 0.03)[0] / sr
+        self.assertAlmostEqual(first, 0.312, delta=0.003)
+
+    def test_first_onset_in_first_second_and_silent_preview(self):
+        sr = 22050
+        audio = np.zeros(2 * sr, dtype=np.float32)
+        self.assertIsNone(align_audio.detect_first_onset(audio, sr))
+        audio[int(0.3 * sr):] = 0.4
+        self.assertAlmostEqual(
+            align_audio.detect_first_onset(audio, sr), 0.3, delta=0.003,
+        )
+        audio[:] = 0.4
+        self.assertEqual(align_audio.detect_first_onset(audio, sr), 0.0)
 
     def test_default_cli_prefers_master_and_remaster_when_available(self):
         """CLI 未给 -diff 时只对可用的 MASTER(5) 与 Re:MASTER(6) 调用 align_song，成功退出码为 0。"""

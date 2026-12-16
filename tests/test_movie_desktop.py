@@ -15,9 +15,13 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 
 from mra.desktop.__main__ import create_window
+from mra.desktop.preferences import Preferences
 from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
 from mra.difficulty import movie_cover_paths, movie_path
+from mra.export_movie import export_covers
+from mra.movie_settings import MovieSettings
+from mra.strip_sizing import export_height
 from mra.web_jobs import AnalysisJob
 
 
@@ -124,13 +128,83 @@ class MovieDesktopTests(unittest.TestCase):
         self.viewer.close.assert_not_called()
         self.submit.assert_not_called()
 
-    def test_cover_button_and_fullscreen_fit_minimum_window(self):
+    def test_movie_settings_round_trip_and_reach_single_recording(self):
+        self.win.resize(self.win.minimumWidth(), self.win.minimumHeight())
+        player = self.win.findChild(QQuickItem, "player")
+        player.setProperty("zoom", 1.25)
+        self.win.findChild(QQuickItem, "sourceButton").clicked.emit()
+        self.click("导出设置", self.win.findChild(QObject, "playbackOptions"))
+        panel = self.win.findChild(QObject, "movieSettingsDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertTrue(self.win.property("blocked"))
+
+        def field(name):
+            return panel.findChild(QQuickItem, "movie" + name)
+
+        self.assertEqual(field("Fps").property("text"), "60")
+        field("Resolution").setProperty("currentIndex", 5)
+        field("Width").setProperty("text", "1601")
+        field("Height").setProperty("text", "900")
+        field("Fps").setProperty("text", "30")
+        field("Quality").setProperty("currentIndex", 3)
+        field("StripMode").setProperty("currentIndex", 1)
+        field("StripHeight").setProperty("text", "120")
+        field("KeyVolume").setProperty("text", "0")
+        field("KeyVolume").textEdited.emit()
+        self.win.grabWindow()
+        self.assertLess(panel.property("height"), self.win.height())
+        self.assertEqual(field("KeySlider").property("value"), 0.)
+        self.click("保存设置", panel)
+        self.assertIn("偶数", panel.property("error"))
+        self.assertEqual(self.ws.preferences.movie_settings, MovieSettings())
+        field("Width").setProperty("text", "1600")
+        self.click("保存设置", panel)
+        self.assertFalse(panel.property("visible"), panel.property("error"))
+        expected = MovieSettings(1600, 900, 30, "maximum", 120, 0)
+        self.assertEqual(Preferences(self.root).movie_settings, expected)
+        self.assertEqual(Preferences(self.output).movie_settings, MovieSettings())
+        self.assertEqual(player.property("zoom"), 1.25)
+        self.export.clicked.emit()
+        self.choose(self.output)
+        self.wait_for(lambda: self.submit.called)
+        self.assertEqual(self.submit.call_args.kwargs["settings"], expected)
+        self.assertEqual(self.ws.job["stripHeight"], 120)
+        self.assertEqual(self.ws.job["fps"], 30)
+        self.assertEqual(self.ws.job["videoSize"], "1600 × 900")
+        self.assertEqual(self.ws.job["keyVolume"], 0)
+
+    def test_movie_settings_cancel_and_restore_from_runtime_and_batch(self):
+        self.win.home(False)
+        self.win.findChild(QQuickItem, "openSettings").clicked.emit()
+        settings = self.win.findChild(QObject, "settingsDialog")
+        self.click("导出设置", settings)
+        panel = self.win.findChild(QObject, "movieSettingsDialog")
+        panel.findChild(QQuickItem, "movieResolution").setProperty("currentIndex", 2)
+        panel.findChild(QQuickItem, "movieFps").setProperty("text", "90")
+        self.click("保存设置", panel)
+        self.assertEqual(self.ws.preferences.movie_settings, MovieSettings(1920, 1080, 90))
+        settings.close()
+        self.ws.batch.selectMode(True)
+        queue = self.win.findChild(QObject, "batchDialog")
+        queue.open()
+        self.click("导出设置", queue)
+        self.assertEqual(panel.findChild(QQuickItem, "movieFps").property("text"), "90")
+        self.click("恢复默认", panel)
+        self.click("取消", panel)
+        self.assertEqual(self.ws.preferences.movie_settings.fps, 90)
+        self.click("导出设置", queue)
+        self.click("恢复默认", panel)
+        self.click("保存设置", panel)
+        self.assertEqual(self.ws.preferences.movie_settings, MovieSettings())
+        self.assertTrue(queue.property("visible"))
+
+    def test_player_toolbar_without_cover_button_fits_minimum_window(self):
         self.win.resize(self.win.minimumWidth(), self.win.minimumHeight())
         self.win.grabWindow()
         row = self.export.parentItem()
         buttons = [item for item in row.childItems() if item.isVisible() and hasattr(item, "clicked")]
-        self.assertIn(self.win.findChild(QQuickItem, "exportCovers"), buttons)
-        self.assertTrue(any(item.property("glyph") == "expand" for item in buttons))
+        self.assertIsNone(self.win.findChild(QQuickItem, "exportCovers"))
+        self.assertEqual([item.property("glyph") for item in buttons], ["grid", "download", "settings", "expand"])
         edge = 0
         for item in sorted(buttons, key=lambda button: button.x()):
             self.assertGreaterEqual(item.x(), edge)
@@ -138,12 +212,10 @@ class MovieDesktopTests(unittest.TestCase):
             edge = item.x() + item.width()
         self.assertLessEqual(edge, row.width() + 1)
 
-    def test_cover_button_exports_without_stopping_preview_or_overwriting_video(self):
+    def test_cover_export_keeps_preview_and_existing_video(self):
         video = movie_path(self.folder, 5, self.ws.song["title"], self.output)
         video.write_bytes(b"my movie")
-        action = self.win.findChild(QQuickItem, "exportCovers")
-        self.assertTrue(action.isEnabled())
-        action.clicked.emit()
+        self.win.findChild(QQuickItem, "player").exportCovers.emit()
         self.choose(self.output)
         panel = self.win.findChild(QObject, "coverExportDialog")
         self.wait_for(lambda: self.ws.coverJob["status"] != "running")
@@ -163,6 +235,35 @@ class MovieDesktopTests(unittest.TestCase):
             self.click("打开目录", panel)
             self.assertEqual([Path(c.args[0].toLocalFile()) for c in launch.call_args_list],
                              [expected["16x9"], self.output])
+
+    def test_picker_exports_both_jpegs_and_can_be_reopened_from_the_result(self):
+        self.win.resize(self.win.minimumWidth(), self.win.minimumHeight())
+        self.win.findChild(QQuickItem, "sourceButton").clicked.emit()
+        self.click("封面选段", self.win.findChild(QObject, "playbackOptions"))
+        panel = self.win.findChild(QObject, "coverPicker")
+        self.wait_for(lambda: panel.property("opened"))
+        self.win.grabWindow()
+        self.assertLess(panel.property("width"), self.win.width())
+        self.assertLess(panel.property("height"), self.win.height())
+        self.assertFalse(panel.property("manual"))
+        self.click("下一个点", panel)
+        self.assertIsNone(self.ws.coverStart)
+        self.click("保存并导出封面", panel)
+        self.assertEqual(self.ws.coverStart, .5)
+        self.choose(self.output)
+        self.wait_for(lambda: self.ws.coverJob["status"] != "running")
+        self.assertEqual(self.ws.coverJob["status"], "completed", self.ws.coverJob)
+        reference = export_covers(self.folder, 5, self.root / "reference", cover_start_seconds=.5)
+        for ratio, path in reference.items():
+            self.assertEqual(Path(self.ws.coverJob["coverPaths"][ratio]).read_bytes(), path.read_bytes())
+        self.click("封面选段", self.win.findChild(QObject, "coverExportDialog"))
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertTrue(panel.property("manual"))
+        self.assertEqual(panel.property("point")["index"], 1)
+        self.click("自动选取", panel)
+        self.click("保存选段", panel)
+        self.assertIsNone(self.ws.coverStart)
+        self.submit.assert_not_called()
 
     def test_select_multiple_difficulties_and_resume_preview_only_after_queue(self):
         batch = self.ws.batch
@@ -246,8 +347,9 @@ class MovieDesktopTests(unittest.TestCase):
         self.export.clicked.emit()
         self.assertIsNone(self.picker)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.25)
-        self.assertEqual(self.ws.job["stripHeight"], 203)
+                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.25,
+                                            screen_name=self.win.screen().name(), cover_start_seconds=None)
+        self.assertEqual(self.ws.job["stripHeight"], export_height(self.win.screen().size().height(), 1.25))
         video = movie_path(self.folder, 5, self.ws.song["title"], output_dir=self.output)
         video.write_bytes(b"mp4")
         self.job.movie_path = str(video)
@@ -283,7 +385,8 @@ class MovieDesktopTests(unittest.TestCase):
         self.click("覆盖并导出", self.confirm)
         self.wait_for(lambda: self.submit.called)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=video.name, keep_both=False, strip_zoom=1.)
+                                            output_name=video.name, keep_both=False, strip_zoom=1.,
+                                            screen_name=self.win.screen().name(), cover_start_seconds=None)
         self.assertEqual(video.read_bytes(), b"old")
 
     def test_existing_cover_alone_requests_confirmation_and_previews_use_numbered_files(self):
@@ -317,6 +420,12 @@ class MovieDesktopTests(unittest.TestCase):
                 self.assertEqual(QUrl(self.ws.job["coverUrls"][key]).toLocalFile(), path.as_posix())
                 preview = previews["coverPreview" + key]
                 self.assertTrue(preview.isVisible())
+                # 缩略图异步解码。等到图片有了实际尺寸再模拟删除，避免 Windows 仍占用 JPG。
+                thumbnail = next(item for item in preview.property("contentItem").childItems()
+                                 if item.property("source") is not None)
+                self.wait_for(lambda: thumbnail.implicitHeight() > 0)
+                self.assertAlmostEqual(thumbnail.implicitWidth() / thumbnail.implicitHeight(),
+                                       16 / 9 if key == "16x9" else 4 / 3, delta=.01)
                 preview.clicked.emit()
                 launch.assert_called_with(QUrl.fromLocalFile(str(path)))
             paths["4x3"].unlink()
@@ -331,7 +440,8 @@ class MovieDesktopTests(unittest.TestCase):
         self.click("保留两份", self.confirm)
         self.wait_for(lambda: self.submit.called)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=video.name, keep_both=True, strip_zoom=1.)
+                                            output_name=video.name, keep_both=True, strip_zoom=1.,
+                                            screen_name=self.win.screen().name(), cover_start_seconds=None)
         self.assertEqual(video.read_bytes(), b"old")
 
     def test_release_is_nonblocking_and_can_be_cancelled_before_submit(self):
@@ -360,7 +470,8 @@ class MovieDesktopTests(unittest.TestCase):
         self.choose(other)
         self.wait_for(lambda: self.ws.job["status"] == "running")
         self.submit.assert_called_with(self.folder, 5, movie=True, output_dir=other,
-                                       output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.)
+                                       output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.,
+                                       screen_name=self.win.screen().name(), cover_start_seconds=None)
         self.click("停止导出")
         self.wait_for(lambda: self.cancel.called)
         self.cancel.assert_called_once_with(self.job.id)
@@ -369,15 +480,19 @@ class MovieDesktopTests(unittest.TestCase):
         self.assertFalse(self.ws.exporting)
 
     def test_changing_difficulty_does_not_redirect_movie_or_restart_viewer(self):
+        self.assertTrue(self.ws.setCoverStart(0))
         self.export.clicked.emit()
         self.choose(self.output)
+        self.assertFalse(self.ws.setCoverStart(2))
         self.click("在后台继续")
         self.ws.select(self.folder.name, 4)
         self.wait_for(lambda: not self.ws.loading and self.ws.job["status"] == "running")
         self.assertEqual(self.ws.job["difficultyName"], "MASTER")
+        self.assertIsNone(self.ws.coverStart)
         self.assertFalse(self.ws.live.ready)
         self.submit.assert_called_once_with(self.folder, 5, movie=True, output_dir=self.output,
-                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.)
+                                            output_name=self.ws.job["outputName"], keep_both=True, strip_zoom=1.,
+                                            screen_name=self.win.screen().name(), cover_start_seconds=0.)
         self.job.status = "failed"
         self.job.error = "录制失败"
         self.wait_for(lambda: self.ws.live.ready)

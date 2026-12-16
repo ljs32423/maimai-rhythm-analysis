@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .difficulty import difficulty_output_dir, movie_cover_paths
+from .movie_settings import MovieSettings
 
 
 def _now() -> str:
@@ -62,6 +64,9 @@ class AnalysisJob:
     output_name: str | None = None
     keep_both: bool = False
     strip_zoom: float = 1.
+    screen_name: str = ""
+    cover_start_seconds: float | None = None
+    settings: MovieSettings = MovieSettings()
 
     def to_dict(self) -> dict:
         """生成 HTTP/SSE 数据；复制可变容器，并仅返回最近 500 条日志。"""
@@ -107,12 +112,18 @@ class JobManager:
     def submit(self, song_dir: Path, difficulty: int, force: bool = False,
                *, charts_only: bool = False, movie: bool = False,
                output_dir: Path | None = None, output_name: str | None = None,
-               keep_both: bool = False, strip_zoom: float = 1.) -> AnalysisJob:
+               keep_both: bool = False, strip_zoom: float = 1., screen_name: str = "",
+               cover_start_seconds: float | None = None, settings: MovieSettings = MovieSettings()) -> AnalysisJob:
         """立即返回新任务；后台按提交顺序处理指定歌曲、难度和强制重建选项。"""
         if charts_only and movie:
             raise ValueError("不能同时请求仅节奏图和视频成片")
-        if (output_dir is not None or output_name is not None or keep_both or strip_zoom != 1) and not movie:
-            raise ValueError("只有视频导出可以指定保存目录")
+        if not isinstance(settings, MovieSettings):
+            raise ValueError("视频导出设置无效")
+        if not movie and (output_dir is not None or output_name is not None or keep_both or strip_zoom != 1
+                          or screen_name or cover_start_seconds is not None or settings != MovieSettings()):
+            raise ValueError("只有视频导出可以指定保存目录和录制、封面选项")
+        if cover_start_seconds is not None and not math.isfinite(cover_start_seconds):
+            raise ValueError("封面起点必须是有限的谱面秒数")
         job = AnalysisJob(
             id=uuid.uuid4().hex,
             song_dir=song_dir.resolve(),
@@ -124,6 +135,9 @@ class JobManager:
             output_name=output_name,
             keep_both=keep_both,
             strip_zoom=strip_zoom,
+            screen_name=screen_name,
+            cover_start_seconds=cover_start_seconds,
+            settings=settings,
         )
         with self._lock:
             if self._shutdown:
@@ -269,6 +283,16 @@ class JobManager:
             command += ["--output-name", job.output_name]
         if job.strip_zoom != 1:
             command += ["--strip-zoom", str(job.strip_zoom)]
+        if job.screen_name:
+            command += ["--screen-name", job.screen_name]
+        if job.movie:
+            defaults = MovieSettings()
+            for name in ("width", "height", "fps", "quality", "strip_height", "key_volume"):
+                value = getattr(job.settings, name)
+                if value != getattr(defaults, name):
+                    command += ["--" + name.replace("_", "-"), str(value)]
+        if job.cover_start_seconds is not None:
+            command += ["--cover-start-seconds", str(job.cover_start_seconds)]
         if job.keep_both:
             command.append("--keep-both")
         if job.force:

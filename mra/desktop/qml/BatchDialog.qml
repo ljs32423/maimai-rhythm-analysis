@@ -12,6 +12,7 @@ GlassPopup {
     padding: 24
     modal: true; focus: true
     signal chooseFolder()
+    signal showMovieSettings()
     property bool skipExisting: true
     readonly property bool selecting: batchExport.mode === "selecting"
     readonly property bool running: batchExport.running
@@ -180,11 +181,21 @@ GlassPopup {
         }
         Ink {
             Layout.fillWidth: true; color: panel.muted; elide: Text.ElideMiddle
-            text: panel.selecting ? "按当前轨道比例导出 1080p 60 fps 视频和两张封面（16:9、4:3）。录制期间暂停实时预览。"
+            readonly property var options: prefs.movieSettings
+            text: panel.selecting ? (options.width ? options.width + " × " + options.height : "屏幕原分辨率")
+                    + "   ·   " + options.fps + " fps   ·   节奏条 "
+                    + (options.strip_height ? options.strip_height + " px" : "跟随播放")
+                    + "   ·   键音 " + options.key_volume + "%   ·   两张封面"
                 : "导出到 " + (panel.stats.outputDir || "")
         }
         RowLayout {
             spacing: 10
+            ActionButton {
+                objectName: "batchMovieSettings"
+                visible: panel.selecting
+                glyph: "settings"; text: "导出设置"
+                onClicked: panel.showMovieSettings()
+            }
             ActionButton {
                 visible: panel.running
                 text: "停止队列"; enabled: !panel.stats.stopping

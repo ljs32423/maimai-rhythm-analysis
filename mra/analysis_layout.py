@@ -45,13 +45,14 @@ def analysis_layout(width: float, height: float, strip_height: float) -> Analysi
 
 def chart_details(folder: Path, content: str, song, difficulty: int) -> dict:
     chart = song.charts[difficulty]
+    kind = chart_type(folder, content)
     tempos = [value for _, value in chart.bpm_timeline] or [song.bpm]
     low, high = min(tempos), max(tempos)
     duration = int(max(n.time_sec + n.duration_sec for n in chart.notes))
     return {
         "title": song.title or folder.name, "artist": song.artist,
-        "chartType": chart_type(folder, content), "designer": chart.designer,
-        "difficulty": difficulty, "level": chart.level, "difficultyName": difficulty_name(difficulty),
+        "chartType": kind, "designer": chart.designer,
+        "difficulty": difficulty, "level": chart.level, "difficultyName": difficulty_name(difficulty, kind, song.charts),
         "bpmRange": f"{low:g}" if math.isclose(low, high) else f"{low:g} – {high:g}",
         "chartDuration": f"{duration // 60}:{duration % 60:02d}",
         "genre": song.genre, "version": song.version,

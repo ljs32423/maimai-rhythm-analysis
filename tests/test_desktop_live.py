@@ -63,6 +63,7 @@ class DesktopLiveTests(unittest.TestCase):
         self.session.resume.return_value = ViewerClock(0)
         self.session.pause.return_value = ViewerClock(0)
         self.session.audio.return_value = None
+        self.session.keep_alive.return_value = None
 
         self.ws = Workspace(root)
         self.ws.catalog.cache_path = root / "cache.json"
@@ -255,7 +256,8 @@ class DesktopLiveTests(unittest.TestCase):
         strip = self.win.findChild(QQuickItem, "strip")
         handle = self.win.findChild(QQuickItem, "stripResize")
         self.assertEqual(strip.height(), 146)
-        self.assertFalse(strip.speedLimited)
+        initial_scale = strip._readout.layout.scale_x
+        self.assertEqual(strip._readout.layout.zoom, 1.)
         point = handle.mapToScene(QPointF(600, 3)).toPoint()
         end = point - QPointF(0, 36).toPoint()
         QTest.mousePress(self.win, Qt.LeftButton, Qt.NoModifier, point)
@@ -266,18 +268,21 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertTrue(self.win.findChild(QQuickItem, "stripHeightPanel").isVisible())
         self.assertEqual(self.win.findChild(QQuickItem, "stripHeightQuickInput").property("text"), "182")
         self.assertEqual(self.win.findChild(QQuickItem, "stripHeightInput").property("text"), "182")
-        self.assertTrue(strip.speedLimited)
+        self.assertAlmostEqual(strip._readout.layout.scale_x, initial_scale * 182 / 146)
         self.assertAlmostEqual(self.ws.preferences.initialPlayback["zoom"], 182 / 146)
         self.assertEqual(self.viewport.height() + strip.height(), 810)
         QTest.mouseDClick(self.win, Qt.LeftButton, Qt.NoModifier,
                           handle.mapToScene(QPointF(600, 3)).toPoint())
         self.assertEqual(self.player.property("zoom"), 1.)
         self.assertEqual(strip.height(), 146)
-        self.assertFalse(strip.speedLimited)
+        self.assertAlmostEqual(strip._readout.layout.scale_x, initial_scale)
         self.session.play.assert_not_called()
-        self.player.setProperty("rate", 2.)
-        self.assertEqual(strip.playbackRate, 2.)
-        self.assertTrue(strip.speedLimited)
+        layout = strip._readout.layout
+        for rate in (2., .25, 1.5, 1.):
+            self.player.setProperty("rate", rate)
+            self.assertEqual(self.player.property("rate"), rate)
+            self.assertIs(strip._readout.layout, layout)
+            self.assertAlmostEqual(layout.scale_x, initial_scale)
         self.assertEqual(strip.height(), 146)
         self.assertEqual(self.player.property("clockMs"), 750)
         self.assertEqual(strip.positionMs, 500)
@@ -418,6 +423,59 @@ class DesktopLiveTests(unittest.TestCase):
             panel.close()
             save.assert_not_called()
         self.assertFalse(self.win.property("blocked"))
+
+    def test_library_filters_sort_and_direct_chart_selection(self):
+        self.win.resize(1040, 660)
+        grid = self.win.findChild(QQuickItem, "library")
+        header = grid.property("headerItem")
+        lib = self.ws.library
+        charts = [dict(id=4, name="EXPERT", level="11"), dict(id=5, name="MASTER", level="13+")]
+        rows = [dict(id=str(i), version="maimai", version_id=0) for i in range(125)]
+        rows.extend(dict(id=key, bpm=bpm, version="PRiSM", version_id=23, genre="maimai",
+                         chart_type="DX", difficulties=charts) for key, bpm in
+                    [("slow", 100), (self.folder.name, 120)])
+        lib.replace(rows)
+        self.wait_for(lambda: grid.property("count") == len(rows))
+        self.assertIsNone(header.findChild(QQuickItem, "quickVersion"))
+        header.findChild(QQuickItem, "filterSongs").clicked.emit()
+        panel = self.win.findChild(QObject, "libraryFilters")
+        self.wait_for(lambda: panel.property("opened"))
+        version = panel.findChild(QQuickItem, "filterVersion")
+        version.setProperty("currentIndex", version.find("PRiSM", Qt.MatchFlag.MatchExactly))
+        panel.findChild(QQuickItem, "filterDifficulty").setProperty("currentIndex", 5)
+        panel.findChild(QQuickItem, "applyFilters").clicked.emit()
+        self.assertEqual(lib.filters, {"version": "PRiSM", "difficulty": 5})
+        self.assertEqual(lib.rowCount(), 2)
+        self.assertEqual(lib.matchedDifficulty(self.folder.name), 5)
+        sort = header.findChild(QQuickItem, "sortField")
+        sort.activated.emit(sort.find("BPM", Qt.MatchFlag.MatchExactly))
+        self.assertEqual(lib.keyAt(0), self.folder.name)
+        direction = header.findChild(QQuickItem, "sortDirection")
+        direction.clicked.emit()
+        self.assertEqual(lib.keyAt(0), "slow")
+        header.findChild(QQuickItem, "resetFilters").clicked.emit()
+        self.assertEqual(lib.filters, {})
+        self.assertEqual(lib.rowCount(), len(rows))
+        self.assertEqual(lib.sort_key, "bpm")
+        direction.clicked.emit()
+
+        def expert_badge(item):
+            if item.objectName() == "difficultyBadge4":
+                return item
+            for child in item.childItems():
+                if badge := expert_badge(child):
+                    return badge
+
+        def first_expert():
+            return next((expert_badge(item) for item in grid.property("contentItem").childItems()
+                         if item.property("songKey") == self.folder.name and item.isVisible()), None)
+
+        self.wait_for(first_expert)
+        badge = first_expert()
+        point = badge.mapToScene(QPointF(badge.width() / 2, badge.height() / 2))
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, point.toPoint())
+        self.wait_for(lambda: not self.ws.loading and bool(self.ws.song))
+        self.assertEqual(self.ws.song["difficulty"], 4)
 
     def test_all_seven_difficulties_fit_in_one_card_at_column_breakpoint(self):
         self.win.resize(1280, 660)
@@ -566,6 +624,50 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertFalse(self.ws.sweepInfo["canRedo"])
         self.assertFalse(self.ws.sweepInfo["canUndo"])
 
+    def test_left_click_selects_a_cover_point_and_cancel_preserves_the_saved_start(self):
+        self.win.resize(1250, 800)
+        self.load()
+        self.player.jump(1050)
+        self.player.setProperty("shift", 300.)
+        self.wait_for(lambda: not self.live.busy)
+        self.assertEqual(self.player.property("chartMs"), 500.)
+        strip = self.win.findChild(QQuickItem, "strip")
+        position = QPointF(round(strip.width() * .168), strip.height() * 23 / 60)
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, strip.mapToScene(position).toPoint())
+        panel = self.win.findChild(QObject, "coverPicker")
+        preview = self.win.findChild(QQuickItem, "coverStripPreview")
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertTrue(panel.property("manual"))
+        self.assertEqual(preview.selection["index"], 1)
+        self.assertFalse(self.viewport.isVisible())
+        self.assertTrue(self.win.property("blocked"))
+        QTest.keyClick(self.win, Qt.Key_Right)
+        self.assertEqual(preview.selection["index"], 2)
+        self.assertEqual(self.player.property("clockMs"), 1050)
+        self.click_item(self.win.findChild(QQuickItem, "coverHere"))
+        self.assertEqual(preview.selection["index"], 1)
+        save = next(item for item in panel.findChildren(QQuickItem)
+                    if item.property("text") == "保存选段" and hasattr(item, "clicked"))
+        self.click_item(save)
+        self.assertEqual(self.ws.coverStart, .5)
+        self.assertFalse(self.win.property("blocked"))
+        self.open_options()
+        self.click_item(self.win.findChild(QQuickItem, "chooseCover"))
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertEqual(preview.selection["index"], 1)
+        slider = self.win.findChild(QQuickItem, "coverPosition")
+        target = slider.mapToScene(QPointF(slider.width() - 2, slider.height() / 2))
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, target.toPoint())
+        self.assertEqual(preview.selection["index"], 3)
+        QTest.keyClick(self.win, Qt.Key_Right)
+        self.assertEqual(preview.selection["index"], 3)
+        QTest.keyClick(self.win, Qt.Key_Escape)
+        self.wait_for(lambda: not self.win.property("blocked"))
+        self.assertEqual(self.ws.coverStart, .5)
+        self.assertTrue(self.viewport.isVisible())
+        self.assertFalse(self.win.property("showingLibrary"))
+        self.assertFalse((self.folder / "outputs").exists())
+
     def test_right_click_marks_current_point_without_restarting_viewer(self):
         self.win.resize(1250, 800)
         self.load()
@@ -624,7 +726,9 @@ class DesktopLiveTests(unittest.TestCase):
         self.assertFalse(self.player.property("viewerKeys"))
         self.win.findChild(QQuickItem, "volume").setProperty("value", .5)
         self.wait_for(lambda: self.session.audio.called)
-        self.assertEqual(self.session.audio.call_args.args, (.5, False))
+        self.assertEqual(self.session.audio.call_args.args, (.5,))
+        self.assertEqual(self.session.play.call_args.args[2:5], (1200, .75, 6.5))
+        self.assertEqual(self.session.play.call_args.args[-2:], (False, True))
 
         self.ws.select(self.folder.name, 4)
         self.wait_for(lambda: not self.ws.loading and not self.live.busy)

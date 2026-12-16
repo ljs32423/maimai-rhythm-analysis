@@ -45,8 +45,13 @@ OUTPUTS_DIR = "outputs"
 MOVIE_COVER_SIZES = {"16x9": (1920, 1080), "4x3": (1440, 1080)}
 
 
-def difficulty_name(difficulty_id: int) -> str:
+def difficulty_name(difficulty_id: int, kind: str = "", slots=()) -> str:
     """返回难度编号的可读名称（如 5 → "MASTER"）"""
+    if kind == "宴":
+        # SimaiHub 用 5、6 两个槽位保存 BUDDY 左右谱，保留编号供播放器选轨。
+        if difficulty_id in (5, 6) and 5 in slots and 6 in slots:
+            return "左侧" if difficulty_id == 5 else "右侧"
+        return "宴谱"
     return DIFFICULTY_NAMES.get(difficulty_id, f"D{difficulty_id}")
 
 
@@ -78,7 +83,7 @@ def preview_video_path(song_dir: str | Path, difficulty_id: int, extension: str 
 
 def movie_path(song_dir: str | Path, difficulty: int, title: str,
                output_dir: str | Path | None = None, *, kind: str | None = None) -> Path:
-    """卡片、桌面确认和录制进程使用同一套标准/DX 及同名版本标识。"""
+    """卡片、桌面确认和录制进程使用同一套 SD/DX 及同名版本标识。"""
     from .song_library import chart_type, safe_folder_name
 
     folder = Path(song_dir)
@@ -88,19 +93,21 @@ def movie_path(song_dir: str | Path, difficulty: int, title: str,
         kind = chart_type(folder, content)
     title = title.strip() or folder.name
     # 同名目录由曲库整理和导入生成为「曲名 [DX] [原目录名]」或「曲名 [2]」。
-    base = re.sub(r"\s*\[(?:DX|标准)\]$", "", title, flags=re.I) or title
+    base = re.sub(r"\s*\[(?:DX|SD|标准)\]$", "", title, flags=re.I) or title
     prefix = safe_folder_name(base)
     suffix = folder.name[len(prefix):] if folder.name.casefold().startswith(prefix.casefold()) else ""
     versions = [v for v in re.findall(r"\[([^\[\]]+)\]", suffix)
-                if v.casefold() not in {"dx", "标准"}]
+                if v.casefold() not in {"dx", "sd", "标准", kind.casefold()}]
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", base)
     base = " ".join(base.split())[:70].strip(" .") or "未命名"
-    label = f"{base} [{kind}]"
+    tag = "SD" if kind == "标准" else kind
+    label = f"{base} [{tag}]"
     if versions:
         label += f" [{' '.join(versions)[:36]}]"
     label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", label)
     label = " ".join(label.split()).strip(" .")
-    name = f"【maimai节奏解析】{label} {difficulty_file_stem(difficulty)}.mp4"
+    stem = f"UTAGE_{difficulty}" if kind == "宴" else difficulty_file_stem(difficulty)
+    name = f"【maimai节奏解析】{label} {stem}.mp4"
     if output_dir is not None:
         return Path(output_dir) / name
     return difficulty_output_path(song_dir, difficulty, "movie", name)

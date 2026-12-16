@@ -9,12 +9,13 @@ from time import monotonic
 from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from ..analysis_layout import DIFFICULTY_COLORS, analysis_layout, chart_details
 from ..difficulty import (DIFFICULTY_NAMES, default_target_difficulties, difficulty_name,
                           find_preview_video, meter_file_path, movie_cover_paths, movie_path,
                           sweep_json_path, sweep_source_path)
+from ..movie_settings import MovieSettings
 from ..simai_parser import parse_maidata_content
 from ..song_library import PROJECT_ROOT
 from ..strip_sizing import export_height
@@ -45,10 +46,11 @@ def load_chart(root: Path, key: str, requested: int):
     has_track = track.is_file()
     video = None if has_track else find_preview_video(str(folder), difficulty)
     offset = _read_offset(folder, difficulty)[0] if video else song.first_offset
+    details = chart_details(folder, content, song, difficulty)
     info = {
-        **chart_details(folder, content, song, difficulty),
+        **details,
         "key": key, "cover": file_url(_cover_path(folder)),
-        "charts": [{"number": n, "name": difficulty_name(n), "level": c.level}
+        "charts": [{"number": n, "name": difficulty_name(n, details["chartType"], charts), "level": c.level}
                    for n, c in sorted(charts.items())],
         "track": file_url(track) if has_track else "",
         "video": file_url(folder / video) if video else "",
@@ -100,6 +102,7 @@ class Workspace(QObject):
     songChanged = Signal()
     jobChanged = Signal()
     coverJobChanged = Signal()
+    coverStartChanged = Signal()
     _coversReady = Signal(object, str)
     notice = Signal(str)
     importChanged = Signal()
@@ -114,13 +117,16 @@ class Workspace(QObject):
     sweepInfoChanged = Signal()
     sceneReady = Signal(object, object)
 
-    def __init__(self, root: Path, parent=None):
+    def __init__(self, root: Path, parent=None, *, recording=False):
         super().__init__(parent)
         self.root = root.resolve()
+        self._recording = recording
+        self.screen = QGuiApplication.primaryScreen()
         self.preferences = Preferences(self.root, self)
         self.preferences.warning.connect(self.notice)
         self.library = Library(self.root, self, preferences=self.preferences)
         self.live = LiveViewer(self.root, self)
+        self.live.warning.connect(self.notice)
         self.catalog = _SongCatalogIndex(self.root)
         self._cached_chart = lru_cache(maxsize=4)(_prepare_chart)
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="desktop")
@@ -148,6 +154,7 @@ class Workspace(QObject):
         self._importProgress.connect(self._set_import_status)
         self._importReady.connect(self._finish_import)
 
+    recording = Property(bool, lambda self: self._recording, constant=True)
     scanning = Property(bool, lambda self: self._scanning, notify=stateChanged)
     importing = Property(bool, lambda self: bool(self._import_status), notify=importChanged)
     importStatus = Property(str, lambda self: self._import_status, notify=importChanged)
@@ -162,6 +169,46 @@ class Workspace(QObject):
                          notify=jobChanged)
 
     difficultyColors = Property("QVariantList", lambda self: list(DIFFICULTY_COLORS), constant=True)
+
+    def set_screen(self, screen):
+        self.screen = screen
+
+    def recording_screen_name(self):
+        return self.screen.name() if self.screen else ""
+
+    @Slot(result="QVariantMap")
+    def exportScreen(self):
+        screen = self.screen or QGuiApplication.primaryScreen()
+        size, scale = screen.size(), screen.devicePixelRatio()
+        height = size.height()
+        return dict(width=round(size.width() * scale), height=round(height * scale), scale=scale,
+                    minimum=export_height(height, .5), maximum=export_height(height, 2.),
+                    strip=export_height(height, self.preferences.initialPlayback["zoom"]))
+
+    @Slot("QVariantMap", result=str)
+    def saveMovieSettings(self, data):
+        try:
+            # QML 的 Number() 可能通过 QVariantMap 传入双精度值，不能直接截断小数。
+            settings = MovieSettings(**{k: int(v) if isinstance(v, float) and v.is_integer() else v
+                                        for k, v in data.items()})
+            settings.zoom_for((self.screen or QGuiApplication.primaryScreen()).size().height(),
+                              self.preferences.initialPlayback["zoom"])
+            self.preferences.save_movie_settings(settings)
+        except (ValueError, OSError) as exc:
+            return str(exc)
+        except TypeError:
+            return "请检查导出参数"
+        return ""
+
+    def movie_options(self):
+        """每次开始单曲或队列时只读取一次设置，避免录制中途被修改。"""
+        settings = self.preferences.movie_settings
+        height = (self.screen or QGuiApplication.primaryScreen()).size().height()
+        zoom = settings.zoom_for(height, self.preferences.initialPlayback["zoom"])
+        options = dict(strip_zoom=zoom, screen_name=self.recording_screen_name())
+        if settings != MovieSettings():
+            options["settings"] = settings
+        return options
 
     @Slot(float, float, float, result="QVariantMap")
     def analysisLayout(self, width, height, strip_height):
@@ -301,6 +348,7 @@ class Workspace(QObject):
         self._redo.clear()
         self.sceneReady.emit(manifest, scene)
         self.songChanged.emit()
+        self.coverStartChanged.emit()
         self.sweepInfoChanged.emit()
         state = manifest.get("sweep_state")
         if state and state.warnings:
@@ -421,6 +469,26 @@ class Workspace(QObject):
                 return QUrl.fromLocalFile(str(directory))
         return QUrl.fromLocalFile(str(Path.home()))
 
+    @Property("QVariant", notify=coverStartChanged)
+    def coverStart(self):
+        if self._song:
+            return self.preferences.cover_start(self._song["key"], self._song["difficulty"])
+        return None
+
+    @Slot(int, result=bool)
+    def setCoverStart(self, index):
+        """从当前谱面取精确落键时间，-1 表示恢复自动选段。"""
+        if (self._closed or self._loading or self._saving_sweep or self.exporting
+                or not self._song or self._recording):
+            return False
+        events = self._manifest.get("timing", {}).get("rhythm_events", ())
+        if not -1 <= index < len(events):
+            return False
+        seconds = events[index][0] if index >= 0 else None
+        self.preferences.set_cover_start(self._song["key"], self._song["difficulty"], seconds)
+        self.coverStartChanged.emit()
+        return True
+
     @Slot(QUrl, result=bool)
     def exportCovers(self, folder: QUrl):
         """后台补封面。保留上次成片的查看入口，也无需让出播放器。"""
@@ -432,16 +500,17 @@ class Workspace(QObject):
             self.notice.emit("封面保存目录不可用，请重新选择")
             return False
         key, difficulty = self._song["key"], self._song["difficulty"]
+        start = self.coverStart
         self.last_export_dir = directory
         self._cover_job = {name: self._song[name] for name in ("title", "cover", "difficultyName", "chartType")}
-        self._cover_job.update(status="running", outputDir=str(directory))
+        self._cover_job.update(status="running", outputDir=str(directory), song=key, difficulty=difficulty)
         self.coverJobChanged.emit()
 
         def run():
             try:
                 from ..export_movie import export_covers
                 source = _safe_song(self.root, quote(key, safe=""))
-                paths = export_covers(source, difficulty, directory, keep_both=True)
+                paths = export_covers(source, difficulty, directory, keep_both=True, cover_start_seconds=start)
             except Exception as exc:
                 self._coversReady.emit({}, str(exc))
             else:
@@ -478,14 +547,25 @@ class Workspace(QObject):
         if existing and not overwrite and not keep_both:
             self.overwriteRequested.emit(folder, str(existing))
             return False
+        try:
+            self._movie_options = self.movie_options()
+        except ValueError as exc:
+            self.notice.emit(str(exc))
+            return False
         # 后台导出期间可以切歌，所有参数以点击时的谱面为准。
         self.last_export_dir = directory
         self._job = None
         self._started = monotonic()
         self._snapshot = {k: self._song[k] for k in ("title", "cover", "difficulty", "difficultyName", "chartType")}
-        zoom = self.preferences.initialPlayback["zoom"]
+        zoom = self._movie_options["strip_zoom"]
+        settings = self.preferences.movie_settings
+        display = self.exportScreen()
+        size = settings.output_size((display["width"], display["height"]))
+        height = (self.screen or QGuiApplication.primaryScreen()).size().height()
         self._snapshot.update(song=self._song["key"], outputDir=str(directory),
-                              stripZoom=zoom, stripHeight=export_height(1080, zoom),
+                              coverStart=self.coverStart,
+                              fps=settings.fps, videoSize=f"{size[0]} × {size[1]}", keyVolume=settings.key_volume,
+                              stripZoom=zoom, stripHeight=export_height(height, zoom),
                               outputName=target.name, keepBoth=not overwrite,
                               status="queued", step="正在准备录制解析界面")
         self.jobChanged.emit()
@@ -505,7 +585,7 @@ class Workspace(QObject):
                                               output_dir=Path(self._snapshot["outputDir"]),
                                               output_name=self._snapshot["outputName"],
                                               keep_both=self._snapshot["keepBoth"],
-                                              strip_zoom=self._snapshot["stripZoom"])
+                                              cover_start_seconds=self._snapshot["coverStart"], **self._movie_options)
             except Exception as exc:
                 self._timer.stop()
                 self._snapshot.update(status="failed", error=str(exc))
@@ -513,7 +593,7 @@ class Workspace(QObject):
                 return
         snapshot = self._job.to_dict()
         for key in ("title", "cover", "difficultyName", "chartType", "outputDir", "outputName",
-                    "keepBoth", "stripZoom", "stripHeight"):
+                    "keepBoth", "stripZoom", "stripHeight", "coverStart", "fps", "videoSize", "keyVolume"):
             snapshot[key] = self._snapshot[key]
         snapshot["elapsed"] = int(monotonic() - self._started)
         snapshot["stopping"] = self._snapshot.get("stopping", False)

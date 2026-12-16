@@ -57,10 +57,10 @@ class MovieAudioTests(unittest.TestCase):
         self.sfx.mkdir(parents=True)
         self.output = self.root / "mixed.wav"
 
-    def mix(self, score, first):
+    def mix(self, score, first, **options):
         song = parse_maidata_content(f"&first={first}\n&inote_4=3b,E\n&inote_5=(120){{4}}{score},E")
         duration = audio.prepare_audio(self.root / "track.mp3", song.charts[5].notes,
-                                       song.first_offset, self.sfx, self.output)
+                                       song.first_offset, self.sfx, self.output, **options)
         rate, mixed = wavfile.read(self.output)
         self.assertEqual((rate, mixed.dtype, mixed.shape[1]), (RATE, np.int16, 2))
         self.assertEqual(duration, len(mixed) / RATE)
@@ -78,6 +78,21 @@ class MovieAudioTests(unittest.TestCase):
         # 双押只有一份 answer (0.8) 和 tap_perfect (0.45)。
         np.testing.assert_array_equal(mixed[RATE // 4], [2150, -550])
         self.assertEqual(list(self.root.glob("*.mp4")), [])
+
+    def test_key_volume_scales_effects_only_and_zero_skips_loading_sounds(self):
+        track = np.full((100, 2), 1000 / 32767, np.float32)
+        with patch.object(audio, "_decode_track", side_effect=lambda _: track.copy()):
+            with patch.object(audio, "_sound") as sound:
+                silent = self.mix("1", 0., key_volume=0)
+                sound.assert_not_called()
+                np.testing.assert_array_equal(silent, np.full_like(silent, 900))
+            for name in ("answer", "tap_perfect"):
+                wavfile.write(self.sfx / (name + ".wav"), RATE, np.full(8, 1000, dtype=np.int16))
+            for volume, effect in ((50, 625), (100, 1250), (200, 2500)):
+                with self.subTest(volume=volume):
+                    mixed = self.mix("1", 0., key_volume=volume)
+                    np.testing.assert_array_equal(mixed[:8], silent[:8] + effect)
+                    np.testing.assert_array_equal(mixed[8:], silent[8:])
 
     def test_negative_offset_and_riser_are_clipped_to_track_boundaries(self):
         for name in ("answer", "touch", "touch_Hold_riser"):
@@ -98,6 +113,18 @@ class MovieAudioTests(unittest.TestCase):
             mixed = self.mix("1", 0)
         self.assertEqual(mixed[0, 0], 32767)
         self.assertAlmostEqual(int(mixed[0, 1]), -16384, delta=1)
+
+    def test_preview_peak_does_not_turn_down_the_entire_song_or_modify_cached_samples(self):
+        track = np.tile(np.array([.25, -.125], np.float32), (100, 1))
+        for name in ("answer", "tap_perfect"):
+            wavfile.write(self.sfx / (name + ".wav"), RATE, np.array([[32000, -16000]], np.int16))
+        notes = parse_inote("(120){4}1,E", 120)[0]
+        audio.preview_audio(track, notes, 0., self.sfx, self.output, 1.)
+        _, mixed = wavfile.read(self.output)
+        self.assertGreater(mixed[0, 0], 32000)
+        self.assertAlmostEqual(int(mixed[0, 1]), -16384, delta=2)
+        np.testing.assert_array_equal(mixed[1], [8192, -4096])
+        np.testing.assert_array_equal(track[0], [.25, -.125])
 
     def test_missing_effect_does_not_silently_export_without_keys(self):
         with patch.object(audio, "_decode_track", return_value=np.zeros((RATE, 2), np.float32)):

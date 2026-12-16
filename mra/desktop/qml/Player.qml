@@ -9,8 +9,9 @@ Item {
     property bool immersive: false
     property bool obscured: false
     property var song: desk.song
-    readonly property bool recorded: !!song.video
-    readonly property bool nativeView: !!song.track
+    // 直录时由录制时钟驱动同一个 VideoOutput，不再启动第二个 DWM 预览。
+    readonly property bool recorded: !!song.video || desk.recording
+    readonly property bool nativeView: !!song.track && !desk.recording
     readonly property bool exporting: desk.exporting
     readonly property bool sameChart: desk.job.song === song.key && desk.job.difficulty === song.difficulty
     readonly property bool hasMedia: !!song.track || recorded
@@ -18,7 +19,7 @@ Item {
     property real clockMs: 0
     property real speed: prefs.initialPlayback.speed
     property real zoom: prefs.initialPlayback.zoom
-    property real rate: prefs.initialPlayback.rate
+    property real rate: desk.recording ? 1 : prefs.initialPlayback.rate
     property bool viewerKeys: prefs.initialPlayback.keys
     property bool initialized: false
     property var versions: []
@@ -30,9 +31,11 @@ Item {
     property real correction: 0
     readonly property real position: controls.seeking ? controls.seekValue : clockMs
     readonly property real chartMs: position - (song.offsetMs || 0) - shift
-    readonly property bool playing: nativeView ? liveView.playing : media.playbackState === MediaPlayer.PlayingState
+    readonly property bool playing: desk.recording ? active
+                                   : nativeView ? liveView.playing : media.playbackState === MediaPlayer.PlayingState
     readonly property bool active: !!song.key && !desk.loading
     readonly property bool canEditSweep: active && strip.ready && !playing && !exporting && desk.sweepInfo.editable
+    readonly property bool canChooseCover: active && strip.ready && !exporting && !desk.savingSweep && !desk.recording
     signal expand()
     signal skip(int step)
     signal editMeter()
@@ -47,7 +50,7 @@ Item {
         else if (!nativeView) media.pause()
     }
     function remember() {
-        if (initialized) prefs.updatePlayback({rate, speed, zoom, volume: options.volume,
+        if (initialized && !desk.recording) prefs.updatePlayback({rate, speed, zoom, volume: options.volume,
                                                muted: sound.muted, keys: viewerKeys})
     }
     onRateChanged: { remember(); if (nativeView) liveView.timing(rate, speed) }
@@ -55,7 +58,7 @@ Item {
     onZoomChanged: remember()
     onLevelChanged: if (nativeView) liveView.audio(level, viewerKeys)
     onViewerKeysChanged: { remember(); if (nativeView) liveView.audio(level, viewerKeys) }
-    onPlayingChanged: if (playing && song.key) prefs.recordPlay(song.key)
+    onPlayingChanged: if (playing && song.key && !desk.recording) prefs.recordPlay(song.key)
     function refreshVersions() {
         versions = song.key ? library.alternatives(song.key) : []
     }
@@ -171,11 +174,11 @@ Item {
             muted: prefs.initialPlayback.muted
             onMutedChanged: player.remember()
         }
-        videoOutput: video
+        videoOutput: desk.recording ? null : video
         playbackRate: player.rate
         onErrorOccurred: (error, reason) => player.message("无法播放媒体：" + reason)
         onPositionChanged: (position) => {
-            if (player.nativeView) return
+            if (player.nativeView || desk.recording) return
             // Qt 后端间歇发布音频位置。两次通知之间由帧时钟插值，两张图使用同一时间。
             if (player.awaitingAudio || !player.playing || Math.abs(position - player.clockMs) > 90) {
                 player.clockMs = position
@@ -186,14 +189,14 @@ Item {
             player.awaitingAudio = false
         }
         onPlaybackStateChanged: {
-            if (player.nativeView) return
+            if (player.nativeView || desk.recording) return
             player.clockMs = position
             player.awaitingAudio = player.playing
             player.correction = 0
         }
     }
     FrameAnimation {
-        running: player.playing
+        running: player.playing && !desk.recording
         onTriggered: {
             if (player.nativeView) {
                 if (liveView.busy) return
@@ -221,7 +224,9 @@ Item {
     readonly property var clockSource: media
     signal home()
     signal showExport(bool chooseFolder)
+    signal showMovieSettings()
     signal exportCovers()
+    signal chooseCover(int index)
 
     // 两条播放路径共用内接圆的边界。实时预览的四角由 DWM 在 Qt 场景上方裁切。
     Item {
@@ -251,6 +256,7 @@ Item {
                 }
                 VideoOutput {
                     id: video
+                    objectName: "playfieldVideo"
                     anchors.fill: parent
                     visible: player.recorded
                     fillMode: VideoOutput.PreserveAspectCrop
@@ -309,7 +315,7 @@ Item {
                 anchors.top: parent.top; anchors.topMargin: info.compact ? 10 : 20
                 visible: !player.immersive
                 height: 48; radius: 24
-                // 窄窗口只收紧文字按钮两侧的留白，保留四个入口和全屏按钮。
+                // 窄窗口收紧文字按钮两侧的留白。
                 readonly property int trim: width < 448 ? 11 : 0
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
@@ -322,14 +328,6 @@ Item {
                     }
                     Item { Layout.fillWidth: true }
                     ActionButton {
-                        objectName: "exportCovers"
-                        Layout.preferredWidth: implicitWidth - toolbar.trim
-                        enabled: !desk.savingSweep && !player.exporting && desk.coverJob.status !== "running"
-                        text: "封面"; glyph: "picture"; flat: true
-                        hint: "单独导出 16:9 和 4:3 投稿封面，无需录制视频"
-                        onClicked: player.exportCovers()
-                    }
-                    ActionButton {
                         objectName: "export"
                         Layout.preferredWidth: implicitWidth - toolbar.trim
                         enabled: !desk.savingSweep
@@ -337,7 +335,8 @@ Item {
                         readonly property bool failed: player.sameChart && desk.job.status === "failed"
                         text: player.exporting ? "导出中" : ready ? "查看成片" : failed ? "导出失败" : "导出视频"
                         flat: true; glyph: "download"; font.pixelSize: 13
-                        hint: player.exporting || ready || failed ? "" : "导出 MP4 和两张投稿封面"
+                        hint: player.exporting || ready || failed ? "" : "导出 MP4 和两张投稿封面\n"
+                              + "在「播放选项」中调整导出设置和封面选段"
                         onClicked: player.showExport(!player.exporting && !ready && !failed)
                     }
                     ActionButton {
@@ -368,6 +367,7 @@ Item {
                     readonly property int inset: info.compact ? 16 : 22
                     Artwork {
                         id: jacket
+                        objectName: "playerJacket"
                         x: parent.inset; y: parent.inset
                         width: info.compact ? 73 : 88; height: width
                         source: player.song.cover || ""
@@ -564,7 +564,6 @@ Item {
         width: parent.width
         height: Math.min(maxHeightPx, Math.round(baseHeight * player.zoom))
         positionMs: player.chartMs
-        playbackRate: player.rate
         readonly property int baseHeight: defaultHeight(player.height)
         // 小窗口给右侧工具栏和播放控件留出空间。窗口恢复后继续使用保存的缩放。
         readonly property int minHeightPx: Math.ceil(baseHeight / 2)
@@ -577,22 +576,25 @@ Item {
             id: markers
             objectName: "stripMarkers"
             anchors.fill: parent
-            enabled: player.canEditSweep
-            acceptedButtons: Qt.RightButton
+            enabled: !player.playing && (player.canChooseCover || player.canEditSweep)
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             hoverEnabled: enabled
             // 即使鼠标没有移动，定位、缩放和窗口尺寸变化也要重新做命中测试。
             readonly property var point: containsMouse && enabled && !desk.savingSweep
-                                         && strip.width > 0 && strip.height > 0 && strip.playbackRate > 0
+                                         && strip.width > 0 && strip.height > 0
                                          && Number.isFinite(strip.positionMs) ? strip.eventAt(mouseX, mouseY) : ({})
             cursorShape: desk.savingSweep ? Qt.BusyCursor : point.index !== undefined ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: mouse => {
                 if (desk.savingSweep) return
                 const hit = strip.eventAt(mouse.x, mouse.y)
-                if (hit.index !== undefined) desk.toggleSweep(hit.index)
+                if (hit.index === undefined) return
+                if (mouse.button === Qt.LeftButton && player.canChooseCover) player.chooseCover(hit.index)
+                else if (mouse.button === Qt.RightButton && player.canEditSweep) desk.toggleSweep(hit.index)
             }
             ToolTip.visible: point.index !== undefined
             ToolTip.delay: 380
-            ToolTip.text: point.marked ? "右键取消扫键标记" : "右键标为扫键起点"
+            ToolTip.text: "左键从这里选取封面节奏段" + (!player.canEditSweep ? ""
+                          : point.marked ? "\n右键取消扫键标记" : "\n右键标为扫键起点")
         }
         MouseArea {
             id: resizeHandle

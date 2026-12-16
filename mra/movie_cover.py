@@ -58,14 +58,14 @@ def _caption(painter, rect, lines, size):
     painter.fillPath(path, Qt.white)
 
 
-def _title(painter, details, rect):
+def _title(painter, details, rect, *, single_line_size):
     """先保留主曲名的字号，长版本名、合作署名可单独排在下方。"""
     title = " ".join(details["title"].split())
-    # 空白曲名可能只剩文件夹的谱面类型，优先显示曲师，避免重复 DX 标签。
+    # 去掉目录名中的谱面类型，空白曲名优先显示曲师。
     title = re.sub(r"\s*\[(?:DX|标准)\]$", "", title, flags=re.I) or details.get("artist") or "—"
     width = rect.width()
     if QFontMetricsF(_font(86)).horizontalAdvance(title) <= width:
-        _caption(painter, rect, [title], 164)
+        _caption(painter, rect, [title], single_line_size)
         return
     parts = (re.fullmatch(r"(.+?)\s*(\([^()]+\)|（[^（）]+）)", title)
              or re.fullmatch(r"(.+?)\s+(feat\..+)", title, re.I))
@@ -127,21 +127,15 @@ def _jacket(painter, art, x, y, size, tint):
     painter.restore()
 
 
-def _headline(painter, kind):
-    """以右栏中心为原点绘制系列标题、谱面类型和两侧的节拍装饰。"""
-    word = _fit(_letters("maimai", slant=.16), QRectF(-226, -211, 294, 70))
+def _headline(painter):
+    """在「节奏解析」上方居中绘制 maimai 和两侧的节拍装饰。"""
+    word = _fit(_letters("maimai", slant=.16), QRectF(-170, -216, 340, 80))
     painter.fillPath(word, Qt.white)
-    label = QPainterPath()
-    label.addRoundedRect(QRectF(-68, -38, 136, 76), 14, 14)
-    label = QTransform().shear(-.19, 0).map(label).translated(164, -176)
-    painter.fillPath(label, QColor("#ffb548" if kind == "DX" else "#78deff"))
-    kind_path = _letters(kind, slant=.13, chinese=kind != "DX")
-    painter.fillPath(_fit(kind_path, QRectF(106, -200, 116, 48)), _DARK)
     for sign in (-1, 1):
         painter.save()
         painter.scale(sign, 1)
-        painter.fillRect(QRectF(280, -178, 118, 4), QColor("#8affffff"))
-        painter.translate(268, -176)
+        painter.fillRect(QRectF(224, -178, 174, 4), QColor("#8affffff"))
+        painter.translate(212, -176)
         painter.rotate(45)
         painter.fillRect(QRectF(-8, -8, 16, 16), Qt.white)
         painter.restore()
@@ -198,20 +192,26 @@ def _render(details, art, strip, width, height):
             painter.drawImage(area, backdrop)
         painter.fillRect(body, _gradient(body, "#840a0b23", "#da080b1f"))
         painter.save()
-        # 共用 1920 宽的两栏布局，让曲名的字号选择和换行在两版中保持一致。
-        # 4:3 多出的高度分给上下边距和右栏的两段行距，曲绘与曲名保持居中。
+        # 共用 1920 宽的两栏布局和换行规则。4:3 放大短曲名，长曲名仍按原宽度适配。
         base_width, base_height = MOVIE_COVER_SIZES["16x9"]
         unit = width / base_width
         painter.scale(unit, unit)
-        gap = (height / unit - base_height) / 4
-        painter.translate(0, 2 * gap)
+        offset_y = (height / unit - base_height) / 2
+        narrow = offset_y > 0
+        painter.translate(0, offset_y)
         _jacket(painter, art, 445, 444, 628, tint)
-        _title(painter, details, QRectF(881, 421, 968, 196))
+        _title(painter, details, QRectF(881, 421, 968, 196), single_line_size=230 if narrow else 164)
+        # 多出的高度主要留在外侧，让系列标题、曲名和难度条在右栏聚拢。
+        gap = offset_y / 4
         painter.translate(1365, 267 - gap)
-        emphasis = 1.1 if gap > 0 else 1.
-        painter.scale(emphasis, emphasis)
-        _headline(painter, details["chartType"])
-        painter.translate(0, (472 + 2 * gap) / emphasis)
+        painter.save()
+        if narrow:
+            painter.scale(1.12, 1.12)
+        _headline(painter)
+        painter.restore()
+        painter.translate(0, 472 + 2 * gap)
+        if narrow:
+            painter.scale(1.24, 1.24)
         _difficulty(painter, details, tint)
         painter.restore()
         painter.drawImage(QRectF(0, body.height(), width, strip_height), strip)

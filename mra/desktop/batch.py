@@ -25,6 +25,8 @@ class _Entry:
     status: str = "waiting"
     detail: str = ""
     cover_warning: bool = False
+    cover_start_seconds: float | None = None
+    chart_label: str = ""
 
 
 def _check_targets(directory, entries, skip_existing, stop):
@@ -92,7 +94,7 @@ class BatchExport(QAbstractListModel):
         if role == 257:
             return item.title
         if role == 258:
-            return f"{item.kind}   {difficulty_name(item.difficulty)}  {item.level}"
+            return f"{item.kind}   {item.chart_label or difficulty_name(item.difficulty)}  {item.level}"
         if role == 259:
             return item.status
         if role == 260:
@@ -140,7 +142,7 @@ class BatchExport(QAbstractListModel):
         n = number or self._desk.library.matchedDifficulty(key) or default_target_difficulties(charts)[0]
         if n in charts:
             return _Entry(key, song.get("title") or key, song.get("chart_type", ""), n,
-                          charts[n].get("level", ""))
+                          charts[n].get("level", ""), chart_label=charts[n].get("name", ""))
 
     def _append(self, entries):
         if not entries:
@@ -202,9 +204,13 @@ class BatchExport(QAbstractListModel):
         if not directory.is_absolute() or not directory.is_dir():
             self._desk.notice.emit("导出目录不可用，请重新选择")
             return False
+        try:
+            self._movie_options = self._desk.movie_options()
+        except ValueError as exc:
+            self._desk.notice.emit(str(exc))
+            return False
         self._mode = "running"
         self._directory, self._skip = directory, skip_existing
-        self._strip_zoom = self._desk.preferences.initialPlayback["zoom"]
         self._desk.last_export_dir = directory
         self._stop = Event()
         self._pending = deque()
@@ -215,6 +221,7 @@ class BatchExport(QAbstractListModel):
         for item in self._items:
             if item.status == status:
                 item.status, item.detail = "waiting", ""
+                item.cover_start_seconds = self._desk.preferences.cover_start(item.key, item.difficulty)
             self._counts[item.status] += 1
             if item.cover_warning:
                 self._counts["coverWarnings"] += 1
@@ -314,7 +321,8 @@ class BatchExport(QAbstractListModel):
                 self._job_started = monotonic()
                 self._job = self._desk._jobs.submit(folder, item.difficulty, movie=True,
                                                     output_dir=self._directory, output_name=item.name,
-                                                    keep_both=True, strip_zoom=self._strip_zoom)
+                                                    keep_both=True, cover_start_seconds=item.cover_start_seconds,
+                                                    **self._movie_options)
                 self._set(self._row, "running")
         except Exception as exc:
             self._set(self._row, "failed", str(getattr(exc, "detail", exc)))

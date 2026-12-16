@@ -8,6 +8,10 @@ import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
+import numpy as np
+from scipy.io import wavfile
+
+from mra import movie_audio
 from mra import render_preview as rp
 from mra.desktop import viewer_session
 
@@ -40,6 +44,11 @@ class ViewerSessionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name).resolve()
         self.song(self.folder)
+        sfx = self.folder / "SFX"
+        sfx.mkdir()
+        for name in ("answer", "tap_perfect"):
+            wavfile.write(sfx / f"{name}.wav", 48000, np.full(48, 1000, np.int16))
+        self.decode = self.stub(movie_audio, "_decode_track", np.zeros((96000, 2), np.float32))
         self.abort = threading.Event()
         self.process = Mock(pid=1234)
         self.process.poll.return_value = None
@@ -55,7 +64,8 @@ class ViewerSessionTests(unittest.TestCase):
         self.stamp = self.stub(viewer_session, "paused_timestamp", None)
         self.read_ms = self.stub(viewer_session, "clock_ms", None)
         self.connect = self.stub(rp, "SimpleWebSocket", self.ws)
-        self.session = viewer_session.ViewerSession(self.abort)
+        self.warn = Mock()
+        self.session = viewer_session.ViewerSession(self.abort, warn=self.warn)
         self.addCleanup(self.session.close)
 
     def stub(self, module, name, value):
@@ -146,8 +156,10 @@ class ViewerSessionTests(unittest.TestCase):
         self.assertEqual(setting["ViewSetting"]["TapSpeed"], 6)
         self.assertEqual(setting["ViewSetting"]["TouchSpeed"], 6)
         self.assertEqual(setting["VolumeSetting"]["Track"], 0.5)
-        self.assertGreater(setting["VolumeSetting"]["Tap"], 0)
-        self.assertEqual(assets["TrackPath"], str(self.folder / "track.mp3"))
+        self.assertTrue(all(v == 0 for k, v in setting["VolumeSetting"].items() if k != "Track"))
+        track = Path(assets["TrackPath"])
+        self.assertNotEqual(track.parent, self.folder)
+        self.assertTrue(track.is_file())
         self.assertEqual(assets["ImagePath"], str(self.folder / "Cover.jpg"))
         self.assertIsNone(assets["VideoPath"])
         self.assertEqual(play["Mode"], 0)
@@ -158,13 +170,54 @@ class ViewerSessionTests(unittest.TestCase):
         self.assertEqual(play["MaidataPath"], str(self.folder))
 
         self.messages.clear()
-        self.session.play(self.folder, 6, 0, 1.0, 7, 0.5, True, False)
+        self.session.play(self.folder, 5, 0, .8, 7, 0.5, True, False)
         self.assertEqual([k for k, _ in self.messages], [5, 0, 2])
+        self.messages.clear()
+        self.session.play(self.folder, 6, 0, 1.0, 7, 0.5, True, False)
+        self.assertEqual([k for k, _ in self.messages], [5, 0, 1, 2])
+        self.assertNotEqual(self.messages[2][1]["TrackPath"], str(track))
         self.assertEqual(self.messages[-1][1]["Difficulty"], 5)
+        self.decode.assert_called_once_with(self.folder / "track.mp3")
         self.session.stop()
         self.session.stop()
         self.session.play(self.folder, 5, 2000, 1.0, 7, 0.5, True, False)
-        self.assertEqual([k for k, _ in self.messages], [5, 0, 2] * 2)
+        self.assertEqual([k for k, _ in self.messages], [5, 0, 1, 2] * 2)
+        self.session.close()
+        self.assertFalse(track.parent.exists())
+
+    def test_key_onsets_stay_on_song_samples_across_rates_seeks_and_toggles(self):
+        self.session.start()
+        track = self.decode.return_value
+        pulses = np.array([5904, 29904, 53904])  # &first=0.123 秒，120 BPM
+        track[pulses, 0] = .1
+        for rate in (1., .5, 2., .25, 1.25):
+            self.session.play(self.folder, 5, 900, rate, 7, .5, True, True)
+            mixed = self.session._loaded["TrackPath"]
+            offset = self.session._setting["ViewSetting"]["GlobalAudioOffset"]
+            self.assertAlmostEqual((1 / 60 + offset) / rate, 1 / 60)
+            hz, samples = wavfile.read(mixed)
+            self.assertEqual(hz, 48000)
+            for at in pulses:
+                self.assertGreater(samples[at, 0] - samples[at, 1], 3200)
+                self.assertGreater(samples[at, 1], 500)
+                self.assertEqual(samples[at - 1, 1], 0)
+                self.assertEqual(np.count_nonzero(samples[at:at + 128, 1]), round(48 * rate))
+            self.session.resume()
+            self.assertEqual(self.messages[-2][1]["VolumeSetting"]["Answer"], 0)
+            self.session.play(self.folder, 5, 900, rate, 7, .5, False, False)
+            self.assertEqual(self.session._loaded["TrackPath"], str(self.folder / "track.mp3"))
+            self.assertEqual(self.messages[-3][1]["VolumeSetting"]["Tap"], 0)
+        self.decode.assert_called_once()
+        self.assertFalse(track[:, 1].any())
+
+    def test_mix_failure_keeps_original_track_and_native_sounds(self):
+        self.session.start()
+        self.decode.side_effect = FileNotFoundError("ffmpeg")
+        self.session.play(self.folder, 5, 900, 1, 7, .5, True, False)
+        self.assertEqual(self.session._loaded["TrackPath"], str(self.folder / "track.mp3"))
+        self.assertGreater(self.messages[0][1]["VolumeSetting"]["Tap"], 0)
+        self.warn.assert_called_once()
+        self.assertIn("实时键音", self.warn.call_args.args[0])
 
     def test_paused_seek_and_song_change_stay_silent_until_resume(self):
         self.session.start()
@@ -175,7 +228,7 @@ class ViewerSessionTests(unittest.TestCase):
         self.song(other)
         self.messages.clear()
         self.session.play(other, 5, 120, 1, 7, 0.5, True, True)
-        self.session.audio(0.7, False)
+        self.session.audio(0.7)
         self.assertEqual([k for k, _ in self.messages], [5, 0, 1, 2, 3])
         self.assertFalse(any(self.messages[1][1]["VolumeSetting"].values()))
         self.session.resume()
@@ -204,9 +257,38 @@ class ViewerSessionTests(unittest.TestCase):
             self.session.play(self.folder, 5, 1200, 1, 7, 0.5, True, False)
             self.session.keep_alive()
             self.session.keep_alive()
+            self.stamp.assert_not_called()
             paused = self.session.pause()
         self.assertEqual([kind for kind, _ in self.messages], [0, 1, 2, 6, 6, 3, 0])
         self.assertAlmostEqual(paused.ms, 11200.)
+
+    def test_heartbeat_smooths_only_confirmed_drift_in_real_time(self):
+        self.session.start()
+        for rate in (.25, 1., 2.):
+            for drift in (-80, 35):
+                with self.subTest(rate=rate, drift=drift):
+                    with patch.object(viewer_session.time, "perf_counter", return_value=1.):
+                        original = self.session.play(self.folder, 5, 18000, rate, 7, .5, False, False)
+                    for now in (1.4, 1.8):
+                        self.read_ms.return_value = original.at(now) + drift * rate
+                        with patch.object(viewer_session.time, "perf_counter", return_value=now):
+                            updated = self.session.keep_alive(calibrate=True)
+                        if now == 1.4:
+                            self.assertIsNone(updated)
+                    self.assertEqual(updated.at(1.8), original.at(1.8))
+                    self.assertGreater(updated.at(1.81), updated.at(1.8))
+                    self.assertAlmostEqual(updated.at(2.8), original.at(2.8) + drift * rate)
+
+    def test_stale_slow_or_unconfirmed_clock_reading_never_moves_strip(self):
+        self.session.start()
+        with patch.object(viewer_session.time, "perf_counter", return_value=1.):
+            original = self.session.play(self.folder, 5, 18000, 1, 7, .5, False, False)
+        for now, drift, cost in [(1.4, 40, .012), (1.8, -3, .01),
+                                 (6., -5000, .01), (11., -100, .2), (16., -100, .01)]:
+            self.read_ms.return_value = original.at(now) + drift
+            with patch.object(viewer_session.time, "perf_counter", side_effect=[now, now + cost]):
+                self.assertIsNone(self.session.keep_alive(calibrate=True))
+        self.assertIs(self.session._clock, original)
 
     def test_failed_capture_uses_local_time_without_stopping_preview(self):
         self.session.start()
@@ -220,18 +302,17 @@ class ViewerSessionTests(unittest.TestCase):
     def test_volume_reapplied_to_track_and_key_sounds(self):
         self.session.start()
         with patch.object(viewer_session.time, "perf_counter", return_value=0.5):
-            self.session.play(self.folder, 5, 120, 1, 7, 0.5, False, False)
+            self.session.play(self.folder, 5, 120, 1, 7, 0.5, True, False)
         self.messages.clear()
-        self.assertIsNone(self.session.audio(0.5, True))
+        self.assertIsNone(self.session.audio(0.5))
         self.stamp.assert_not_called()
-        self.assertEqual([k for k, _ in self.messages], [0])
-        self.assertGreater(self.messages[0][1]["VolumeSetting"]["Tap"], 0)
+        self.assertFalse(self.messages)
         self.read_ms.return_value = 575.4
         frozen = []
         with patch.object(viewer_session.time, "perf_counter", side_effect=[1.0, 1.025]):
-            clock = self.session.audio(0, True, on_pause=frozen.append)
+            clock = self.session.audio(0, on_pause=frozen.append)
         self.assertAlmostEqual(frozen[0].at(2.), 580.)
         self.assertAlmostEqual(clock.at(1.035), 575.4)
         self.assertAlmostEqual(clock.at(1.165), 675.4)
-        self.assertEqual([k for k, _ in self.messages[1:]], [3, 0, 4])
+        self.assertEqual([k for k, _ in self.messages], [3, 0, 4])
         self.assertFalse(any(self.messages[-2][1]["VolumeSetting"].values()))

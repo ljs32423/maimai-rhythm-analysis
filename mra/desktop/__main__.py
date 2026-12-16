@@ -14,6 +14,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 from ..config import load_config, resolve_songs_root
 from ..song_library import PROJECT_ROOT
+from .cover_preview import CoverStripPreview
 from .editor import Editor
 from .playfield import PlayfieldMask
 from .strip import RhythmStrip
@@ -22,6 +23,7 @@ from .workspace import Workspace
 
 @cache
 def _register_types():
+    qmlRegisterType(CoverStripPreview, "Mra", 1, 0, "CoverStripPreview")
     qmlRegisterType(PlayfieldMask, "Mra", 1, 0, "PlayfieldMask")
     qmlRegisterType(RhythmStrip, "Mra", 1, 0, "RhythmStrip")
 
@@ -44,8 +46,11 @@ def create_window(workspace: Workspace):
     if not engine.rootObjects():
         raise RuntimeError("无法加载桌面界面 Main.qml")
     window = engine.rootObjects()[0]
+    workspace.set_screen(window.screen())
+    window.screenChanged.connect(workspace.set_screen)
     workspace.live.attach(window.findChild(QQuickItem, "viewerViewport"))
     workspace.sceneReady.connect(window.findChild(RhythmStrip, "strip").set_scene)
+    workspace.sceneReady.connect(window.findChild(CoverStripPreview, "coverStripPreview").set_scene)
     return engine, window
 
 

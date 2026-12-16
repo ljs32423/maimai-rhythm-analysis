@@ -91,6 +91,9 @@ def maidata_field(content: str, name: str, default: str = "") -> str:
 
 def chart_type(song_dir: Path, content: str) -> str:
     """曲库中同名的两套谱面共用标题，优先按转换器写入的谱面编号区分。"""
+    # 宴谱也可能含触摸音符，不能据此归入 DX。
+    if maidata_field(content, "genreid") == "107" or maidata_field(content, "genre") == "宴会場":
+        return "宴"
     short_id = maidata_field(content, "shortid")
     if short_id.isdecimal() and len(short_id) <= 6:
         number = int(short_id)

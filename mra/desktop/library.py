@@ -1,4 +1,4 @@
-"""桌面曲库卡片、组合检索和个人收藏。"""
+"""桌面曲库卡片、组合检索、排序和个人收藏。"""
 from __future__ import annotations
 
 import math
@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import unicodedata
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, Signal, Slot, QUrl
+from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, Signal, Slot, QUrl
 
 from ..difficulty import DIFFICULTY_NAMES, default_target_difficulties
 from .preferences import Preferences
@@ -31,6 +31,47 @@ def _level(text):
     return text
 
 
+def _level_key(text):
+    """只有显示等级的 13+ 排在 13.x 与 14 之间，不把加号当作具体定数。"""
+    text = normalized(text)
+    if not re.fullmatch(r"\d{1,2}(?:\.\d+|\+)?", text):
+        return None
+    value = float(text.rstrip("+"))
+    return int(value), text.endswith("+"), value
+
+
+def _natural(text):
+    return tuple(int(s) if i % 2 else s for i, s in enumerate(re.split(r"(\d{1,16})", normalized(text))))
+
+
+def _bpm(row):
+    try:
+        value = float(row.get("bpm"))
+    except (ValueError, TypeError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+# 不同曲包的同一分类有时省略了连接符。
+_GENRES = {normalized(g).replace("&", ""): g for g in (
+    "POPS＆アニメ", "niconico＆ボーカロイド", "ゲーム＆バラエティ", "オンゲキ＆CHUNITHM",
+)}
+_NO_VERSION = "未标注版本"
+_NO_GENRE = "未分类"
+
+
+def _genre(row):
+    name = row.get("genre") or _NO_GENRE
+    return _GENRES.get(normalized(name).replace("&", ""), name)
+
+
+def _version(row):
+    if row.get("version"):
+        return row["version"]
+    number = row.get("version_id")
+    return _NO_VERSION if number is None else f"版本 #{number}"
+
+
 def _in_range(value, minimum, maximum):
     if not minimum and not maximum:
         return True
@@ -49,7 +90,8 @@ _DIFFICULTIES["remaster"] = 6
 class Library(QAbstractListModel):
     """只为 GridView 已实例化的卡片获取封面路径。"""
     roles = {257: b"songKey", 258: b"songName", 259: b"artistName", 260: b"artwork",
-             261: b"songBpm", 262: b"badges", 263: b"chartType", 264: b"favorite"}
+             261: b"songBpm", 262: b"badges", 263: b"chartType", 264: b"favorite",
+             265: b"songVersion", 266: b"songGenre", 267: b"songNumber", 268: b"matchedChart"}
     catalogChanged = Signal()
 
     def __init__(self, root, parent=None, *, preferences=None):
@@ -61,10 +103,29 @@ class Library(QAbstractListModel):
         self.query = ""
         self.collection = ""
         self.filters = {}
+        self.sort_key = ""
+        self.descending = False
         self.by_key = {}
         self._matches = {}
         self._text = {}
-        self._versions = {}
+        self._alternatives = {}
+        self._version_ids = {}
+        self._genres = set()
+
+    def _version_order(self, descending):
+        known = [name for name, n in self._version_ids.items() if n is not None]
+        other = [name for name, n in self._version_ids.items() if n is None and name != _NO_VERSION]
+        return (sorted(known, key=self._version_ids.get, reverse=descending)
+                + sorted(other, key=_natural, reverse=descending)
+                + ([_NO_VERSION] if _NO_VERSION in self._version_ids else []))
+
+    @Property("QStringList", notify=catalogChanged)
+    def versionOptions(self):
+        return self._version_order(True)
+
+    @Property("QStringList", notify=catalogChanged)
+    def genreOptions(self):
+        return sorted(self._genres, key=lambda g: (g == _NO_GENRE, normalized(g)))
 
     def roleNames(self):
         return self.roles
@@ -103,21 +164,36 @@ class Library(QAbstractListModel):
             return song.get("chart_type", "")
         if role == 264:
             return key in self.preferences.favorites
+        if role == 265:
+            return _version(song)
+        if role == 266:
+            return _genre(song)
+        if role == 267:
+            return str(song["short_id"]) if song.get("short_id") is not None else ""
+        if role == 268:
+            return self.matchedDifficulty(key)
 
     def replace(self, rows):
         if self.all_rows == rows:
             return
         self.by_key = {r["id"]: r for r in rows}
-        self._text = {key: normalized(" ".join((key, r.get("artist", ""), r.get("title", ""))))
-                      for key, r in self.by_key.items()}
-        self._versions = {}
+        self._text = {}
+        self._alternatives = {}
+        self._version_ids = {}
+        self._genres = set()
         for r in rows:
+            version, genre = _version(r), _genre(r)
+            if self._version_ids.get(version) is None:
+                self._version_ids[version] = r.get("version_id")
+            self._genres.add(genre)
+            fields = (r["id"], r.get("artist", ""), r.get("title", ""), version, genre, genre.replace("＆", ""))
+            self._text[r["id"]] = normalized(" ".join(fields))
             title = _base_title(r)
             if title:
-                self._versions.setdefault(title, []).append(r)
+                self._alternatives.setdefault(title, []).append(r)
         self.all_rows = rows
         self.covers.clear()
-        self._filter()
+        self._filter(catalog_update=True)
         self.catalogChanged.emit()
 
     @Slot(str, str)
@@ -145,7 +221,46 @@ class Library(QAbstractListModel):
         self.query = normalized(text)
         self._filter()
 
-    def _filter(self):
+    @Slot(str, bool)
+    def setSort(self, key, descending):
+        if key not in ("", "title", "artist", "version", "genre", "chart_type", "bpm", "level", "charts", "short_id"):
+            return
+        self.sort_key, self.descending = key, descending
+        self._filter()
+
+    def _sorted(self, rows, levels):
+        field = self.sort_key
+        if not field:
+            return rows[::-1] if self.descending else rows
+        if field == "version":
+            ranks = {name: i for i, name in enumerate(self._version_order(self.descending))}
+            return sorted(rows, key=lambda row: ranks[_version(row)])
+
+        def value(row):
+            if field == "level":
+                return levels.get(row["id"])
+            if field == "charts":
+                return len(row.get("difficulties", []))
+            if field == "bpm":
+                return _bpm(row)
+            if field == "short_id":
+                return row.get(field)
+            if field == "genre":
+                return _genre(row) if row.get("genre") else None
+            return _natural(row[field]) if row.get(field) else None
+
+        # 同值按原曲库或最近记录的顺序，缺失的元数据在两个方向都置底。
+        known, missing = [], []
+        for row in rows:
+            sort_value = value(row)
+            if sort_value is None:
+                missing.append(row)
+            else:
+                known.append((sort_value, row))
+        known.sort(key=lambda pair: pair[0], reverse=self.descending)
+        return [row for _, row in known] + missing
+
+    def _filter(self, *, catalog_update=False):
         rows = self.all_rows
         if self.collection == "favorites":
             rows = [r for r in rows if r["id"] in self.preferences.favorites]
@@ -153,13 +268,17 @@ class Library(QAbstractListModel):
             rows = [self.by_key[key] for key in getattr(self.preferences, self.collection)
                     if key in self.by_key]
         self._matches = {}
-        if self.query or self.filters:
+        sort_levels = {}
+        by_level = self.sort_key == "level"
+        if self.query or self.filters or by_level:
             words = self.query.split()
+            version = self.filters.get("version")
+            genre = self.filters.get("genre")
             kinds = {self.filters.get("type", "")} - {""}
             numbers = {self.filters.get("difficulty", 0)} - {0}
             levels, keywords = set(), []
             for word in words:
-                if word in ("标准", "dx"):
+                if word in ("标准", "dx", "宴"):
                     kinds.add(word.upper())
                 elif word in _DIFFICULTIES:
                     numbers.add(_DIFFICULTIES[word])
@@ -172,21 +291,34 @@ class Library(QAbstractListModel):
             filtered = []
             for row in rows:
                 key = row["id"]
-                if (kinds - {row.get("chart_type")} or any(w not in self._text[key] for w in keywords)
-                        or not _in_range(row.get("bpm"), bpm_low, bpm_high)):
+                if ((version and version != _version(row)) or (genre and genre != _genre(row))
+                        or kinds - {row.get("chart_type")}
+                        or any(w not in self._text[key] and w != f"#{row.get('short_id')}" for w in keywords)
+                        or ((bpm_low or bpm_high) and not _in_range(_bpm(row), bpm_low, bpm_high))):
                     continue
                 # 难度和定数必须同时命中同一张谱，打开卡片也选中该谱。
+                if numbers and row.get("chart_type") == "宴":
+                    continue
+                matches = row.get("difficulties", [])
                 if numbers or levels or low or high:
-                    matches = [c["id"] for c in row.get("difficulties", [])
+                    matches = [c for c in matches
                                if not numbers - {c["id"]} and (not levels or not levels - {_level(c["level"])})
                                and _in_range(c["level"], low, high)]
                     if not matches:
                         continue
-                    self._matches[key] = default_target_difficulties(matches)[0]
+                    self._matches[key] = default_target_difficulties(c["id"] for c in matches)[0]
+                if by_level:
+                    # 只比较通过筛选的谱面，卡片高亮、点击和批量导出均使用该谱。
+                    for chart in matches:
+                        level = _level_key(chart.get("level", ""))
+                        if level is not None and (key not in sort_levels or level > sort_levels[key]):
+                            sort_levels[key] = level
+                            self._matches[key] = chart["id"]
                 filtered.append(row)
             rows = filtered
+        rows = self._sorted(rows, sort_levels)
         n = len(self.rows)
-        if n < len(rows) and rows[:n] == self.rows:
+        if catalog_update and n < len(rows) and rows[:n] == self.rows:
             self.beginInsertRows(QModelIndex(), n, len(rows) - 1)
             self.rows = rows
             self.endInsertRows()
@@ -205,7 +337,7 @@ class Library(QAbstractListModel):
         if not selected:
             return []
         return [{"key": r["id"], "type": r["chart_type"]}
-                for r in self._versions.get(_base_title(selected), ())
+                for r in self._alternatives.get(_base_title(selected), ())
                 if r.get("chart_type") and r["chart_type"] != selected.get("chart_type")]
 
     @Slot(str, result=int)

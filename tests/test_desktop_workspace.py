@@ -203,6 +203,9 @@ class DesktopTests(unittest.TestCase):
         ws.preferences.recordPlay(key)
         ws.preferences.record_import([key])
         ws.preferences.toggleBookmark(key, 5, 2)
+        ws.preferences.set_cover_start(key, 5, 0.)
+        ws.preferences.set_cover_start(key, 4, 2.75)
+        ws.preferences.set_cover_start(key, 4, None)
         win.close()
         ws.close()
         del win, engine
@@ -217,6 +220,8 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(win.property("glassEnabled"))
         self.assertEqual(ws.preferences.bookmarks(key, 5), [2])
         self.assertEqual(ws.preferences.bookmarks(key, 4), [])
+        self.assertEqual(ws.preferences.cover_start(key, 5), 0.)
+        self.assertIsNone(ws.preferences.cover_start(key, 4))
         ws.scan()
         wait_for(lambda: not ws.scanning)
         for collection in ("played", "imports", "favorites"):
@@ -229,6 +234,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(other.preferences.glass)
         self.assertEqual(other.preferences.played, [])
         self.assertEqual(other.preferences.bookmarks(key, 5), [])
+        self.assertIsNone(other.preferences.cover_start(key, 5))
         win.close()
         del win, engine
 

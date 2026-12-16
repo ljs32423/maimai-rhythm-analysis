@@ -10,6 +10,7 @@ from mra import movie_job
 from mra import export_movie as composer
 from mra.difficulty import movie_cover_paths
 from mra.movie_capture import _regulate_playback, _resample, live_frames
+from mra.movie_settings import MovieSettings
 from mra.web_jobs import JobManager
 
 
@@ -41,7 +42,10 @@ class MovieQueueTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--song-dir") + 1], str(self.song))
         self.assertEqual(cmd[cmd.index("--difficulty") + 1], "6")
         self.assertNotIn("--output-dir", cmd)
+        self.assertNotIn("--cover-start-seconds", cmd)
         self.assertNotIn("--charts-only", cmd)
+        for flag in ("--width", "--height", "--fps", "--quality", "--strip-height", "--key-volume"):
+            self.assertNotIn(flag, cmd)
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.progress, 1)
         self.assertEqual(job.step, "合成画面")
@@ -57,16 +61,39 @@ class MovieQueueTests(unittest.TestCase):
         with patch("mra.web_jobs.subprocess.Popen") as popen:
             popen.return_value.stdout = [json.dumps({"event": "completed", "moviePath": str(target)})]
             popen.return_value.wait.return_value = 0
-            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output, strip_zoom=1.625)
+            job = self.manager.submit(self.song, 5, movie=True, output_dir=self.output, strip_zoom=1.625,
+                                      screen_name="External display", cover_start_seconds=0.)
             job.future.result(timeout=5)
         cmd = popen.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--output-dir") + 1], str(self.output))
         self.assertEqual(cmd[cmd.index("--strip-zoom") + 1], "1.625")
+        self.assertEqual(cmd[cmd.index("--screen-name") + 1], "External display")
+        self.assertEqual(float(cmd[cmd.index("--cover-start-seconds") + 1]), 0.)
         work = Path(popen.call_args.kwargs["env"]["TMPDIR"])
         self.assertEqual(work.parent, self.output)
         self.assertEqual(job.to_dict()["moviePath"], str(target))
         self.assertEqual(list(self.output.iterdir()), [target])
         self.assertFalse((self.song / "outputs").exists())
+
+    def test_worker_round_trip_preserves_custom_settings_and_zero_key_volume(self):
+        target = self.song / "解析视频.mp4"
+        target.write_bytes(b"movie")
+        settings = MovieSettings(width=1920, height=1080, fps=30, quality="maximum",
+                                 strip_height=120, key_volume=0)
+        with patch("mra.web_jobs.subprocess.Popen") as popen:
+            popen.return_value.stdout = [json.dumps({"event": "completed", "moviePath": str(target)})]
+            popen.return_value.wait.return_value = 0
+            job = self.manager.submit(self.song, 5, movie=True, settings=settings, strip_zoom=1.5)
+            job.future.result(timeout=5)
+        self.assertEqual(job.status, "completed")
+        self.assertEqual(job.settings, settings)
+        cmd = popen.call_args.args[0]
+        with patch.object(movie_job, "export_movie", return_value=target) as export, \
+                patch.object(movie_job, "emit"):
+            code = movie_job.main(cmd[cmd.index("mra.movie_job") + 1:])
+        self.assertEqual(code, 0)
+        self.assertEqual(export.call_args.kwargs["settings"], settings)
+        self.assertEqual(export.call_args.kwargs["strip_zoom"], 1.5)
 
     def test_only_report_verified_covers_for_the_published_movie(self):
         self.output.mkdir()
@@ -145,6 +172,14 @@ class MovieQueueTests(unittest.TestCase):
             self.manager.submit(self.song, 5, charts_only=True, movie=True)
         with self.assertRaises(ValueError):
             self.manager.submit(self.song, 5, output_dir=self.output)
+        with self.assertRaises(ValueError):
+            self.manager.submit(self.song, 5, cover_start_seconds=0.)
+        with self.assertRaises(ValueError):
+            self.manager.submit(self.song, 5, settings=MovieSettings(fps=30))
+        with self.assertRaises(ValueError):
+            self.manager.submit(self.song, 5, movie=True, settings={"fps": 30})
+        with self.assertRaisesRegex(ValueError, "封面起点"):
+            self.manager.submit(self.song, 5, movie=True, cover_start_seconds=float("nan"))
 
 
 class MovieSourceTests(unittest.TestCase):
@@ -188,12 +223,35 @@ class MovieSourceTests(unittest.TestCase):
         with patch.object(movie_job, "export_movie", return_value=movie) as export, \
              patch.object(movie_job, "emit") as emit:
             code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5",
-                                   "--output-dir", str(output), "--strip-zoom", "1.625"])
+                                   "--output-dir", str(output), "--strip-zoom", "1.625",
+                                   "--screen-name", "External display", "--cover-start-seconds", "0.375"])
         self.assertEqual(code, 0)
         self.assertEqual(export.call_args.kwargs["output_dir"], output)
         self.assertEqual(export.call_args.kwargs["strip_zoom"], 1.625)
+        self.assertEqual(export.call_args.kwargs["screen_name"], "External display")
+        self.assertEqual(export.call_args.kwargs["cover_start_seconds"], .375)
         emit.assert_called_once_with("completed", moviePath=str(movie),
                                      coverPaths={k: str(v) for k, v in movie_cover_paths(movie).items()})
+
+    def test_covers_only_keeps_a_zero_start(self):
+        with patch.object(movie_job, "export_covers", return_value={}) as export, \
+                patch.object(movie_job, "emit"):
+            code = movie_job.main(["--song-dir", str(self.song), "--difficulty", "5",
+                                   "--covers-only", "--cover-start-seconds", "0"])
+        self.assertEqual(code, 0)
+        export.assert_called_once_with(self.song, 5, None, cover_start_seconds=0.)
+
+    def test_invalid_movie_options_are_rejected_before_recording(self):
+        base = ["--song-dir", str(self.song), "--difficulty", "5"]
+        for args in (["--width", "1920"], ["--fps", "0"], ["--quality", "unknown"],
+                     ["--key-volume", "201"], ["--strip-height", "-1"], ["--covers-only", "--fps", "30"]):
+            with self.subTest(args=args), patch.object(movie_job, "export_movie") as record, \
+                    patch.object(movie_job, "export_covers") as covers, patch.object(movie_job, "emit") as emit:
+                self.assertEqual(movie_job.main(base + args), 1)
+                record.assert_not_called()
+                covers.assert_not_called()
+                self.assertEqual(emit.call_args.args[0], "error")
+                self.assertEqual(emit.call_args.kwargs["error_type"], "ValueError")
 
     def test_warning_does_not_report_old_cover_as_a_new_one(self):
         movie = self.song / "成片.mp4"
@@ -244,10 +302,10 @@ class MovieSourceTests(unittest.TestCase):
             viewer = factory.return_value
             viewer.start.return_value = 123
             samples.return_value = (item for item in [(0., "start"), (1., "end")])
-            frames = live_frames(self.song, 5, 60, 60, 936)
+            frames = live_frames(self.song, 5, 60, 60)
             self.assertEqual(next(frames), "start")
             frames.close()
-            samples.assert_called_once_with(viewer, 123, 936)
+            samples.assert_called_once_with(viewer, 123)
             self.assertEqual(viewer.play.call_args.args[:4], (self.song, 5, 0., 1.))
             self.assertEqual(viewer.play.call_args.args[-2:], (0., False))
             viewer.close.assert_called_once()

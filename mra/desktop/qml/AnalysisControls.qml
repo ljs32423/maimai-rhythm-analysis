@@ -252,7 +252,10 @@ GlassPane {
         property bool delay: false
         readonly property bool editing: spin.activeFocus
         readonly property int factor: delay ? 1 : 100
-        readonly property string label: delay ? "微调延迟（毫秒）" : "播放倍速"
+        readonly property string label: delay ? "节奏条延迟（毫秒）" : "播放倍速"
+        ToolTip.visible: delay && hot && !dragging
+        ToolTip.delay: 450
+        ToolTip.text: "只调整下方节奏条，正值推迟，负值提前。圆盘、原曲和键音保持不变。"
         height: controls.compact ? 34 : 38
         width: (controls.inner - timing.spacing) / 2
         dragging: slider.pressed

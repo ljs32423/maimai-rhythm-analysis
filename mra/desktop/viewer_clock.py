@@ -1,4 +1,4 @@
-"""MajdataViewX 6.0 的音频时钟。播放时插值，暂停后用左下角时间校准。"""
+"""MajdataViewX 6.0 的音频时钟。逐帧插值，使用左下角时码校准。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,9 +19,13 @@ class ViewerClock:
     ms: float
     start: float = 0.
     rate: float = 0.
+    correction_ms: float = 0.
 
     def at(self, now: float) -> float:
-        return self.ms + max(0., now - self.start) * self.rate * 1000
+        elapsed = max(0., now - self.start) * self.rate * 1000
+        # 最多以 ±10% 的速度消化偏差，不能倒退或在同一帧瞬移。
+        limit = elapsed * .1
+        return self.ms + elapsed + min(limit, max(-limit, self.correction_ms))
 
     def play(self, now: float, rate: float) -> ViewerClock:
         return ViewerClock(self.ms, now + _BUFFER_SECONDS, rate)
@@ -44,22 +48,27 @@ _DIGITS = {
 }
 
 
-def _digit(mask: np.ndarray) -> str:
-    if mask.shape[1] == 11:  # 1 是唯一窄体数字
-        return "1" if mask[6:, 7:10].all() else "?"
-    if mask.shape[1] != 16:
+def _digit(mask: np.ndarray, margin: int) -> str:
+    width = mask.shape[1]
+    if abs(width - 11) <= margin:  # 1 是唯一窄体数字
+        stem = mask[6:, width - 4:width - 1]
+        return "1" if stem.mean() > .9 and mask[1:4, 2:6].mean() > .65 else "?"
+    if abs(width - 16) > margin:
         return "?"
+    # 只采样笔画内侧，避开两侧受发光、抗锯齿影响的边缘。
     strokes = (
-        mask[1:5, 6:10], mask[8:11, 1:5], mask[8:11, 11:15],
-        mask[11:16, 6:11], mask[16:19, 1:5], mask[16:19, 11:15],
-        mask[22:26, 6:10],
+        mask[1:4, 6:10], mask[8:11, 2:5], mask[8:11, width - 5:width - 2],
+        mask[11:16, 6:11], mask[16:19, 2:5], mask[16:19, width - 5:width - 2],
+        mask[23:26, 6:10],
     )
     # 0 中间有一条斜线，不能当成 8 的横画。
     key = "".join("1" if part.mean() > .75 else "0" for part in strokes)
+    if key == "1111111" and mask[11:16, 5:width - 5].mean() < .86:
+        return "0"
     return _DIGITS.get(key, "?")
 
 
-def clock_ms(image: QImage) -> float | None:
+def clock_ms(image: QImage, *, recording: bool = False) -> float | None:
     """解析 1080 方形预览左下角的 m:ss.ffff，单位与 QML 的 clockMs 一致。"""
     if (image.width(), image.height()) != (STAMP_WIDTH, STAMP_HEIGHT):
         return None
@@ -67,25 +76,29 @@ def clock_ms(image: QImage) -> float | None:
     if gray.isNull():
         return None
     pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(STAMP_HEIGHT, -1)
-    # 部分谱面的彩色特效会经过时码，令抗锯齿边缘多出一列。只在原读数
-    # 无效时用较亮的笔画重试，保留原有数字、标点和秒数校验。
-    for threshold in (155, 185):
-        value = _read_stamp(pixels[:, :STAMP_WIDTH] > threshold)
+    # 实时录制时，谱面特效可能连续遮住时码边缘。允许一列抗锯齿误差，
+    # 保留标点和秒数校验。预览暂停时沿用严格的字宽校验。
+    thresholds = (155, 170, 180, 185, 195) if recording else (155, 185)
+    for threshold in thresholds:
+        value = _read_stamp(pixels[:, :STAMP_WIDTH] > threshold, 1 if recording else 0)
         if value is not None:
             return value
     return None
 
 
-def _read_stamp(mask: np.ndarray) -> float | None:
+def _read_stamp(mask: np.ndarray, margin: int) -> float | None:
     edges = np.flatnonzero(np.diff(mask.any(axis=0), prepend=False, append=False))
     if len(edges) not in (18, 20):
         return None
+    # 正常字符间隔为 2–5 列。画面右侧的特效可能进入空白区。
+    if margin and len(edges) == 20 and edges[-2] - edges[-3] > 8:
+        edges = edges[:-2]
     parts = [mask[:, a:b] for a, b in edges.reshape(-1, 2)]
     colon, point = parts[-8], parts[-5]
-    if (colon.shape[1] != 5 or point.shape[1] != 5
+    if (abs(colon.shape[1] - 5) > margin or abs(point.shape[1] - 5) > margin
             or not colon[12:17].any() or point[:20].any() or not point[22:].any()):
         return None
-    digits = "".join(_digit(p) for p in parts[:-8] + parts[-7:-5] + parts[-4:])
+    digits = "".join(_digit(p, margin) for p in parts[:-8] + parts[-7:-5] + parts[-4:])
     if not digits.isdigit() or int(digits[-6:-4]) >= 60:
         return None
     return int(digits[:-6]) * 60000 + int(digits[-6:]) / 10
