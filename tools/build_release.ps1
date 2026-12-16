@@ -57,7 +57,7 @@ function Copy-Runtime([string]$RelativePath) {
 }
 
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-# 旧版运行时也有 python.exe，打包前检查桌面预览与直录所需的组件。
+# 旧版运行时也有 python.exe，打包前检查桌面预览与视频导出所需的组件。
 $qtMultimedia = Join-Path $pythonSource "Lib\site-packages\PySide6\QtMultimedia.pyd"
 $windowCapture = Join-Path $pythonSource "Lib\site-packages\windows_capture\windows_capture.pyd"
 $opencv = Join-Path $pythonSource "Lib\site-packages\cv2\__init__.py"
@@ -66,7 +66,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $pythonSource "python.exe") -PathTyp
         -not (Test-Path -LiteralPath $opencv -PathType Leaf) -or
         -not (Test-Path -LiteralPath $qtMultimedia -PathType Leaf)) {
     if ($SkipRuntimeBuild) {
-        throw "嵌入式 Python 缺少桌面预览或窗口直录组件 $pythonSource"
+        throw "嵌入式 Python 缺少桌面预览或视频导出组件 $pythonSource"
     }
     & (Join-Path $PSScriptRoot "build_runtime.ps1") -PythonVersion $pythonVersion
     if ($LASTEXITCODE -ne 0) {

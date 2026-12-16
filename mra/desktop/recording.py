@@ -1,4 +1,4 @@
-"""为实时录制创建独立的 F11 播放窗口。"""
+"""为逐帧合成创建独立的 F11 播放窗口。"""
 from __future__ import annotations
 
 from contextlib import contextmanager

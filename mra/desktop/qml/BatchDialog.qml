@@ -161,7 +161,7 @@ GlassPopup {
                         Ink {
                             visible: !panel.selecting
                             text: task.coverWarning ? "封面异常"
-                                : task.taskStatus === "running" ? "录制中  " + Math.floor(100 * (panel.stats.currentProgress || 0)) + "%"
+                                : task.taskStatus === "running" ? "导出中  " + Math.floor(100 * (panel.stats.currentProgress || 0)) + "%"
                                 : panel.labels[task.taskStatus] || ""
                             color: task.coverWarning ? "#ffcd87" : task.taskStatus === "failed" ? panel.error
                                 : ["running", "completed"].includes(task.taskStatus) ? panel.accent : panel.muted

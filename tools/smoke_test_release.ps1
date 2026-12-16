@@ -41,6 +41,10 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Bundled MajdataViewX check failed with exit code $LASTEXITCODE"
     }
+    & $python -c "import cv2; from mra.movie_render import disc_frames; assert cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG); print('movie decoder smoke test: ok')"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Bundled movie decoder check failed with exit code $LASTEXITCODE"
+    }
     & $python -c "import os, fastapi, uvicorn, numpy, scipy, matplotlib, PIL; from mra.web_app import create_app; app=create_app(songs_root=os.path.join(os.environ['MRA_APP_ROOT'], 'songs')); assert app.title == 'Maimai Rhythm Analysis'; print('web smoke test: ok')"
     if ($LASTEXITCODE -ne 0) {
         throw "Embedded Python import smoke test failed with exit code $LASTEXITCODE"

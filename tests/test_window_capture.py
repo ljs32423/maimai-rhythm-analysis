@@ -1,6 +1,5 @@
 """在真实 Qt 事件循环中模拟延迟一个 present 完成的 GPU 回读。"""
 import io
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -79,11 +78,9 @@ class WindowCaptureTests(unittest.TestCase):
         self.stream = io.BytesIO()
         self.capture = WindowCapture(self.recorder, len(self.frames), 60, Mock())
 
-    def test_real_clock_ignores_extra_paints_and_waits_for_last_readback(self):
+    def test_frame_clock_ignores_extra_paints_and_waits_for_last_readback(self):
         self.assertTrue(available(self.window))
-        start = time.monotonic()
         self.capture.record(self.frames, self.stream)
-        self.assertGreaterEqual(time.monotonic() - start, .13)
         self.assertEqual(self.stream.getvalue(), b"".join(self.frames))
         self.assertEqual(self.window.times, [i * 1000 / 60 for i in range(10)])
         self.assertEqual(self.capture.captured, 10)

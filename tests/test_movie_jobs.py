@@ -312,7 +312,7 @@ class MovieSourceTests(unittest.TestCase):
         self.assertFalse(list(self.song.rglob("*.mp4")))
 
     def test_input_errors_stop_before_recording(self):
-        with patch.object(composer, "live_frames") as capture:
+        with patch.object(composer, "render_disc") as capture:
             with self.assertRaisesRegex(ValueError, "难度"):
                 composer.export_movie(self.song, 6, Mock())
             (self.song / "track.mp3").unlink()

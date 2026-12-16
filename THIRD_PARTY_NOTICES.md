@@ -8,7 +8,7 @@ Windows x64 完整发行包携带以下第三方程序：
   组件及版本见 `requirements-runtime.txt`，随包提供的许可文件可在
   `Lib/site-packages/` 下对应的包目录和 `*.dist-info/` 目录中查阅。
 - [MajdataViewX v6.0.0](https://github.com/re-poem/MajdataViewX/releases/tag/v6.0.0)，GNU GPL v3.0。
-- 窗口采集使用 [Windows Capture](https://github.com/NiiightmareXD/windows-capture) 和 [OpenCV Python](https://github.com/opencv/opencv-python)。许可文件随 Python 包提供。
+- 逐帧导出使用 [OpenCV Python](https://github.com/opencv/opencv-python) 解码圆盘视频，实时窗口采集使用 [Windows Capture](https://github.com/NiiightmareXD/windows-capture)。许可文件随 Python 包提供。
 - [ffprobe-static b6.1.1](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)，GNU GPL v3.0；完整许可证位于 `required-programs/.tools/ffprobe/6.1.1/LICENSE`。
 - MajdataBridge 使用 [.NET 8](https://github.com/dotnet/runtime) 自包含运行时，并在运行时调用 MajdataViewX 随附的 `MajdataEdit.dll`。桥接程序源码位于本仓库的 `tools/src/majdata_bridge/`。
 

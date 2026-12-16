@@ -1,4 +1,4 @@
-"""曲库多选与串行录制。一轮队列只移交一次实时预览，始终只提交当前一项。"""
+"""曲库多选与串行导出。一轮队列只移交一次实时预览，始终只提交当前一项。"""
 from __future__ import annotations
 
 from collections import Counter, deque
@@ -267,7 +267,7 @@ class BatchExport(QAbstractListModel):
             job = self._job.to_dict()
             status = job["status"]
             if status in ("running", "queued"):
-                self._update(job["step"] or "正在准备录制…", job["progress"])
+                self._update(job["step"] or "正在准备导出…", job["progress"])
                 return
             detail = ""
             if status == "completed":
@@ -279,7 +279,7 @@ class BatchExport(QAbstractListModel):
                 self._recorded += 1
                 self._seconds += monotonic() - self._job_started
             elif status == "failed":
-                detail = job.get("error") or "\n".join(job.get("logs", [])[-3:]) or "录制失败"
+                detail = job.get("error") or "\n".join(job.get("logs", [])[-3:]) or "导出失败"
             self._set(self._row, status, detail)
             self._job = None
         if self._stop.is_set():
@@ -298,7 +298,7 @@ class BatchExport(QAbstractListModel):
                 self._checking = None
                 if self._pending:
                     self._handoff = self._desk.live.before_recording()
-                    self._update("正在准备录制…")
+                    self._update("正在准备导出…")
             if self._handoff is not None:
                 if not self._handoff.done():
                     return
@@ -326,7 +326,7 @@ class BatchExport(QAbstractListModel):
                 self._set(self._row, "running")
         except Exception as exc:
             self._set(self._row, "failed", str(getattr(exc, "detail", exc)))
-        self._update("正在准备录制…")
+        self._update("正在准备导出…")
         if self._job is None:
             QTimer.singleShot(0, self, self._poll)
 

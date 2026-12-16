@@ -4,7 +4,7 @@ MajdataViewX 谱面预览视频录制
 ==============================
 通过 MajdataViewX 的 WebSocket 接口自动录制谱面预览视频，并兼容旧版 HTTP 接口。
 供网页分析及独立预览命令生成 outputs/{难度}/video/preview.mp4。
-桌面成片直录使用 movie_capture.py，仅复用这里的实时播放协议。
+桌面成片由 movie_render.py 复用录制协议，单独校时并合成 F11 界面。
 """
 
 import argparse
@@ -836,12 +836,16 @@ def majdatax_record_payload(song_dir: Path, difficulty: int, work_dir: Path,
 
 def post_record_majdatax(song_dir: Path, difficulty: int, work_dir: Path,
                          pv_path: Path | None) -> None:
-    """按设置成功→素材加载完成→启动录制的顺序发送请求，避免加载未完成就播放。"""
     setting, load, play = majdatax_record_payload(song_dir, difficulty, work_dir, pv_path)
     with SimpleWebSocket(MAJDATA_X_WS_HOST, MAJDATA_X_WS_PORT, MAJDATA_X_WS_PATH, timeout=10) as ws:
-        majdatax_request(ws, 0, setting, expected={200}, timeout=30)
-        majdatax_request(ws, 1, load, expected={206}, timeout=60)
-        majdatax_request(ws, 2, play, expected=None)
+        start_recording(ws, setting, load, play)
+
+
+def start_recording(ws: SimpleWebSocket, setting: dict, load: dict, play: dict) -> None:
+    """先等设置和素材加载完成，录制开始后即可断开控制连接。"""
+    majdatax_request(ws, 0, setting, expected={200}, timeout=30)
+    majdatax_request(ws, 1, load, expected={206}, timeout=60)
+    majdatax_request(ws, 2, play, expected=None)
 
 
 def video_is_complete(ffprobe: str, path: Path) -> bool:
@@ -958,6 +962,8 @@ def close_explorer_window_for_path(path: Path):
         ["powershell", "-NoProfile", "-Command", command],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=10,
     )
 
 
@@ -977,6 +983,8 @@ def stop_process_tree(process: subprocess.Popen):
         ["taskkill", "/PID", str(process.pid), "/T", "/F"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=10,
     )
 
 

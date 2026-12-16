@@ -231,8 +231,8 @@ GlassPopup {
             color: panel.error ? "#ff979d" : panel.muted
             text: panel.error || (panel.ratio > 1
                   ? "输出尺寸超过显示器分辨率，放大画面不会增加细节。"
-                  : Number(fpsField.text) > 60 ? "高帧率会增加录制负载，谱面画面的流畅度取决于预览帧率。"
-                  : "仅录制 F11 播放窗口。保存后对本曲库下次导出生效。")
+                  : Number(fpsField.text) > 60 ? "圆盘按设置的帧率逐帧生成。帧率越高，导出通常越慢。"
+                  : "按 F11 布局逐帧合成。保存后对本曲库下次导出生效。")
             font.pixelSize: 12
             wrapMode: Text.Wrap
         }

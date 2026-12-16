@@ -1,4 +1,4 @@
-"""桌面端一键导出，直接录制实时预览和节奏分析界面。"""
+"""桌面端一键导出，逐帧合成圆盘和节奏分析界面。"""
 from __future__ import annotations
 
 import argparse
@@ -23,7 +23,7 @@ def main(argv=None) -> int:
     parser.add_argument("--covers-only", action="store_true", help="只制作 16:9 和 4:3 封面，不录制视频")
     parser.add_argument("--cover-start-seconds", type=float,
                         help="封面节奏段起点（谱面秒数），自动对齐最近的节奏点。省略时自动选段")
-    parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # 兼容旧命令，每次均直录
+    parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # 兼容旧命令，每次均重新渲染
     defaults = MovieSettings()
     video = parser.add_argument_group("节奏解析视频导出设置")
     video.add_argument("--width", type=int, default=defaults.width, help="成片宽度，与高度一起指定偶数像素，默认跟随屏幕")

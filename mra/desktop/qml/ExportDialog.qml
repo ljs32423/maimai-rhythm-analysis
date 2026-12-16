@@ -61,7 +61,7 @@ GlassPopup {
                 Ink {
                     visible: !!panel.job.stripHeight
                     Layout.fillWidth: true
-                    text: "F11 直录   ·   节奏条 " + (panel.job.stripHeight || 0)
+                    text: "F11 逐帧合成   ·   节奏条 " + (panel.job.stripHeight || 0)
                           + " px   ·   键音 " + (panel.job.keyVolume ?? 100) + "%"
                     color: panel.muted; font.pixelSize: 12
                 }
@@ -83,7 +83,7 @@ GlassPopup {
             RowLayout {
                 Ink {
                     Layout.fillWidth: true
-                    text: panel.job.stopping ? "正在停止导出…" : panel.job.step || "正在准备录制"
+                    text: panel.job.stopping ? "正在停止导出…" : panel.job.step || "正在准备导出"
                     maximumLineCount: 2; wrapMode: Text.Wrap
                 }
                 Ink {

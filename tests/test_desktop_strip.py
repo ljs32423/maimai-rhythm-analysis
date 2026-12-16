@@ -299,6 +299,22 @@ class RhythmStripTests(unittest.TestCase):
         self.item.set_scene({}, {})
         self.assertIsNone(self.item._readout.layout)
 
+    def test_export_frames_scroll_smoothly_across_tiles_and_tempo_change(self):
+        item = self.item
+        item.setWidth(1440)
+        item.setHeight(146)
+        item.set_scene(*sample_scene())
+        pitch = 100 * 146 / 60
+        for fps in (60, 119, 120):
+            item.positionMs = 0.
+            start = item._content.x()
+            for frame in range(1, 6 * fps + 1):
+                item.positionMs = frame * 1000 / fps
+                seconds = frame / fps
+                # 先是 120 BPM，2 秒后转 60 BPM。整段滚动会多次跨越纹理边界。
+                beat = min(seconds, 2.) * 2 + max(0., seconds - 2.)
+                self.assertAlmostEqual(start - item._content.x(), pitch * beat, places=6)
+
     def test_scrolling_reuses_tiles_and_does_not_repaint_the_marker(self):
         item = self.item
         item.set_scene(*sample_scene())

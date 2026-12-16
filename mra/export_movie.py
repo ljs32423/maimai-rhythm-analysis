@@ -1,4 +1,4 @@
-"""实时录制桌面播放器的 F11 窗口，编码视频并单独生成两张封面。"""
+"""逐帧合成桌面播放器的 F11 画面，编码视频并单独生成两张封面。"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -16,9 +16,9 @@ from .difficulty import movie_cover_paths, movie_path
 from .ffmpeg_capabilities import detect_capabilities, encoder_args, require_binary
 from .majdata_runtime import require_viewer
 from .movie_audio import prepare_audio
-from .movie_capture import live_frames
 from .movie_cover import render_covers
 from .movie_panel import read_artwork
+from .movie_render import disc_frames, render_disc
 from .movie_settings import MovieSettings
 from .movie_strip import MovieStrip
 from .render_preview import RECORD_QUALITY
@@ -82,8 +82,8 @@ def _write_frames(pipe, source, recorder, frames, progress, fps=FPS):
         image = recorder.frame(pixels, index * 1000 / fps)
         pipe.write(image.constBits())
         if index % (fps // 2) == 0:
-            progress(.05 + index / frames * .93,
-                     f"正在直录 F11 播放界面  {index // fps} / {math.ceil(frames / fps)} 秒")
+            progress(index / frames,
+                     f"正在合成 F11 播放界面  {index // fps} / {math.ceil(frames / fps)} 秒")
 
 
 def _encode(command, source, recorder, frames, progress, fps=FPS):
@@ -246,7 +246,7 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
                  strip_zoom: float = 1., screen_name: str = "", on_cover_warning=print,
                  frame_source=None, cover_start_seconds: float | None = None,
                  settings: MovieSettings = DEFAULT_SETTINGS) -> Path:
-    """校验后发布整窗录像和两张封面。默认实时取谱面，也可提供已校时的播放器帧源。"""
+    """默认逐帧渲染圆盘，也可提供已校时的播放器帧源。校验后发布成片和两张封面。"""
     from .desktop.recording import recording_screen, recording_window
     from .desktop.workspace import load_chart
     from .export_player import _find_cover
@@ -265,7 +265,7 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         raise ValueError("导出目录中已有同名文件夹")
     require_binary("ffprobe")
     caps = detect_capabilities()
-    home = require_viewer(lambda text: progress(.01, text or "正在准备录制"))
+    home = require_viewer(lambda text: progress(.01, text or "正在准备导出"))
     loaded = load_chart(song_dir.parent, song_dir.name, difficulty)
     info, manifest, scene = loaded
     if info.get("stripError"):
@@ -284,19 +284,30 @@ def export_movie(song_dir: Path, difficulty: int, progress, output_dir: Path | N
         frames = math.ceil(duration * fps - .0001)
         with recording_window(song_dir.parent, loaded, strip_zoom, screen) as recorder:
             output_size = settings.output_size(recorder.size)
+            # 在启动编码器前完成耗时的第一阶段，硬编失败时也只需重做合成。
+            if frame_source is None:
+                disc = render_disc(song_dir, difficulty, frames, fps, work=Path(work), bpm=song.bpm,
+                                   tap_speed=recorder.player.property("speed"), progress=progress)
+            start = .51 if frame_source is None else .04
+            completed = start
+
+            def compose_progress(fraction, message):
+                nonlocal completed
+                completed = max(completed, start + (.98 - start) * fraction)
+                progress(completed, message)
+
             for codec in dict.fromkeys((caps.selected, "libx264")):
-                progress(.04, "正在启动全屏播放器")
-                print(f"整窗直录 {recorder.size}，轨道 {recorder.height} px，成片 {output_size}，{fps} fps，"
+                compose_progress(0., "正在准备合成全屏播放界面")
+                print(f"逐帧合成 {recorder.size}，轨道 {recorder.height} px，成片 {output_size}，{fps} fps，"
                       f"视频编码器 {codec}，共 {frames} 帧", flush=True)
                 command = _command(caps.ffmpeg, codec, audio, output, frames / fps, recorder.size, settings)
                 try:
                     if frame_source is None:
-                        source = live_frames(song_dir, difficulty, frames, fps,
-                                             tap_speed=recorder.player.property("speed"))
+                        source = disc_frames(disc, frames, fps)
                     else:
                         source = frame_source(song_dir, difficulty, frames, fps)
                     with closing(source):
-                        _encode(command, source, recorder, frames, progress, fps)
+                        _encode(command, source, recorder, frames, compose_progress, fps)
                     progress(.99, "正在校验画面、帧数和音轨")
                     _verify(output, frames, output_size, fps)
                     break

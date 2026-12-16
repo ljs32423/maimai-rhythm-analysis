@@ -9,6 +9,7 @@ import unittest
 import wave
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem
@@ -48,6 +49,7 @@ class ExportMovieTests(unittest.TestCase):
             audio.setparams((1, 2, 8000, 0, "NONE", ""))
             audio.writeframes(bytes(16000))
         self.enterContext(patch.object(movie, "require_viewer", return_value=self.root))
+        self.render_disc = self.enterContext(patch.object(movie, "render_disc", return_value=self.root / "temp.mp4"))
         self.audio = self.enterContext(patch.object(movie, "prepare_audio", return_value=1.))
         self.target = movie.movie_path(self.root, 6, "Test:Song / 01?")
         self.notify = Mock()
@@ -287,6 +289,8 @@ class ExportMovieTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "帧数"):
                 self.export()
         self.assertEqual(encode.call_count, 2)
+        self.render_disc.assert_called_once()
+        self.assertIsNot(encode.call_args_list[0].args[1], encode.call_args_list[1].args[1])
         for call, codec in zip(encode.call_args_list, ("h264_nvenc", "libx264")):
             self.assertIn(codec, call.args[0])
             self.assertEqual(call.args[3], 60)
@@ -359,6 +363,7 @@ class ExportMovieTests(unittest.TestCase):
             path = movie.export_movie(self.root, 6, self.notify, strip_zoom=1.5,
                                       frame_source=frames, settings=settings)
         self.assertEqual(times, [i * 1000 / 30 for i in range(30)])
+        self.render_disc.assert_not_called()
         self.assertEqual(self.audio.call_args.kwargs["key_volume"], 0)
         movie._verify(path, 30, (640, 360), 30)
         with self.assertRaises(movie._EncodingError):
@@ -386,10 +391,9 @@ class ExportMovieTests(unittest.TestCase):
                             "sine=frequency=660:duration=1", str(output)], check=True)
             return 1.
 
-        def frames(folder, difficulty, count, fps, *, tap_speed):
+        def frames(path, count, fps):
             side = 256
-            self.assertEqual(tap_speed, 7.5)
-            self.assertEqual((folder, difficulty, count, fps), (self.root, 6, 60, 60))
+            self.assertEqual((path, count, fps), (self.render_disc.return_value, 60, 60))
             picture = np.full((side, side, 4), [0, 0, 255, 255], np.uint8)
             for _ in range(count):
                 yield picture
@@ -397,8 +401,13 @@ class ExportMovieTests(unittest.TestCase):
         self.audio.side_effect = audio
         cap = SimpleNamespace(ffmpeg=ffmpeg, selected="libx264")
         with patch.object(movie, "detect_capabilities", return_value=cap), \
-                patch.object(movie, "live_frames", side_effect=frames):
+                patch.object(movie, "disc_frames", side_effect=frames):
             path = self.export()
+        self.assertEqual(self.render_disc.call_args.args, (self.root, 6, 60, 60))
+        self.assertEqual(self.render_disc.call_args.kwargs["tap_speed"], 7.5)
+        self.assertFalse(self.render_disc.call_args.kwargs["work"].exists())
+        values = [call.args[0] for call in self.notify.call_args_list]
+        self.assertEqual(values, sorted(values))
         self.assertEqual(path, self.target)
         self.assertEqual(list(self.root.rglob("*.mp4")), [path])
         self.assertCountEqual(path.parent.iterdir(), [path, *movie_cover_paths(path).values()])
@@ -422,6 +431,15 @@ class ExportMovieTests(unittest.TestCase):
         a, b, c = [strip[i*length:(i+1)*length] for i in (0, 8, 22)]
         self.assertGreater(sum(abs(x-y) for x, y in zip(a, c)),
                            5 * sum(abs(x-y) for x, y in zip(a, b)))
+        # 直接在编码后的成片搜索每一帧的水平位移，避开固定的 BPM 和判定圈。
+        images = np.frombuffer(strip, np.uint8).reshape(60, 100, width, 3)
+        expected = track_height * 1.8 * 120 / (60 * 60)
+        margin = round(2 * expected) + 4
+        for i in range(12, 30):
+            prev = images[i, :, width // 4:]
+            curr = images[i + 1, :, width // 4:-margin]
+            scores = cv2.matchTemplate(prev, curr, cv2.TM_CCOEFF_NORMED)
+            self.assertAlmostEqual(int(scores.argmax()), expected, delta=1.1)
         middle = layout.side // 2
         center = pixels(f"8:8:{layout.left + middle}:{middle}")
         self.assertLess(max(pixels(f"12:12:{layout.left}:0")), 12)

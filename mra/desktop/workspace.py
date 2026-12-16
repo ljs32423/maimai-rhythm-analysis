@@ -567,7 +567,7 @@ class Workspace(QObject):
                               fps=settings.fps, videoSize=f"{size[0]} × {size[1]}", keyVolume=settings.key_volume,
                               stripZoom=zoom, stripHeight=export_height(height, zoom),
                               outputName=target.name, keepBoth=not overwrite,
-                              status="queued", step="正在准备录制解析界面")
+                              status="queued", step="正在准备逐帧导出")
         self.jobChanged.emit()
         self._handoff = self.live.before_recording()
         self._timer.start()

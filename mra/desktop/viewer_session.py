@@ -50,6 +50,7 @@ class ViewerSession:
         self._loaded: dict | None = None
         self._setting: dict | None = None
         self._paused = False
+        self._recording = False
         self._volume = 1.0
         self._native_keys = False
         self._mix_dir = None
@@ -107,6 +108,16 @@ class ViewerSession:
         except Exception:
             self.close()
             raise
+
+    def start_recording(self, setting: dict, load: dict, play: dict) -> None:
+        """专用导出会话。v6 逐帧录制会自行启动 FFmpeg，结束时一并释放。"""
+        from .. import render_preview as rp
+
+        self.start()
+        self._recording = True
+        rp.start_recording(self._ws, setting, load, play)
+        self._ws.close()
+        self._ws = None
 
     def _request(self, kind: int, reply: int, data: dict | None = None) -> dict:
         from .. import render_preview as rp
@@ -303,6 +314,12 @@ class ViewerSession:
         if ws is not None:
             with suppress(OSError):
                 ws.close()
+        if self._recording and process is not None:
+            from .. import render_preview as rp
+
+            self._recording = False
+            with suppress(OSError, subprocess.TimeoutExpired):
+                rp.stop_process_tree(process)
         if process is not None and process.poll() is None:
             with suppress(ProcessLookupError):
                 process.terminate()

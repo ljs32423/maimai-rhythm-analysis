@@ -1,4 +1,4 @@
-"""在播放器正常播放时录制 Qt Quick 的整窗输出，不访问桌面。"""
+"""逐帧读取 Qt Quick 的整窗输出，不访问桌面。"""
 from __future__ import annotations
 
 from collections import deque
@@ -20,7 +20,7 @@ def available(window):
 
 
 class WindowCapture:
-    """按原速播放，在交换缓冲区前请求 GPU 回读。解码和写管道均在后台。"""
+    """由帧序号驱动播放器，在交换缓冲区前请求 GPU 回读。解码和写管道均在后台。"""
 
     def __init__(self, recorder, frames, fps, progress):
         self.recorder = recorder
@@ -137,13 +137,13 @@ class WindowCapture:
                 # result.data 的 Python 视图归回读对象所有。队列要独立持有共享存储。
                 self.outputs.put_nowait(QByteArray(data))
                 self.captured += 1
-                if self.captured % 30 == 0:
-                    self.progress(.05 + .93 * self.captured / self.frames,
-                                  f"正在实时录制 F11 窗口  {self.captured // self.fps} 秒")
+                if self.captured % (self.fps // 2) == 0:
+                    self.progress(self.captured / self.frames,
+                                  f"正在合成 F11 播放界面  {self.captured // self.fps} 秒")
             if self.start is None or self.armed or self.timer.isActive():
                 return
-            wait = self.start + self.presented / self.fps - monotonic()
-            self.timer.start(max(0, round(wait * 1000)))
+            # 画面由帧号决定，编码跟不上时由队列限速，空闲时无需等待真实播放时间。
+            self.timer.start(0)
         except Exception as exc:
             self.errors.put(exc)
             self.loop.quit()
@@ -155,7 +155,7 @@ class WindowCapture:
             self.last_count = self.written
             self.active = monotonic()
         elif monotonic() - self.active > (15 if self.written else 120):
-            self.errors.put(RuntimeError("实时录制没有收到连续的播放画面"))
+            self.errors.put(RuntimeError("合成时没有收到连续的播放画面"))
             self.loop.quit()
 
     def record(self, source, pipe):
@@ -186,6 +186,6 @@ class WindowCapture:
         if not self.errors.empty():
             raise self.errors.get()
         if not self.presented == self.captured == self.written == self.frames:
-            raise RuntimeError(f"实时录制提前结束，写入了 {self.written}/{self.frames} 帧")
+            raise RuntimeError(f"画面合成提前结束，写入了 {self.written}/{self.frames} 帧")
         seconds = monotonic() - self.start
-        print(f"实时录制完成  {self.written} 帧，耗时 {seconds:.2f} 秒", flush=True)
+        print(f"画面合成完成  {self.written} 帧，耗时 {seconds:.2f} 秒", flush=True)
