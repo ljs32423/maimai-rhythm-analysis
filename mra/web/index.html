@@ -1,0 +1,130 @@
+<!doctype html>
+<!-- 本地 Web 工作区入口。固定 ID 是 app.js 的节点契约；样式统一由 app.css 管理。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Maimai Rhythm Analysis</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Maimai Rhythm Analysis</h1>
+    </div>
+    <div class="library-actions">
+      <button id="refreshButton">刷新歌曲</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 歌曲库数据异步加载；计数、卡片及“再显示”按钮由同一个渲染流程维护。 -->
+    <section class="library-heading">
+      <div class="song-total">
+        <h2>歌曲库</h2>
+        <span id="songCount" role="status"></span>
+      </div>
+      <div class="song-order">
+        <label for="sortBy">排序</label>
+        <select id="sortBy">
+          <option value="">默认顺序</option>
+          <option value="version">版本</option>
+          <option value="title">曲名</option>
+          <option value="artist">艺术家</option>
+          <option value="bpm">BPM</option>
+          <option value="level" id="levelOrder">最高定数</option>
+          <option value="genre">分类</option>
+          <option value="chart_type">谱面类型</option>
+          <option value="count">谱面数量</option>
+          <option value="short_id">歌曲编号</option>
+        </select>
+        <button id="sortDirection" class="secondary" disabled>↑ 升序</button>
+      </div>
+    </section>
+    <div class="library-filters" role="search" aria-label="筛选歌曲">
+      <input id="searchInput" type="search" aria-label="搜索歌曲" placeholder="搜索曲名、艺术家、编号或谱面类型">
+      <details id="versionFilter" class="song-filter" name="song-filter" aria-label="版本">
+        <summary>全部版本</summary>
+        <div class="filter-options"><button type="button">全部版本</button><div></div></div>
+      </details>
+      <details id="genreFilter" class="song-filter" name="song-filter" aria-label="分类">
+        <summary>全部分类</summary>
+        <div class="filter-options"><button type="button">全部分类</button><div></div></div>
+      </details>
+      <details id="typeFilter" class="song-filter" name="song-filter" aria-label="谱面类型">
+        <summary>全部类型</summary>
+        <div class="filter-options"><button type="button">全部类型</button><div></div></div>
+      </details>
+      <details id="difficultyFilter" class="song-filter" name="song-filter" aria-label="难度">
+        <summary>全部难度</summary>
+        <div class="filter-options"><button type="button">全部难度</button><div></div></div>
+      </details>
+      <button id="clearFilters" class="secondary" disabled>清空筛选</button>
+    </div>
+    <!-- 加载时放骨架卡片，成功后放歌曲卡片；点击/键盘事件委托到此容器。 -->
+    <section id="songGrid" class="song-grid"></section>
+    <div class="load-more">
+      <button id="loadMoreButton" class="secondary hidden">再显示 120 首</button>
+    </div>
+
+    <!-- 打开歌曲后显示工作区；切换难度会同时加载拍号与扫键两个编辑器。 -->
+    <section id="workspace" class="workspace hidden">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">WORKSPACE</p>
+          <h2 id="workspaceTitle">歌曲</h2>
+        </div>
+        <button id="closeWorkspace" class="secondary">关闭</button>
+      </div>
+      <!-- 难度按钮由歌曲详情生成，颜色表示难度，圆点表示该难度已有产物的状态。 -->
+      <div id="difficultyTabs" class="tabs"></div>
+      <div class="workspace-actions panel">
+        <!-- “强制重建并重新对齐”复选框随“开始分析”提交，作为任务的 force 标志。 -->
+        <label class="check"><input id="forceInput" type="checkbox"> 强制重建并重新对齐</label>
+        <button id="runButton" disabled>开始分析</button>
+        <a id="analysisLink" class="button-link disabled" target="_blank" rel="noopener">打开分析页面</a>
+      </div>
+      <!-- 每个难度独立保存拍号和扫键修正。 -->
+      <div class="editors">
+        <section class="panel">
+          <div class="editor-title">
+            <h3>拍号文件</h3>
+            <button id="saveMeterButton">保存拍号</button>
+          </div>
+          <textarea id="meterEditor" spellcheck="false"></textarea>
+        </section>
+        <section class="panel" id="sweepPanel" aria-label="扫键标记">
+          <div class="editor-title">
+            <h3>扫键标记</h3>
+            <button id="saveSweepButton" disabled>保存标记</button>
+          </div>
+          <div class="sweep-tools">
+            <button class="secondary" id="undoSweep" title="Ctrl + Z" disabled>撤销</button>
+            <button class="secondary" id="redoSweep" title="Ctrl + Y" disabled>重做</button>
+            <button class="secondary" id="clearSweeps" disabled>清空</button>
+            <button class="secondary" id="autoSweeps" disabled>恢复自动识别</button>
+          </div>
+          <div id="sweepSummary" role="status"></div>
+          <div id="sweepPoints" aria-label="点击键位切换扫键起点"></div>
+          <p class="sweep-help">按小节排列，点击键位切换标记。蓝色为扫键起点，橙色下划线表示人工修正。</p>
+        </section>
+      </div>
+      <!-- 后台任务区域通过 SSE 快照更新；停止按钮发送取消请求，终态由后端确认。 -->
+      <section class="panel job-panel">
+        <div class="progress"><span id="progressBar"></span></div>
+        <div class="job-line">
+          <strong id="jobStatus">尚未启动任务</strong>
+          <button id="cancelButton" class="danger hidden">停止任务</button>
+        </div>
+        <div id="jobTimings" class="job-timings hidden"></div>
+        <pre id="jobLog"></pre>
+      </section>
+    </section>
+  </main>
+  <!-- 全页共用的短时通知节点；脚本控制内容、颜色和隐藏时机。 -->
+  <div id="toast" class="toast hidden"></div>
+  <!-- 脚本放在文末，使启动时绑定事件所需的固定节点均已创建。 -->
+  <script src="/static/app.js"></script>
+</body>
+</html>

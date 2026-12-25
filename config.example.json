@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "songs_root": "songs",
+  "web": {
+    "host": "127.0.0.1",
+    "port": 0,
+    "open_browser": true
+  }
+}
