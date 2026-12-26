@@ -3,7 +3,7 @@
 把 maimai 谱面分析为节奏事件，并输出共享布局的 SVG、PNG 和绘图原语。
 
 处理流程：原始音符 → 5 毫秒同时押分组 → 逐个读取实际拍距 → 扫键标记 →
-像素原语 → 不同渲染后端。原语也供原生播放器导出复用，样式集中在这里。
+像素原语 → 不同渲染后端。原生播放器也复用这些原语，样式集中在这里。
 
 当前长条图的横轴按四分音符拍位映射，缩放由 PX_PER_BEAT 统一决定；
 同时押合并成一个节奏点，填色表示临近音符间隔的时值，白底文字表示到
@@ -29,7 +29,7 @@ import warnings
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
-from itertools import combinations, pairwise
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +54,7 @@ from .meter import MeterMap, ensure_meter_file  # noqa: E402
 from .label_layout import (LABEL_CHAR_WIDTH, MIN_LABEL_SIZE, ValueLabel,  # noqa: E402
                            label_primitives)
 from .song_library import PROJECT_ROOT, find_song_dirs  # noqa: E402
+from .sweep_detection import mark_sweep_starts as _mark_sweep_starts  # noqa: E402
 from .sweep_marks import ensure_sweep_maidata  # noqa: E402
 from .sweeps import apply_sweep_marks  # noqa: E402
 from .build_cache import BuildCache, file_fingerprint, fingerprint_digest  # noqa: E402
@@ -101,14 +102,6 @@ def tuplet_judge(nv) -> int:
 
 
 # ============ 节奏事件 ============
-# 扫键判定参数：最短 3 个音符；SWEEP_INTERVAL_TOLERANCE 用于把“同拍
-# （间隔为 0）”与真正的紧密一步区分开，避免把双押当扫键步进。
-SWEEP_MIN_NOTES = 3
-SWEEP_MAX_INTERVAL_BEATS = 4 / 16  # 16分音符，或更密
-SWEEP_TWO_HAND_MAX_INTERVAL_BEATS = 4 / 16
-SWEEP_INTERVAL_TOLERANCE = 1e-6
-
-
 @lru_cache(maxsize=1024)
 def _fraction_to_nv_label(frac: Fraction):
     """把四分拍间隔换成 (时值, 标签)，例如 1/2 拍对应八分音符 8。
@@ -125,359 +118,6 @@ def _fraction_to_nv_label(frac: Fraction):
     if six.denominator == 1 and frac < 4:
         return int(six), str(int(six)) + '.'
     return four, f"{four.numerator}/{four.denominator}"
-
-
-def _event_outer_buttons(event) -> frozenset[int]:
-    """返回事件内实际按下的外圈按钮集合，排除独立记录的 SLIDE 路径对象。"""
-    return frozenset(
-        note.button
-        for note in event.get('notes', [])
-        if note.note_type != NoteType.SLIDE and 1 <= note.button <= 8
-    )
-
-
-def _event_single_outer_button(event) -> int | None:
-    """仅含一个不同外圈按钮时返回编号；多按钮或纯触摸事件返回 None。"""
-    buttons = _event_outer_buttons(event)
-    return next(iter(buttons)) if len(buttons) == 1 else None
-
-
-def _is_dense_sweep_gap(events, left: int, right: int) -> bool:
-    """判断两个事件是否有正间隔且不大于扫键密度上限，单位为四分拍。"""
-    gap = events[right]['beat'] - events[left]['beat']
-    return (SWEEP_INTERVAL_TOLERANCE < gap <=
-            SWEEP_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE)
-
-
-def _is_dense_two_hand_sweep_gap(events, left: int, right: int) -> bool:
-    """按双手扫键的独立密度阈值检查事件间隔，避免误把同时事件当作一步。"""
-    gap = events[right]['beat'] - events[left]['beat']
-    return (SWEEP_INTERVAL_TOLERANCE < gap <=
-            SWEEP_TWO_HAND_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE)
-
-
-def _outer_button_direction(current: int, following: int) -> int:
-    """返回环形相邻按钮的方向：编号递增为 +1，递减为 -1，不相邻为 0。"""
-    delta = (following - current) % 8
-    if delta == 1:
-        return 1
-    if delta == 7:
-        return -1
-    return 0
-
-
-def _sweep_step(events, left: int, right: int) -> int:
-    """检查两个单按钮事件能否构成紧密的一步扫键，返回方向或 0。"""
-    if not _is_dense_sweep_gap(events, left, right):
-        return 0
-    current = _event_single_outer_button(events[left])
-    following = _event_single_outer_button(events[right])
-    if current is None or following is None:
-        return 0
-    return _outer_button_direction(current, following)
-
-
-def _sweep_start_direction(events, index: int) -> int:
-    """用连续三事件确认扫键方向；首事件可有一或两个按钮，后两项须单按钮。
-
-    先由后两键确定方向，再反推首键应在的位置，允许扫键头同拍附带一键。
-    """
-    if index + 2 >= len(events) or not _is_dense_sweep_gap(events, index, index + 1):
-        return 0
-
-    head_buttons = _event_outer_buttons(events[index])
-    if not 1 <= len(head_buttons) <= 2:
-        return 0
-
-    direction = _sweep_step(events, index + 1, index + 2)
-    if direction == 0:
-        return 0
-    second = _event_single_outer_button(events[index + 1])
-    expected_head = ((second - direction - 1) % 8) + 1
-    return direction if expected_head in head_buttons else 0
-
-
-def _advance_outer_button(button: int, direction: int) -> int:
-    """在 1 到 8 的环形按钮编号上按方向前进一步，自动处理 8/1 交界。"""
-    return ((button + direction - 1) % 8) + 1
-
-
-def _ends_trill(events, end: int) -> bool:
-    """末四键是密集的 A,B,A,B 时，不能借最后一对凑出一段三扫。"""
-    if end < 3 or not all(_is_dense_sweep_gap(events, i, i + 1)
-                          for i in range(end - 3, end)):
-        return False
-    a, b, c, d = map(_event_single_outer_button, events[end - 3:end + 1])
-    if a is None or b is None or a != c or b != d:
-        return False
-    # 3,4,5,4,5,6 中第一对 4,5 属于前一个三扫，保留第二个 4 的起点。
-    direction = _outer_button_direction(a, b)
-    return direction != 0 and (end < 4 or _sweep_start_direction(events, end - 4) != direction)
-
-
-def _two_hand_sweep_end(events, index: int) -> int | None:
-    """追踪双手扫键并返回最后一个事件下标；不足最短长度时返回 None。
-
-    状态保存两只手的当前位置和固定方向，枚举起始双押的两种手部配对。
-    支持平行、相向、背向扫动，以及共用一个起点/终点；中途必须持续满足
-    紧密间隔和预测键位，合流到单键时结束当前双手序列。
-    """
-    if index + 2 >= len(events):
-        return None
-    if not _is_dense_two_hand_sweep_gap(events, index, index + 1):
-        return None
-
-    head = tuple(sorted(_event_outer_buttons(events[index])))
-    following = tuple(sorted(_event_outer_buttons(events[index + 1])))
-    if len(following) != 2 or not 1 <= len(head) <= 3:
-        return None
-
-    states: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    if len(head) == 1:
-        # 同一首键可向两侧分叉，但下一组必须恰好是其两个相邻按钮。
-        directions = tuple(
-            _outer_button_direction(head[0], next_button)
-            for next_button in following
-        )
-        if set(directions) == {-1, 1} and not _ends_trill(events, index):
-            states.append((following, directions))
-    else:
-        # 三押中可有两键开始移动；枚举这两键，把第三键视为同拍附加音符。
-        for moving_head in combinations(head, 2):
-            for assigned_following in (following, (following[1], following[0])):
-                directions = tuple(
-                    _outer_button_direction(current, next_button)
-                    for current, next_button
-                    in zip(moving_head, assigned_following)
-                )
-                if all(directions):
-                    states.append((assigned_following, directions))
-    if not states:
-        return None
-
-    end = index + 1
-    while end + 1 < len(events):
-        if not _is_dense_two_hand_sweep_gap(events, end, end + 1):
-            break
-        next_buttons = _event_outer_buttons(events[end + 1])
-        if len(next_buttons) not in (1, 2):
-            break
-        next_states = []
-        converged = False
-        for positions, directions in states:
-            expected = tuple(
-                _advance_outer_button(button, direction)
-                for button, direction in zip(positions, directions)
-            )
-            expected_buttons = set(expected)
-            if (len(next_buttons) == 2
-                    and len(expected_buttons) == 2
-                    and expected_buttons == next_buttons):
-                next_states.append((expected, directions))
-            elif (len(next_buttons) == 1
-                  and len(expected_buttons) == 1
-                  and expected_buttons == next_buttons):
-                converged = True
-        if converged:
-            end += 1
-            break
-        if not next_states:
-            break
-        states = next_states
-        end += 1
-
-    return end if end - index + 1 >= SWEEP_MIN_NOTES else None
-
-
-def _is_axis_interaction(events, start: int, end: int) -> bool:
-    """识别嵌在轴键交互中的三键阶梯，避免把轴键节奏误报为扫键。
-
-    例如 6,5,6,7,6 中重复的 6 是轴；中间 5,6,7 虽连续相邻，前后关系
-    仍表明它属于轴键交互。仅对恰好最短长度且前后都有密集事件的段检查。
-    """
-    if end - start + 1 != SWEEP_MIN_NOTES:
-        return False
-    if start == 0 or end + 1 >= len(events):
-        return False
-    if not all(
-        _is_dense_sweep_gap(events, left, left + 1)
-        for left in range(start - 1, end + 1)
-    ):
-        return False
-
-    previous = _event_single_outer_button(events[start - 1])
-    middle = _event_single_outer_button(events[start + 1])
-    if previous is None or previous != middle:
-        return False
-    # 单键交互可以双押收尾，例如 6,5,6,7,6/8 或 3,4,3,2,4/7。
-    following = _event_outer_buttons(events[end + 1])
-    if len(following) == 1:
-        return middle in following
-    head = _event_single_outer_button(events[start])
-    return len(following) == 2 and head is not None and (head in following or middle in following)
-
-
-def _single_hand_path_continues(events, start: int, target: int,
-                                direction: int) -> bool:
-    """判断单手扫键是否持续到后面的多押，用于去掉中段误识别的扫键头。
-
-    同拍可附带另一手按键，两步之间也容许一枚孤立附加键，但移动手必须
-    在密度阈值内到达下一个相邻按钮；真正开始双手扫键的位置不会被抑制。
-    """
-    if target <= start:
-        return False
-    if _two_hand_sweep_end(events, target) is not None:
-        return False
-
-    second = _event_single_outer_button(events[start + 1])
-    if second is None:
-        return False
-    moving_button = _advance_outer_button(second, -direction)
-    if moving_button not in _event_outer_buttons(events[start]):
-        return False
-
-    last_moving_index = start
-    incidental_count = 0
-    for index in range(start + 1, target + 1):
-        buttons = _event_outer_buttons(events[index])
-        if not 1 <= len(buttons) <= 2:
-            return False
-        expected = _advance_outer_button(moving_button, direction)
-        moving_gap = (
-            events[index]['beat'] - events[last_moving_index]['beat']
-        )
-        if expected in buttons:
-            if not (
-                SWEEP_INTERVAL_TOLERANCE < moving_gap
-                <= SWEEP_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE
-            ):
-                return False
-            moving_button = expected
-            last_moving_index = index
-            incidental_count = 0
-            continue
-
-        # 两步之间允许另一手插入一次孤立单键；连续插入、到目标仍未移动，
-        # 或导致移动间隔过长时，都说明原来的连续单手路径已中断。
-        incidental_count += 1
-        if (index == target or len(buttons) != 1 or incidental_count > 1
-                or moving_gap >=
-                SWEEP_MAX_INTERVAL_BEATS + SWEEP_INTERVAL_TOLERANCE):
-            return False
-    return True
-
-
-def _suppress_mid_sweep_chord_heads(events) -> None:
-    """原地移除同方向连续扫动中的重复首键标记，保留真正开始的位置。"""
-    active_start = None
-    active_direction = 0
-    for index, event in enumerate(events):
-        if not event.get('is_sweep_start'):
-            continue
-        direction = _sweep_start_direction(events, index)
-        if direction == 0:
-            continue
-        if (active_start is not None
-                and direction == active_direction
-                and _single_hand_path_continues(
-                    events, active_start, index, direction,
-                )):
-            event['is_sweep_start'] = False
-            continue
-        active_start = index
-        active_direction = direction
-
-
-def _mark_two_hand_sweep_starts(events) -> None:
-    """原地标注双手序列首事件；已识别序列的尾键仍可作为下一段起点。"""
-    index = 0
-    while index + SWEEP_MIN_NOTES - 1 < len(events):
-        end = _two_hand_sweep_end(events, index)
-        if end is None:
-            index += 1
-            continue
-        events[index]['is_sweep_start'] = True
-        index = end
-
-
-def _is_dense_triple(events, start: int) -> bool:
-    """交接时每只手各走两步等拍距的相邻键，两手可以使用不同细分。"""
-    if not (_is_dense_two_hand_sweep_gap(events, start, start + 1)
-            and _is_dense_two_hand_sweep_gap(events, start + 1, start + 2)):
-        return False
-    first = events[start + 1]['beat'] - events[start]['beat']
-    second = events[start + 2]['beat'] - events[start + 1]['beat']
-    return abs(first - second) <= SWEEP_INTERVAL_TOLERANCE
-
-
-def _mark_staggered_sweep_starts(events) -> None:
-    """识别 1,2,3/7,6,2/5 这类双手交接的三扫，分别标记 1 和 3/7。
-
-    交接双押的一键收扫、另一键起扫。两侧都须走完三键，不能只凭交互
-    末尾的两个单键和双押中的一个键补标。相邻双押可能是同一手连扫。
-    """
-    for joint in range(2, len(events) - 2):
-        if len(events[joint]['notes']) < 2:
-            continue
-        chord = _event_outer_buttons(events[joint])
-        if len(chord) != 2 or _outer_button_direction(*chord):
-            continue
-        start = joint - 2
-        if not (_is_dense_triple(events, start) and _is_dense_triple(events, joint)):
-            continue
-        left = _event_single_outer_button(events[joint - 1])
-        right = _event_single_outer_button(events[joint + 1])
-        if left is None or right is None or left == right or _ends_trill(events, joint - 1):
-            continue
-        heads = _event_outer_buttons(events[start])
-        tails = _event_outer_buttons(events[joint + 2])
-        if not (1 <= len(heads) <= 2 and 1 <= len(tails) <= 2):
-            continue
-
-        a, b = chord
-        for finish, begin in ((a, b), (b, a)):
-            incoming = _outer_button_direction(left, finish)
-            outgoing = _outer_button_direction(begin, right)
-            if not incoming or not outgoing:
-                continue
-            head = _advance_outer_button(left, -incoming)
-            if head not in heads or _advance_outer_button(right, outgoing) not in tails:
-                continue
-            # 接在长扫末尾时只补另一只手的起点，交互末键则允许另起三扫。
-            continuing = (start > 0 and _sweep_start_direction(events, start - 1) == incoming
-                          and not _ends_trill(events, start))
-            if not continuing:
-                events[start]['is_sweep_start'] = True
-            events[joint]['is_sweep_start'] = True
-            break
-
-
-def _mark_sweep_starts(events) -> None:
-    """原地重建单手、双手同步和交接扫键起点，之后由 sweeps 叠加人工修正。"""
-    for event in events:
-        event['is_sweep_start'] = False
-
-    index = 0
-    while index + SWEEP_MIN_NOTES - 1 < len(events):
-        direction = _sweep_start_direction(events, index)
-        if direction == 0 or _ends_trill(events, index + 1):
-            # 交互之后仍可能接真正的扫键，从最后一键重新确认方向和长度。
-            index += 1
-            continue
-
-        end = index + SWEEP_MIN_NOTES - 1
-        while end + 1 < len(events) and _sweep_step(events, end, end + 1) == direction:
-            end += 1
-
-        if (end - index + 1 >= SWEEP_MIN_NOTES
-                and not _is_axis_interaction(events, index, end)):
-            events[index]['is_sweep_start'] = True
-
-        # 尾键也可能是反方向扫键的转折首键，因此继续从尾键而不是下一键扫描。
-        index = end
-    _suppress_mid_sweep_chord_heads(events)
-    _mark_two_hand_sweep_starts(events)
-    _mark_staggered_sweep_starts(events)
 
 
 def compute_rhythm_events(chart: Chart):
@@ -558,8 +198,8 @@ SEGMENT_BEATS = 8         # 控制 GPU 纹理宽度；在高 DPI 屏上也避免
 # 暴露单侧纹理的透明边，因此相邻两段都跨过逻辑边界绘制相同内容。
 STRIP_SEGMENT_BLEED_PX = 4
 # 分段 SVG 格式标记：前端据此识别旧格式分段并自动重建。
-STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v10 -->"
-VISUAL_BUILD_REVISION = 9
+STRIP_SEGMENT_MARKER = "<!-- mra-strip-seg:v13 -->"
+VISUAL_BUILD_REVISION = 12
 NOTE_R = 11.5             # 节奏点填充半径；外环与填充之间保留 1px 黑色间隔
 NOTE_RING_GAP = 1.0       # 节奏点填充与外环之间的黑色间隔
 NOTE_RING_W = 1.0         # 节奏点外环宽度（不影响终点空心圆）
@@ -737,7 +377,7 @@ def _meter_grid_positions(meter_map: MeterMap, start: float,
 # ============ 原语构造 (SVG 与 matplotlib 共用) ============
 # 原语统一使用 (kind, *args) 元组，坐标均为逻辑像素，原点在左上角。
 # 列表顺序也是覆盖顺序：背景 → 网格/变速标签 → 节奏点与时值文字。
-# SVG、matplotlib 和原生播放器导出都按同一参数约定读取这些元组。
+# SVG、matplotlib 和原生播放器都按同一参数约定读取这些元组。
 # 白底时值沿用 text 的前九项，追加最大字宽。
 
 def build_primitives(events, row_beats, total_beats, bpm, chart, meter_map=None, *,
