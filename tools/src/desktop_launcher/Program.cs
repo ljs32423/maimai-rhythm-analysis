@@ -31,6 +31,7 @@ internal static class Program
             {
                 // 配套解释器使用独立的 ._pth，由 sitecustomize 加入应用目录。
                 start.FileName = Path.Combine(bundle, @".tools\python\3.12.10\python.exe");
+                start.Arguments = "-B " + start.Arguments;
                 start.EnvironmentVariables["MRA_APP_ROOT"] = Root;
             }
             else if (!File.Exists(start.FileName))

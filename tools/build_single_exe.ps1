@@ -27,8 +27,30 @@ if ($hash -ne ((Get-Content -LiteralPath "$archive.sha256" -Raw) -split '\s+')[0
     throw "ZIP 的 SHA-256 校验失败。"
 }
 
-# 编译器直接嵌入原始 ZIP。只把版本、包内前缀和校验值写进启动器。
-$stage = Join-Path $release (".single-" + [Guid]::NewGuid().ToString("N"))
+# 运行组件不随应用版本、压缩顺序、时间戳变化。使用相对文件名和解压后的内容计算标识。
+$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    $entries = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
+    $prefix = "$name/required-programs/"
+    foreach ($entry in $zip.Entries) {
+        if (!$entry.Name -or !$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        $inputStream = $entry.Open()
+        try {
+            $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputStream))
+            $entries.Add($entry.FullName.Substring($prefix.Length), $digest)
+        } finally { $inputStream.Dispose() }
+    }
+    if (!$entries.Count) { throw "未找到运行组件。" }
+    $identity = [Text.StringBuilder]::new()
+    foreach ($entry in $entries.GetEnumerator()) {
+        [void]$identity.Append($entry.Value).Append(' ').Append($entry.Key).Append("`n")
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($identity.ToString())
+    $runtimeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+} finally { $zip.Dispose() }
+
+# 编译器仍直接嵌入原始 ZIP。
+$stage = Join-Path $release (".s-" + [Guid]::NewGuid().ToString("N").Substring(0, 12))
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     $metadata = Join-Path $stage "Build.cs"
@@ -42,6 +64,7 @@ using System.Reflection;
 internal static class Build {
     public const string Prefix = "$name/";
     public const string Hash = "$hash";
+    public const string RuntimeHash = "$runtimeHash";
 }
 "@ | Set-Content -LiteralPath $metadata -Encoding utf8
     $options = @(
@@ -49,7 +72,8 @@ internal static class Build {
         "/reference:System.IO.Compression.dll", "/reference:System.Drawing.dll",
         "/reference:System.Windows.Forms.dll", "/resource:$archive,package.zip",
         "/win32icon:$(Join-Path $PSScriptRoot '..\maimai-rhythm-analysis.ico')",
-        "/out:$binary", $metadata, (Join-Path $PSScriptRoot "src\desktop_launcher\SingleFile.cs")
+        "/out:$binary", $metadata, (Join-Path $PSScriptRoot "src\desktop_launcher\SingleFile.cs"),
+        (Join-Path $PSScriptRoot "src\desktop_launcher\Cache.cs")
     )
     & $compiler @options
     if ($LASTEXITCODE -ne 0) {
@@ -57,8 +81,12 @@ internal static class Build {
     }
     # 使用临时配置，避免在构建机器上把曲库位置初始化为暂存目录。
     $previousConfig = $env:MRA_CONFIG
+    $previousCache = $env:MRA_CACHE_DIR
+    $previousProfile = $env:MRA_PROFILE_DIR
     try {
         $env:MRA_CONFIG = Join-Path $stage "config.json"
+        $env:MRA_CACHE_DIR = Join-Path $stage "r"
+        $env:MRA_PROFILE_DIR = Join-Path $stage "profiles"
         $process = Start-Process -FilePath $binary -ArgumentList "--smoke-test" `
             -WorkingDirectory $stage -WindowStyle Hidden -RedirectStandardError $log -Wait -PassThru
         if ($process.ExitCode -ne 0) {
@@ -67,12 +95,19 @@ internal static class Build {
     }
     finally {
         $env:MRA_CONFIG = $previousConfig
+        $env:MRA_CACHE_DIR = $previousCache
+        $env:MRA_PROFILE_DIR = $previousProfile
     }
     Move-Item -LiteralPath $binary -Destination $output -Force
     Write-Host "Single-file desktop smoke test: ok"
     Write-Host "Windows x64 EXE: $output"
 }
 finally {
-    Remove-Item -LiteralPath $metadata, $binary, $log -Force -ErrorAction SilentlyContinue
-    [IO.Directory]::Delete($stage)
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+    if ([IO.Path]::GetDirectoryName($resolvedStage) -ne $release -or
+        [IO.Path]::GetFileName($resolvedStage) -notmatch '^\.s-[0-9a-f]{12}$' -or
+        (Get-Item -LiteralPath $resolvedStage -Force).LinkType) {
+        throw "拒绝清理非本次构建目录 $resolvedStage"
+    }
+    Remove-Item -LiteralPath $resolvedStage -Force -Recurse
 }

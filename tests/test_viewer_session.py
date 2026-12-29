@@ -113,6 +113,22 @@ class ViewerSessionTests(unittest.TestCase):
         self.connect.assert_not_called()
         self.process.terminate.assert_not_called()
 
+    def test_slow_disk_can_delay_control_readiness_after_window_appears(self):
+        self.connect.side_effect = [TimeoutError(), self.ws]
+        with patch.object(viewer_session.time, "monotonic", side_effect=[0, 12, 12, 39]), \
+                patch.object(self.abort, "wait"), patch.object(self.session, "_notify") as notice:
+            self.assertEqual(self.session.start(), 45)
+            notice.assert_called_once()
+        self.launch.assert_called_once()
+
+    def test_stalled_viewer_has_a_bounded_deadline_and_diagnostic(self):
+        self.connect.side_effect = TimeoutError()
+        with patch.object(viewer_session.time, "monotonic", side_effect=[0, 11, 11, 91]), \
+                patch.object(self.abort, "wait"), patch.object(self.session, "_notify"):
+            with self.assertRaisesRegex(TimeoutError, "8083"):
+                self.session.start()
+        self.process.terminate.assert_called_once()
+
     def test_cancel_during_start_cleans_up(self):
         def connect(*args, **kwargs):
             self.abort.set()

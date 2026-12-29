@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
+import mmap
+import os
 import sys
 from ctypes.wintypes import MSG
 from functools import cache
 from pathlib import Path
+from threading import Thread
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
@@ -14,9 +18,11 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from ..config import load_config, resolve_songs_root
+from ..file_retry import retry_file_operation
 from ..song_library import PROJECT_ROOT
 from .editor import Editor
 from .playfield import PlayfieldMask
+from .preview_temp import clear_stale_previews
 from .strip import RhythmStrip
 from .workspace import Workspace
 
@@ -107,16 +113,28 @@ def main(argv=None):
     workspace = Workspace(resolve_songs_root(config))
     app.aboutToQuit.connect(workspace.close)
     engine, window = create_window(workspace)
+    # Windows 在最后一个实例退出前保护此目录。
+    lease = None
+    if os.environ.get("MRA_CACHE_ROOT") and (PROJECT_ROOT / ".ready").is_file():
+        lease = retry_file_operation(lambda: (PROJECT_ROOT / ".ready").open("rb"))
     if args.smoke_test:
         QTimer.singleShot(120, app.quit)
     else:
         window.show()
+        # 每次启动使用单独的一字节共享内存。进程退出后即释放，不在磁盘留下成功标记。
+        signal = os.environ.pop("MRA_START_SIGNAL", "")
+        if lease and os.name == "nt" and signal.startswith("Local\\MRA.Start."):
+            with suppress(OSError), mmap.mmap(-1, 1, tagname=signal) as confirmation:
+                confirmation[0] = 1
+        Thread(target=clear_stale_previews, name="mra-preview-cleanup", daemon=True).start()
         workspace.scan()
         for warning in warnings:
             workspace.notice.emit(warning)
     result = app.exec()
     # 让界面先于其上下文对象销毁，以免退出过程中仍有绑定访问已释放的对象。
     del window, engine
+    if lease:
+        lease.close()
     return result
 
 

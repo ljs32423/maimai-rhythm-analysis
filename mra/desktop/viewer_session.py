@@ -5,11 +5,11 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 import subprocess
-import tempfile
 import threading
 import time
 
 from ..majdata_runtime import require_viewer
+from .preview_temp import PreviewDirectory
 from .thumbnail import locate_viewer, paused_timestamp
 from .viewer_clock import ViewerClock, clock_ms
 
@@ -85,7 +85,10 @@ class ViewerSession:
         self._process = _launch(home)
         self._sfx = home / "SFX"
         try:
-            deadline = time.monotonic() + 30
+            started = time.monotonic()
+            deadline = started + 30
+            waiting = False
+            hwnd = 0
             while time.monotonic() < deadline:
                 self._check_abort()
                 if not self.alive():
@@ -103,8 +106,15 @@ class ViewerSession:
                 if hwnd and self._ws is not None:
                     self._hwnd = hwnd
                     return hwnd
+                # 磁盘繁忙时 Unity 可能早已建窗，资源和控制接口却仍在加载。
+                # 仅给已经有启动进展的实例额外时间。绝对上限不随轮询重置。
+                if not waiting and (hwnd or self._ws is not None) and time.monotonic() - started >= 10:
+                    waiting = True
+                    deadline = started + 90
+                    self._notify("MajdataViewX 仍在加载，正在等待实时预览就绪…")
                 self._abort.wait(0.08)
-            raise TimeoutError("MajdataViewX 启动超时，请检查版本及实时预览端口。")
+            missing = "未找到渲染窗口" if not hwnd else f"控制端口 {rp.MAJDATA_X_WS_PORT} 未就绪"
+            raise TimeoutError(f"MajdataViewX 启动超时，{missing}。")
         except Exception:
             self.close()
             raise
@@ -175,7 +185,7 @@ class ViewerSession:
         if key == self._mix_key and self._mix_file.is_file():
             return self._mix_file
         if self._mix_dir is None:
-            self._mix_dir = tempfile.TemporaryDirectory(prefix="mra-preview-", ignore_cleanup_errors=True)
+            self._mix_dir = PreviewDirectory()
         # BASS 在加载下一首前仍持有旧文件。只轮换两个文件，不覆盖正在使用的音轨。
         directory = Path(self._mix_dir.name)
         output = directory / "a.wav"

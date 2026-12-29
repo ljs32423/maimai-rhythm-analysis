@@ -1,0 +1,237 @@
+"""用微型 ZIP 编译并运行真正的 Windows 单文件启动器，不接触日常缓存和配置。"""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from zipfile import ZipFile
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(os.name != "nt" or not shutil.which("pwsh"), reason="需要 Windows 和 pwsh")
+
+
+@pytest.fixture(scope="module")
+def launchers(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("launcher")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    source = directory / "Stub.cs"
+    source.write_text(r"""
+using System;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Threading;
+class Stub {
+    static int Main() {
+        string wait = Environment.GetEnvironmentVariable("MRA_TEST_HOLD");
+        using (File.OpenRead(".ready")) {
+            if (Environment.GetEnvironmentVariable("MRA_TEST_FAIL") != null) return 42;
+            string signal = Environment.GetEnvironmentVariable("MRA_START_SIGNAL");
+            if (signal != null)
+                using (var map = MemoryMappedFile.OpenExisting(signal))
+                using (var view = map.CreateViewAccessor()) view.Write(0, (byte)1);
+            if (wait != null) {
+                File.WriteAllText(wait + ".path", Directory.GetCurrentDirectory());
+                for (int n = 0; n < 1200 && File.Exists(wait); n++) Thread.Sleep(100);
+            }
+        }
+        return 0;
+    }
+}
+""", encoding="utf-8")
+    exe = directory / "Stub.exe"
+    subprocess.run([compiler, "/nologo", "/target:winexe", f"/out:{exe}", source], check=True)
+    files = {
+        "app/节奏分析桌面版.exe": exe.read_bytes(),
+        "app/mra/desktop/__main__.py": b"print(1)",
+        "app/mra/desktop/qml/Main.qml": b"Item {}",
+        "required-programs/qml/QtQuick/qtquick2plugin.dll": b"qml",
+        "required-programs/.tools/python/3.12.10/python.exe": b"python",
+        "required-programs/.tools/python/3.12.10/python312.dll": b"dll",
+        "required-programs/.tools/python/3.12.10/Lib/site-packages/sitecustomize.py": b"site",
+        "required-programs/.tools/majdataviewx/6.0.0/MajdataView.exe": b"viewer",
+        "required-programs/.tools/majdataviewx/6.0.0/UnityPlayer.dll": b"unity",
+        "required-programs/.tools/majdataviewx/6.0.0/GameAssembly.dll": b"assembly",
+        "required-programs/.tools/majdataviewx/6.0.0/MajdataView_Data/StreamingAssets/ffmpeg.exe": b"ffmpeg",
+    }
+    result = []
+    for n in range(3):
+        version = "v1.0.0" if n < 2 else "v1.0.1"
+        name = f"maimai-rhythm-analysis-{version}-windows-x64"
+        archive = directory / (name + ".zip")
+        with ZipFile(archive, "w") as package:
+            package.writestr(name + "/VERSION", version)
+            package.writestr(name + "/app/README.md", str(n))
+            if n == 2:
+                files["required-programs/.tools/python/3.12.10/python.exe"] = b"PYTHON"
+            for path in sorted(files, reverse=bool(n)):
+                package.writestr(name + "/" + path, files[path])
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        Path(str(archive) + ".sha256").write_text(digest, encoding="ascii")
+        subprocess.run(["pwsh", "-NoProfile", "-File", ROOT / "tools/build_single_exe.ps1",
+                        "-Version", version, "-OutputDirectory", directory], check=True, timeout=120)
+        assert not list(directory.glob(".s-*"))
+        result.append((directory / "节奏分析.exe").rename(directory / f"{n}.exe"))
+    return result
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    target = tmp_path / "运行目录"
+    config = tmp_path / "config.json"
+    config.write_bytes(b"unchanged")
+    monkeypatch.setenv("MRA_CACHE_DIR", str(target))
+    monkeypatch.setenv("MRA_CONFIG", str(config))
+    yield target
+    assert config.read_bytes() == b"unchanged"
+
+
+def run(path):
+    subprocess.run([path, "--smoke-test"], check=True, timeout=60)
+
+
+def test_repack_reuses_components_and_reclaims_superseded_app(launchers, cache):
+    p = subprocess.Popen([launchers[0], "--smoke-test"])
+    run(launchers[0])
+    assert p.wait(timeout=60) == 0
+    first, = cache.glob("r-*/app-*")
+    python = first.parent / "required-programs/.tools/python/3.12.10/python.exe"
+    identity = python.stat().st_ino, python.stat().st_mtime_ns
+    run(launchers[1])
+    second, = cache.glob("r-*/app-*")
+    assert first != second and not first.exists()
+    assert second.parent == first.parent
+    assert (python.stat().st_ino, python.stat().st_mtime_ns) == identity
+    run(launchers[2])
+    family, = cache.glob("r-*")
+    assert family != second.parent and not second.exists()
+
+
+def test_upgrade_does_not_retire_a_live_instance(launchers, cache, tmp_path):
+    wait = tmp_path / "hold"
+    wait.touch()
+    started = wait.with_suffix(".path")
+    child = subprocess.Popen([launchers[0], "--smoke-test"], env={**os.environ, "MRA_TEST_HOLD": str(wait)})
+    try:
+        deadline = time.monotonic() + 45
+        while (not started.exists() or not started.stat().st_size) and time.monotonic() < deadline:
+            time.sleep(.05)
+        app = Path(started.read_text(encoding="utf-8-sig"))
+        assert app.parent.parent == cache
+        run(launchers[1])
+        assert (app / ".ready").is_file()
+        run(launchers[2])
+        assert (app / ".ready").is_file()
+        assert len(list(cache.glob("r-*"))) == 2
+    finally:
+        wait.unlink()
+        assert child.wait(timeout=60) == 0
+    run(launchers[2])
+    assert not app.exists()
+    assert len(list(cache.glob("r-*"))) == 1
+
+
+def test_only_a_successful_window_from_this_launch_can_retire_the_previous_app(launchers, cache):
+    run(launchers[0])
+    previous, = cache.glob("r-*/app-*")
+    with (previous / ".ready").open("rb"):
+        run(launchers[1])
+    # 新版曾经启动成功，本次建窗失败时仍需保留上个版本。
+    result = subprocess.run([launchers[1]], env={**os.environ, "MRA_TEST_FAIL": "1"}, timeout=15)
+    assert result.returncode == 42 and (previous / ".ready").is_file()
+    subprocess.run([launchers[1]], check=True, timeout=15)
+    assert not previous.exists()
+    assert len(list(cache.glob("r-*/app-*"))) == 1
+
+
+def test_recover_interrupted_install_and_preserve_unrecognized_data(launchers, cache):
+    run(launchers[0])
+    app, = cache.glob("r-*/app-*")
+    (app / ".ready").unlink()
+    (app / "mra/desktop/__main__.py").write_bytes(b"part")
+    run(launchers[0])
+    assert not app.exists()
+    app, = cache.glob("r-*/app-*")
+    assert (app / "mra/desktop/__main__.py").read_bytes() == b"print(1)"
+    song = app / "songs/用户/maidata.txt"
+    song.parent.mkdir(parents=True)
+    song.write_bytes(b"keep")
+    unrelated = cache / "r-1234567890abcdef/required-programs/mine"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_bytes(b"keep")
+    run(launchers[2])
+    assert song.read_bytes() == unrelated.read_bytes() == b"keep"
+    assert (app / ".ready").is_file()
+
+
+def test_repair_missing_viewer_without_overwriting_a_live_cache(launchers, cache):
+    run(launchers[0])
+    app, = cache.glob("r-*/app-*")
+    viewer = Path("required-programs/.tools/majdataviewx/6.0.0/UnityPlayer.dll")
+    (app.parent / viewer).unlink()
+    with (app / ".ready").open("rb"):
+        run(launchers[0])
+        assert not (app.parent / viewer).exists()
+        assert len(list(cache.glob("r-*"))) == 2
+    run(launchers[0])
+    family, = cache.glob("r-*")
+    assert family != app.parent and (family / viewer).read_bytes() == b"unity"
+
+
+def test_legacy_requires_consistent_identity_complete_layout_and_idle_files(launchers, cache):
+    run(launchers[0])
+    app, = cache.glob("r-*/app-*")
+
+    def legacy(index):
+        digest = hashlib.sha256(str(index).encode()).hexdigest()
+        folder = cache / digest[:16]
+        for source, name in ((app, "app"), (app.parent / "required-programs", "required-programs")):
+            shutil.copytree(source, folder / name, ignore=shutil.ignore_patterns(".ready", ".mra-files"))
+        (folder / ".ready").write_text(digest)
+        (folder / "VERSION").write_text("v0.9.0\n")
+        return folder
+
+    expired, busy, bad, changed, songs, unknown = map(legacy, range(6))
+    pyc = expired / "app/mra/desktop/__pycache__/__main__.cpython-312.pyc"
+    pyc.parent.mkdir()
+    pyc.write_bytes(b"generated")
+    (bad / ".ready").write_text("0" * 64)
+    (changed / "app/mra/desktop/__main__.py").unlink()
+    data = songs / "app/songs/曲目/track.mp3"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"my track")
+    (unknown / "required-programs/memo.txt").write_bytes(b"not generated")
+    (cache / "profiles").mkdir()
+    profile = cache / "profiles/user.json"
+    profile.write_bytes(b"keep")
+    with (busy / "app/mra/desktop/__main__.py").open("rb"):
+        run(launchers[1])
+        assert not expired.exists()
+        assert (busy / "VERSION").exists()
+    run(launchers[1])
+    assert not busy.exists()
+    assert all((folder / "VERSION").exists() for folder in (bad, changed, songs, unknown))
+    assert data.read_bytes() == b"my track"
+    assert profile.read_bytes() == b"keep"
+
+
+def test_directory_junction_inside_a_cache_prevents_retirement(launchers, cache, tmp_path):
+    run(launchers[0])
+    app, = cache.glob("r-*/app-*")
+    target = tmp_path / "outside"
+    target.mkdir()
+    file = target / "keep.txt"
+    file.write_bytes(b"keep")
+    link = app / "linked"
+    subprocess.run(["pwsh", "-NoProfile", "-Command",
+                    "New-Item -ItemType Junction -Path $env:MRA_LINK -Target $env:MRA_TARGET | Out-Null"],
+                   env={**os.environ, "MRA_LINK": str(link), "MRA_TARGET": str(target)}, check=True)
+    try:
+        run(launchers[2])
+        assert link.is_junction() and file.read_bytes() == b"keep"
+        assert (app / ".ready").is_file()
+    finally:
+        link.rmdir()
