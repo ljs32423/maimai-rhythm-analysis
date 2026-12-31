@@ -11,7 +11,7 @@
 
 
 产物目录树（统一以 difficulty_output_dir 为根）:
-  outputs/<难度前缀>/html/ 分析页  video/ 预览视频  sync/ 偏移文件
+  outputs/<难度前缀>/video/ 预览视频  sync/ 偏移文件
   meter/ 人工拍号  sweep/ 扫键标记  rhythm/ 节奏图  strip/ 长条图
   player/ 桌面播放器数据
 旧版实现把产物直接放在歌曲目录下（如 <前缀>_preview.mp4），本模块仍
@@ -68,11 +68,6 @@ def difficulty_output_path(song_dir: str | Path, difficulty_id: int,
                            category: str, filename: str) -> Path:
     """返回分类后的难度产物路径。"""
     return difficulty_output_dir(song_dir, difficulty_id) / category / filename
-
-
-def analysis_html_path(song_dir: str | Path, difficulty_id: int) -> Path:
-    """返回该难度分析页的标准位置，不在此处创建父目录。"""
-    return difficulty_output_path(song_dir, difficulty_id, "html", "analysis.html")
 
 
 def preview_video_path(song_dir: str | Path, difficulty_id: int, extension: str = ".mp4") -> Path:

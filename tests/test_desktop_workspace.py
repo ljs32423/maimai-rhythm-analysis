@@ -69,7 +69,7 @@ class DesktopTests(unittest.TestCase):
         engine, win = create_window(ws)
         player = win.findChild(QObject, "player")
         strip = win.findChild(RhythmStrip, "strip")
-        with patch("webbrowser.open") as browser, patch("mra.web_jobs.JobManager.submit") as submit:
+        with patch("mra.jobs.JobManager.submit") as submit:
             ws.scan()
             wait_for(lambda: not ws.scanning)
             self.assertFalse(ws.song)
@@ -102,7 +102,6 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(ws.song["bpmRange"], "120")
             self.assertTrue(strip.ready, strip.error)
             self.assertEqual(strip.positionMs, -250)
-            browser.assert_not_called()
             submit.assert_not_called()
         self.assertFalse((self.folder / "outputs").exists())
         win.close()
@@ -177,7 +176,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(ws.close)
         ws.catalog.cache_path = self.root / "catalog.json"
         ws.library.replace(ws.catalog.get(recheck=True))
-        with patch("mra.web_app.song_files", side_effect=AssertionError("界面线程不应读取歌曲目录")):
+        with patch("mra.song_store.song_files", side_effect=AssertionError("界面线程不应读取歌曲目录")):
             source = ws.library.data(ws.library.index(0), 260)
         self.assertEqual(Path(QUrl(source).toLocalFile()), cover)
         self.assertIn("?v=", source)
@@ -197,6 +196,10 @@ class DesktopTests(unittest.TestCase):
         win.findChild(QQuickItem, "volume").setProperty("value", .4)
         self.assertTrue(ws.preferences.glass)
         ws.preferences.glass = False
+        ws.preferences.cardSize = 2
+        ws.preferences.focusMode = True
+        preset = {"type": ["DX"], "difficulty": [5], "levelMin": "14.0", "levelMax": "14.9"}
+        ws.preferences.savePreset("紫谱", preset)
         key = self.folder.name
         ws.preferences.toggleFavorite(key)
         ws.preferences.recordPlay(key)
@@ -213,6 +216,9 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(player.property(name), value)
         self.assertAlmostEqual(win.findChild(QQuickItem, "volume").property("value"), .4)
         self.assertFalse(ws.preferences.glass)
+        self.assertEqual(ws.preferences.cardSize, 2)
+        self.assertTrue(player.property("focusMode"))
+        self.assertEqual(ws.preferences.preset("紫谱"), preset)
         self.assertFalse(win.property("glassEnabled"))
         self.assertEqual(ws.preferences.bookmarks(key, 5), [2])
         self.assertEqual(ws.preferences.bookmarks(key, 4), [])
@@ -226,6 +232,9 @@ class DesktopTests(unittest.TestCase):
         other = Workspace(self.root / "另一曲库")
         self.addCleanup(other.close)
         self.assertTrue(other.preferences.glass)
+        self.assertEqual(other.preferences.cardSize, 1)
+        self.assertFalse(other.preferences.focusMode)
+        self.assertEqual(other.preferences.presetNames, [])
         self.assertEqual(other.preferences.played, [])
         self.assertEqual(other.preferences.bookmarks(key, 5), [])
         win.close()

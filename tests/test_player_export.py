@@ -229,7 +229,6 @@ class PlayerExportTests(unittest.TestCase):
                  mock.patch.object(desktop_backend, "visualize_song", return_value={}), \
                  mock.patch.object(desktop_backend, "find_preview_video", return_value="preview.mp4"), \
                  mock.patch.object(desktop_backend, "align_song", return_value=0.25) as align_song, \
-                 mock.patch.object(desktop_backend, "generate_html", return_value=Path("analysis.html")) as generate_html, \
                  mock.patch.object(desktop_backend, "export_player", return_value=Path("manifest.json")) as export:
                 result = desktop_backend.analyze(song, 5, force=False, timeout=900)
 
@@ -238,10 +237,6 @@ class PlayerExportTests(unittest.TestCase):
             self.assertEqual(align_song.call_args.args, (str(song), song.name, 5))
             self.assertFalse(align_song.call_args.kwargs["force"])
             analysis = align_song.call_args.kwargs["analysis"]
-            self.assertIs(
-                generate_html.call_args.kwargs["analysis"],
-                analysis,
-            )
             self.assertIs(
                 export.call_args.kwargs["analysis"],
                 analysis,

@@ -1,4 +1,4 @@
-"""在隔离的歌曲目录和配置中测试桌面编辑，避免启动 HTTP 服务。"""
+"""在隔离的歌曲目录和配置中测试桌面编辑。"""
 import os
 import tempfile
 import unittest

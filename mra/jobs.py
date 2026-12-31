@@ -1,8 +1,8 @@
-"""为桌面应用和本地 Web 服务串行运行任务，并保存任务状态。
+"""为桌面应用串行运行任务，并保存任务状态。
 
 调用方只负责入队；唯一的工作线程启动独立的后端进程，
 从其标准输出读取日志和 JSON 进度事件。共享状态由可重入锁保护，取消和
-服务关闭则同时处理尚未执行的 Future 与已经启动的分析进程。
+退出应用则同时处理尚未执行的 Future 与已经启动的分析进程。
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class AnalysisJob:
     只供管理器控制执行，不能序列化给前端；cancel_requested 是协作式取消
     标记，可在进程尚未创建时先行设置，供工作线程启动后再次检查。
     status 取 queued / running / completed / failed / cancelled 之一，状态
-    切换都发生在持锁状态下，保证 HTTP 查询看到的是自洽的终态。
+    切换都发生在持锁状态下，保证 界面查询看到的是自洽的终态。
     """
     id: str
     song_dir: Path
@@ -52,7 +52,7 @@ class AnalysisJob:
     charts_only: bool = False
 
     def to_dict(self) -> dict:
-        """生成 HTTP/SSE 数据；复制可变容器，并仅返回最近 500 条日志。"""
+        """生成桌面任务快照；复制可变容器，并仅返回最近 500 条日志。"""
         return {
             "id": self.id,
             "song": self.song_dir.name,
@@ -120,7 +120,7 @@ class JobManager:
         """请求取消任务：排队时取消 Future，运行时终止已发布的子进程。
 
         返回当前任务对象，不保证运行中任务已到达终态；工作线程会在进程
-        退出后写入 cancelled。找不到 ID 时返回 None，由 HTTP 层转换为 404。
+        退出后写入 cancelled。找不到 ID 时返回 None。
         """
         with self._lock:
             job = self._jobs.get(job_id)
@@ -140,7 +140,7 @@ class JobManager:
     def shutdown(self) -> None:
         """停止接收任务、取消排队任务，并等活动进程与工作线程退出。
 
-        ThreadPoolExecutor 的线程不是守护线程；若仅关闭 Web 服务器而不停止
+        ThreadPoolExecutor 的线程不是守护线程；若仅关闭窗口而不停止
         分析进程，Python 会继续等待工作线程，导致控制台迟迟不能关闭。
         本方法可重复调用，首次调用通过 _shutdown 标记取得关闭责任。
         """

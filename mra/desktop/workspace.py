@@ -1,11 +1,10 @@
-"""曲库管理与异步切谱。桌面进程不启动 HTTP 服务。"""
+"""桌面曲库管理与异步切谱。"""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
@@ -16,7 +15,7 @@ from ..difficulty import (DIFFICULTY_NAMES, default_target_difficulties, difficu
                           sweep_json_path, sweep_source_path)
 from ..simai_parser import parse_maidata_content
 from ..sweeps import SweepEdits, marker_hash, sweep_revision
-from ..web_app import _SongCatalogIndex, _cover_path, _safe_song, save_sweep_edits
+from ..song_store import _SongCatalogIndex, _cover_path, _safe_song, save_sweep_edits
 from .library import Library, file_url
 from .live import LiveViewer
 from .preferences import Preferences
@@ -28,7 +27,7 @@ def load_chart(root: Path, key: str, requested: int):
     """在工作线程准备曲目信息、播放时间轴和节奏条场景。"""
     from ..export_player import _read_offset, player_scene
 
-    folder = _safe_song(root, quote(key, safe=""))
+    folder = _safe_song(root, key)
     content = (folder / "maidata.txt").read_text(encoding="utf-8-sig")
     song = parse_maidata_content(content)
     charts = {n: c for n, c in song.charts.items() if c.notes}
@@ -251,7 +250,7 @@ class Workspace(QObject):
 
         def load():
             try:
-                folder = _safe_song(self.root, quote(key, safe=""))
+                folder = _safe_song(self.root, key)
                 if (folder / "track.mp3").is_file():
                     result = self._cached_chart(self.root, key, difficulty, _chart_stamp(folder, difficulty))
                 else:
@@ -259,7 +258,7 @@ class Workspace(QObject):
                     result = _prepare_chart(self.root, key, difficulty, None)
                 self._chartReady.emit(revision, result, "")
             except Exception as exc:
-                self._chartReady.emit(revision, None, str(getattr(exc, "detail", exc)))
+                self._chartReady.emit(revision, None, str(exc))
         self._pending = self._pool.submit(load)
 
     @Slot(int, object, str)
@@ -338,7 +337,7 @@ class Workspace(QObject):
 
         def edit():
             try:
-                folder = _safe_song(self.root, quote(key, safe=""))
+                folder = _safe_song(self.root, key)
                 saved = save_sweep_edits(folder, difficulty, expected, edits)
                 updated = scene.with_sweeps(edits.marked(state.automatic))
                 if updated is None:
@@ -353,7 +352,7 @@ class Workspace(QObject):
                                "timing": {**manifest["timing"], "rhythm_events": updated.events}}
                 self._sweepReady.emit(revision, (current, updated, action, previous), text)
             except Exception as exc:
-                self._sweepReady.emit(revision, None, str(getattr(exc, "detail", exc)))
+                self._sweepReady.emit(revision, None, str(exc))
         self._pool.submit(edit)
 
     @Slot(int, object, str)

@@ -422,7 +422,7 @@ class _Scene:
         # 循环小数在恰好变速时把读数推迟一帧。
         index = bisect_right(self.tempos, round(seconds, 9), key=lambda t: t[0]) - 1
         start, beat, bpm = self.tempos[max(0, index)]
-        # 与网页播放器一致，前导视频期间保持第一拍，最后一小节之后不再增加编号。
+        # 前导视频期间保持第一拍，最后一小节之后不再增加编号。
         beat += max(0.0, seconds - start) * bpm / 60
         measure = max(1, bisect_right(self.boundaries, beat + 1e-6))
         section = bisect_right(self.meters, beat + 1e-6, key=lambda m: m[0]) - 1
@@ -612,6 +612,11 @@ class RhythmStrip(QQuickItem):
     @Slot(float, result=int)
     def defaultHeight(self, window_height):
         return default_height(window_height)
+
+    @Slot(float, result=int)
+    def measureAt(self, position_ms):
+        """查询谱面时间对应的小节，不移动播放指针。"""
+        return self._scene.state(position_ms)[2] if self._scene else 0
 
     @Slot(int, result=float)
     def measureTime(self, measure):

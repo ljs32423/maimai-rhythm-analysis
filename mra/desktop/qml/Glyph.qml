@@ -8,6 +8,8 @@ Item {
     implicitWidth: 18
     implicitHeight: 18
     readonly property var paths: ({
+        focus: "M3 9V4H8 M16 4H21V9 M21 15V20H16 M8 20H3V15 M9 12H15",
+        expand: "M3 9H9V3 M15 3V9H21 M21 15H15V21 M9 21V15H3",
         grid: "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
         search: "M17 10.5 A6.8 6.8 0 1 1 3.4 10.5 A6.8 6.8 0 1 1 17 10.5 M15.3 15.4 L21 21",
         recent: "M3 11 A9 9 0 1 1 5 18.2 M3 5 V11 H8 M12 7 V12 L15.5 14",

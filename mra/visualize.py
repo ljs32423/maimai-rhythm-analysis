@@ -15,7 +15,7 @@
 模块间关系：simai_parser 提供音符/谱面解析与时间-拍换算，difficulty、
 meter、song_library 分别提供路径/难度、拍号映射与歌曲发现服务，
 sweeps 负责扫键修正的迁移与回填，build_cache 做增量产物复用。
-本模块产出 SVG/PNG 与“绘图原语”两类结果；原语同样可供 make_html 等
+本模块产出 SVG/PNG 与“绘图原语”两类结果；原语同样可供 其他模块
 模块按 (kind, *args) 约定复用，因此样式与几何尽量集中在本模块定义。
 """
 
@@ -204,7 +204,7 @@ NOTE_R = 11.5             # 节奏点填充半径；外环与填充之间保留 
 NOTE_RING_GAP = 1.0       # 节奏点填充与外环之间的黑色间隔
 NOTE_RING_W = 1.0         # 节奏点外环宽度（不影响终点空心圆）
 NOTE_RING_R = NOTE_R + NOTE_RING_GAP + NOTE_RING_W / 2
-# 含外环描边的完整外缘直径；make_html 等按外缘尺寸做标记/裁切时会用到。
+# 含外环描边的完整外缘直径；其他模块按外缘尺寸做标记/裁切时会用到。
 NOTE_OUTER_DIAMETER = 2 * (NOTE_RING_R + NOTE_RING_W / 2)
 NOTE_RING_DASH = '3 2'    # 保护套 TAP / TOUCH 的虚线外环
 BREAK_RING_COLOR = '#ff5a36'
@@ -727,7 +727,7 @@ def render_strip_svg(events, total_beats, bpm, chart, out_path, title,
             n_rows = max(1, int(math.ceil(total_beats / row_beats)))
     W = row_width_px(row_beats)
     if compact:
-        # 紧凑模式: 音符区 + 标注区 (无标题/行间距), 用于网页滚动
+        # 紧凑模式: 音符区 + 标注区 (无标题/行间距), 用于连续滚动
         H = NOTE_AREA_H + LABEL_GAP + LABEL_AREA_H
         parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
                  f'viewBox="0 0 {W} {H}" font-family="{SVG_TEXT_FONT_STACK}">']
@@ -1197,8 +1197,8 @@ def process_song(
     及错误列表。单个渲染产物失败时继续尝试其他产物，成功后才更新缓存。
     输出四类文件:
       outputs/{难度}/rhythm/rhythm.svg — 完整节奏长条图 (含标题, 不折叠)
-      outputs/{难度}/strip/strip.svg — 紧凑版长条图 (仅音符区, 用于网页嵌入)
-      outputs/{难度}/strip/segments/strip_seg_*.svg — 分段 SVG (用于网页虚拟化滚动)
+      outputs/{难度}/strip/strip.svg — 紧凑版长条图 (仅音符区, 用于独立显示)
+      outputs/{难度}/strip/segments/strip_seg_*.svg — 分段 SVG (用于分段显示)
       outputs/{难度}/rhythm/rhythm.png — 折叠版 PNG (每32拍一行, 便于浏览)
     """
     mp = os.path.join(song_dir, 'maidata.txt')
@@ -1272,7 +1272,7 @@ def process_song(
         rebuild_rhythm_svg = force or not cache.matches(
             'rhythm_svg', rhythm_svg_fp, [rhythm_svg],
         )
-        # 2) 紧凑 SVG (仅音符+标注区, 无标题/行间距, 用于 make_html.py 嵌入)
+        # 2) 紧凑 SVG (仅音符+标注区, 无标题/行间距, 用于独立显示)
         strip_svg = strip_svg_path(song_dir, did)
         strip_svg.parent.mkdir(parents=True, exist_ok=True)
         strip_svg_fp = artifact_fingerprint('strip_svg')

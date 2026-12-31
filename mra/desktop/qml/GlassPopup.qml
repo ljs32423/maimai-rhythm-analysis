@@ -20,7 +20,7 @@ Popup {
         floating: true
         interactive: true
         radius: Math.min(28, Math.min(width, height) / 4)
-        density: 0.56
+        density: 0.73
     }
     Overlay.modal: Rectangle { color: "#96000000" }
     // 入场不影响关闭与焦点归还，轻量模式下也无需额外动画。
@@ -28,7 +28,7 @@ Popup {
         enabled: surface.effects
         ParallelAnimation {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 }
-            NumberAnimation { property: "scale"; from: 0.977; to: 1; duration: 180; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "scale"; from: 0.985; to: 1; duration: 155; easing.type: Easing.OutCubic }
         }
     }
 }

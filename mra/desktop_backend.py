@@ -20,7 +20,6 @@ from .align_audio import align_song
 from .difficulty import find_preview_video
 from .export_player import export_player
 from .init_meter import process_song as init_meter
-from .make_html import generate_html
 from .simai_parser import parse_maidata
 from .visualize import (AnalysisContext, prepare_analysis_context,
                         process_song as visualize_song)
@@ -81,14 +80,14 @@ def analyze(song_dir: Path, difficulty: int, force: bool,
     song 可传入已解析的谱面；force 控制可重建产物和对齐缓存，已有预览视频
     仍被复用。任一步骤异常会终止本次处理。
     """
-    total = 3 if charts_only else 6
+    total = 3 if charts_only else 5
     timings: dict[str, float] = {}
     contexts: dict[int, AnalysisContext] = {}
     song = song or parse_maidata(str(song_dir / "maidata.txt"))
     _run_step(1, total, "meter", lambda: init_meter(song_dir, [difficulty]), timings)
 
     def render_rhythm():
-        # 节奏图、对齐、HTML 和播放器导出共享该上下文，避免重复解析与布局。
+        # 节奏图、对齐和播放器导出共享该上下文，避免重复解析与布局。
         context = prepare_analysis_context(song_dir, difficulty, song=song)
         contexts[difficulty] = context
         return visualize_song(
@@ -125,12 +124,7 @@ def analyze(song_dir: Path, difficulty: int, force: bool,
         return result
 
     _run_step(4, total, "alignment", refresh_alignment, timings)
-    _run_step(5, total, "html",
-              lambda: generate_html(
-                  str(song_dir), song_dir.name, difficulty, 0.0,
-                  analysis=contexts[difficulty], force=force,
-              ), timings)
-    return _run_step(6, total, "player_export",
+    return _run_step(5, total, "player_export",
                      lambda: export_player(
                          song_dir, difficulty, force,
                          analysis=contexts[difficulty],

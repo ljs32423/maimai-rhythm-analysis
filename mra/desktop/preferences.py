@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QSaveFile, QIODevice, QStandardPaths, QTimer, Signal, Slot
@@ -34,11 +35,34 @@ def _playback(raw):
     return result
 
 
+def _preset(values):
+    """只持久化可在筛选窗口编辑的字段。"""
+    if not isinstance(values, dict):
+        return {}
+    result = {}
+    for key in ("version", "genre", "type", "difficulty"):
+        items = values.get(key)
+        if not isinstance(items, list):
+            continue
+        if key == "difficulty":
+            items = [n for n in items if type(n) is int and 1 <= n <= 7]
+        else:
+            items = [v for v in items if isinstance(v, str) and v]
+        if items:
+            result[key] = list(dict.fromkeys(items))
+    for key in ("levelMin", "levelMax", "bpmMin", "bpmMax"):
+        value = values.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,2})?", value):
+            result[key] = value
+    return result
+
+
 class Preferences(QObject):
     warning = Signal(str)
     collectionChanged = Signal(str, str)
     bookmarksChanged = Signal()
     appearanceChanged = Signal()
+    presetsChanged = Signal()
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -65,6 +89,15 @@ class Preferences(QObject):
         self.imports = keys("imports")
         self._playback = _playback(data.get("playback"))
         self._glass = data.get("glass", True) is not False
+        size = data.get("cardSize")
+        self._card_size = size if type(size) is int and size in range(3) else 1
+        self._focus = data.get("focusMode") is True
+        self._presets = {}
+        presets = data.get("filterPresets")
+        if isinstance(presets, dict):
+            for name, raw in presets.items():
+                if name.strip() and (values := _preset(raw)):
+                    self._presets[name] = values
         bookmarks = data.get("bookmarks")
         self._marks = {}
         if isinstance(bookmarks, dict):
@@ -83,6 +116,48 @@ class Preferences(QObject):
             self._glass = enabled
             self._schedule()
             self.appearanceChanged.emit()
+
+    @Property(int, notify=appearanceChanged)
+    def cardSize(self):
+        return self._card_size
+
+    @cardSize.setter
+    def cardSize(self, size):
+        if size in range(3) and size != self._card_size:
+            self._card_size = size
+            self._schedule()
+            self.appearanceChanged.emit()
+
+    @Property(bool, notify=appearanceChanged)
+    def focusMode(self):
+        return self._focus
+
+    @focusMode.setter
+    def focusMode(self, enabled):
+        if enabled != self._focus:
+            self._focus = enabled
+            self._schedule()
+            self.appearanceChanged.emit()
+
+    presetNames = Property("QStringList", lambda self: list(self._presets), notify=presetsChanged)
+
+    @Slot(str, result="QVariantMap")
+    def preset(self, name):
+        return _preset(self._presets.get(name))
+
+    @Slot(str, "QVariantMap")
+    def savePreset(self, name, values):
+        name, values = name.strip(), _preset(values)
+        if name and values:
+            self._presets[name] = values
+            self._schedule()
+            self.presetsChanged.emit()
+
+    @Slot(str)
+    def removePreset(self, name):
+        if self._presets.pop(name, None) is not None:
+            self._schedule()
+            self.presetsChanged.emit()
 
     @Slot("QVariantMap")
     def updatePlayback(self, data):
@@ -138,6 +213,7 @@ class Preferences(QObject):
         if not self._dirty:
             return
         payload = json.dumps(dict(self._previous, favorites=sorted(self.favorites), played=self.played,
+                                  cardSize=self._card_size, focusMode=self._focus, filterPresets=self._presets,
                                   imports=self.imports, playback=self._playback, bookmarks=self._marks,
                                   glass=self._glass),
                              ensure_ascii=False, separators=(",", ":")).encode("utf-8")

@@ -135,6 +135,13 @@ class Library(QAbstractListModel):
         return self._version_order(True)
 
     @Property("QStringList", notify=catalogChanged)
+    def classicVersions(self):
+        # FiNALE (12) 是最后一代旧框。缺少版本编号时按名称识别。
+        names = {"maimai", "green", "orange", "pink", "murasaki", "milk", "finale"}
+        return [v for v, number in self._version_ids.items()
+                if (number <= 12 if number is not None else v.casefold().removesuffix(" plus") in names)]
+
+    @Property("QStringList", notify=catalogChanged)
     def genreOptions(self):
         return sorted(self._genres, key=lambda g: (g == _NO_GENRE, normalized(g)))
 
@@ -161,7 +168,8 @@ class Library(QAbstractListModel):
                 filename = song.get("cover_file")
                 if filename and Path(filename).name == filename:
                     url = QUrl.fromLocalFile(str(self.root / key / filename))
-                    url.setQuery((song.get("cover_url") or "").partition("?")[2])
+                    if song.get("cover_version"):
+                        url.setQuery("v=" + song["cover_version"])
                     self.covers[key] = url.toString(QUrl.FullyEncoded)
                 else:
                     self.covers[key] = ""
@@ -271,22 +279,22 @@ class Library(QAbstractListModel):
         known.sort(key=lambda pair: pair[0], reverse=self.descending)
         return [row for _, row in known] + missing
 
-    def _filter(self, *, catalog_update=False):
+    def _matching_rows(self, filters, *, preview=False):
         rows = self.all_rows
         if self.collection == "favorites":
             rows = [r for r in rows if r["id"] in self.preferences.favorites]
         elif self.collection:
             rows = [self.by_key[key] for key in getattr(self.preferences, self.collection)
                     if key in self.by_key]
-        self._matches = {}
+        targets = {}
         sort_levels = {}
-        by_level = self.sort_key == "level"
-        if self.query or self.filters or by_level:
+        by_level = not preview and self.sort_key == "level"
+        if self.query or filters or by_level:
             words = self.query.split()
-            versions = _filter_values(self.filters.get("version"))
-            genres = _filter_values(self.filters.get("genre"))
-            kinds = _filter_values(self.filters.get("type"))
-            numbers = _filter_values(self.filters.get("difficulty"))
+            versions = _filter_values(filters.get("version"))
+            genres = _filter_values(filters.get("genre"))
+            kinds = _filter_values(filters.get("type"))
+            numbers = _filter_values(filters.get("difficulty"))
             levels, keywords = None, []
             # 同一栏的勾选项任选其一，搜索框中的每个词都要同时满足。
             for word in words:
@@ -298,8 +306,8 @@ class Library(QAbstractListModel):
                     levels = _require(levels, _level(word))
                 else:
                     keywords.append(word)
-            low, high = self.filters.get("levelMin"), self.filters.get("levelMax")
-            bpm_low, bpm_high = self.filters.get("bpmMin"), self.filters.get("bpmMax")
+            low, high = filters.get("levelMin"), filters.get("levelMax")
+            bpm_low, bpm_high = filters.get("bpmMin"), filters.get("bpmMax")
             filtered = []
             for row in rows:
                 key = row["id"]
@@ -320,16 +328,26 @@ class Library(QAbstractListModel):
                                and _in_range(c["level"], low, high)]
                     if not matches:
                         continue
-                    self._matches[key] = default_target_difficulties(c["id"] for c in matches)[0]
+                    if not preview:
+                        targets[key] = default_target_difficulties(c["id"] for c in matches)[0]
                 if by_level:
                     # 只比较通过筛选的谱面，卡片高亮和点击均使用该谱。
                     for chart in matches:
                         level = _level_key(chart.get("level", ""))
                         if level is not None and (key not in sort_levels or level > sort_levels[key]):
                             sort_levels[key] = level
-                            self._matches[key] = chart["id"]
+                            targets[key] = chart["id"]
                 filtered.append(row)
             rows = filtered
+        return rows, targets, sort_levels
+
+    @Slot("QVariantMap", result=int)
+    def previewCount(self, filters):
+        """预览沿用当前集合与搜索词，不改变已应用的条件和高亮谱面。"""
+        return len(self._matching_rows(filters, preview=True)[0])
+
+    def _filter(self, *, catalog_update=False):
+        rows, self._matches, sort_levels = self._matching_rows(self.filters)
         rows = self._sorted(rows, sort_levels)
         n = len(self.rows)
         if catalog_update and n < len(rows) and rows[:n] == self.rows:

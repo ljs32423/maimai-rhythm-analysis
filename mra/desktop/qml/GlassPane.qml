@@ -3,8 +3,9 @@ import QtQuick
 // 歌曲面板复用封面纹理，浮层折射下方快照。没有底图的控件只计算光照。
 Item {
     id: pane
-    property real radius: 22
-    property color tint: "#121418"
+    readonly property bool refined: true
+    property real radius: refined ? 18 : 22
+    property color tint: refined ? "#101722" : "#121418"
     property real density: floating ? 0.68 : 0.49
     property bool floating: false
     property Image artwork: null
@@ -44,10 +45,10 @@ Item {
         visible: !pane.effects || glass.status === ShaderEffect.Error
         radius: pane.radius
         gradient: Gradient {
-            GradientStop { position: 0; color: pane.hot ? "#30353a" : "#25272b" }
-            GradientStop { position: 1; color: pane.floating ? "#1b1c20" : "#141518" }
+            GradientStop { position: 0; color: pane.hot ? "#30353a" : pane.refined ? "#202938" : "#25272b" }
+            GradientStop { position: 1; color: pane.floating ? "#1b1c20" : pane.refined ? "#121924" : "#141518" }
         }
-        border.color: pane.hot ? "#839299" : "#505157"
+        border.color: pane.hot ? "#839299" : pane.refined ? "#384454" : "#505157"
     }
     ShaderEffect {
         id: glass

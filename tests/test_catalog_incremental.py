@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from mra.web_app import _SongCatalogIndex, _song_catalog_summary
+from mra.song_store import _SongCatalogIndex, _song_catalog_summary
 
 
 class CatalogIncrementalTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class CatalogIncrementalTests(unittest.TestCase):
             f"&title={title or key}\n&inote_5=(120){{4}}1,2,3,E\n", encoding="utf-8")
 
     def check_reads(self, index, expected, **options):
-        with patch("mra.web_app._song_catalog_summary", wraps=_song_catalog_summary) as read:
+        with patch("mra.song_store._song_catalog_summary", wraps=_song_catalog_summary) as read:
             rows = index.get(**options)
         self.assertCountEqual([call.args[0].name for call in read.call_args_list], expected)
         return rows
@@ -126,10 +126,10 @@ class CatalogIncrementalTests(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "修改后的曲名")
         cover.write_bytes(b"different size")
         rows = self.check_reads(self.index, ["B"], recheck=True)
-        self.assertNotEqual(rows[1]["cover_url"], original[1]["cover_url"])
+        self.assertNotEqual(rows[1]["cover_version"], original[1]["cover_version"])
         cover.unlink()
         rows = self.check_reads(self.index, ["B"], recheck=True)
-        self.assertIsNone(rows[1]["cover_url"])
+        self.assertIsNone(rows[1]["cover_version"])
 
     def test_recheck_retries_transient_error_without_file_change(self):
         def fail_once(folder, **kwargs):
@@ -137,7 +137,7 @@ class CatalogIncrementalTests(unittest.TestCase):
                 raise PermissionError("文件临时被占用")
             return _song_catalog_summary(folder, **kwargs)
 
-        with patch("mra.web_app._song_catalog_summary", side_effect=fail_once):
+        with patch("mra.song_store._song_catalog_summary", side_effect=fail_once):
             self.assertIn("error", self.index.get()[1])
         rows = self.check_reads(self.new_index(), ["B"], recheck=True)
         self.assertNotIn("error", rows[1])

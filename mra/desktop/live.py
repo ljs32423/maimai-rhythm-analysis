@@ -6,12 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 import time
-from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Property, QPointF, QTimer, Signal, Slot
 from PySide6.QtQuick import QQuickItem
 
-from ..web_app import _safe_song
+from ..song_store import _safe_song
 from .thumbnail import Thumbnail
 from .viewer_clock import ViewerClock
 from .viewer_session import HEARTBEAT_MS, ViewerSession
@@ -210,7 +209,7 @@ class LiveViewer(QObject):
                     if clock is None:
                         return
                 elif action == "load":
-                    folder = _safe_song(self._root, quote(key, safe=""))
+                    folder = _safe_song(self._root, key)
                     hwnd = session.start()
                     if revision != self._revision:
                         return

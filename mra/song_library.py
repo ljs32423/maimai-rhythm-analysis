@@ -3,7 +3,7 @@
 =====================
 自动扫描歌曲目录，将含 maidata.txt 的文件夹整理到统一的 songs/ 库中。
 提供 find_song_dirs() 和 discover_song_folders() 两个接口，
-供其他模块 (visualize.py / make_html.py / etc.) 调用。
+供其他模块 (visualize.py 等) 调用。
 
 关键行为（调用前须知）:
   - discover_song_folders 不是只读查询：扫描项目根时会重命名/移动散落的

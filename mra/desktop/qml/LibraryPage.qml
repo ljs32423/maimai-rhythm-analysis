@@ -10,15 +10,16 @@ Item {
     signal browse()
     signal importRequested()
 
-    readonly property color muted: "#c5c8d0"
+    readonly property color muted: "#adb9ca"
     readonly property color cyan: "#95ecff"
     readonly property var colors: ["#95ecff", "#73d9ff", "#b2f180", "#ffdb73",
                                    "#ff999e", "#dda4ff", "#f6e9ff", "#ffa9d0"]
+    readonly property bool dense: prefs.cardSize === 0
+    readonly property bool roomy: prefs.cardSize === 2
+    readonly property int inset: dense ? 10 : roomy ? 16 : 13
     property string query: ""
     property string collection: ""
     readonly property bool menuOpen: filters.visible || !!(grid.headerItem && grid.headerItem.choosing)
-    readonly property real hintCenter: grid.headerItem && grid.contentY < 0
-                                       ? grid.x + grid.headerItem.hintCenter : width / 2
     readonly property bool restricted: !!collection || !!query || filters.chips.length > 0
     readonly property var sorts: [
         ["", "默认顺序"], ["version", "收录版本"], ["title", "曲名"], ["artist", "艺术家"],
@@ -91,13 +92,13 @@ Item {
     GridView {
         id: grid
         objectName: "library"
-        readonly property int columns: Math.max(1, Math.floor(width / 308))
+        readonly property int columns: Math.max(1, Math.floor(width / (page.dense ? 260 : page.roomy ? 380 : 308)))
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: 8
         width: Math.max(1, Math.min(1616, parent.width - 48))
         height: parent.height
         cellWidth: Math.floor(width / columns)
-        cellHeight: 204
+        cellHeight: page.dense ? 172 : page.roomy ? 230 : 196
         model: library
         clip: true
         reuseItems: true
@@ -148,34 +149,74 @@ Item {
                 id: tile
                 width: parent.width; height: parent.height
                 artwork: jacket.texture
+                radius: page.dense ? 15 : 18
+                density: .53
+                tint: "#111822"
                 y: effects && (hot || card.activeFocus) ? -3 : 0
                 interactive: true
                 selected: card.activeFocus
                 Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 Artwork {
                     id: jacket
-                    x: 14; y: 14; width: 100; height: width
+                    x: page.inset; y: page.inset; width: page.dense ? 82 : page.roomy ? 116 : 99; height: width
                     source: card.artwork
                 }
                 Column {
                     id: labels
-                    anchors.left: jacket.right; anchors.leftMargin: 12
-                    anchors.right: parent.right; anchors.rightMargin: 14
+                    anchors.left: jacket.right; anchors.leftMargin: page.dense ? 9 : 13
+                    anchors.right: parent.right; anchors.rightMargin: page.inset
                     anchors.verticalCenter: jacket.verticalCenter
-                    spacing: 3
+                    spacing: page.dense ? 1 : page.roomy ? 5 : 3
                     Ink {
+                        id: titleLabel
+                        objectName: "cardTitle"
                         width: parent.width
-                        text: card.songName
+                        text: balancedTitle(card.songName)
+                        // 中日韩文字可逐字换行，短尾行优先在词组或字符类别交界处断开。
+                        function balancedTitle(title) {
+                            if (natural <= width * 1.12 || natural > width * 1.65
+                                    || !/[一-龥ぁ-ヿ가-힣]/.test(title)) return title
+                            const chars = Array.from(title)
+                            let best = -1, cost = Infinity
+                            for (let i = 2; i <= chars.length - 2; ++i) {
+                                const left = chars[i - 1], right = chars[i]
+                                if (/[a-z0-9]/i.test(left) && /[a-z0-9]/i.test(right)) continue
+                                if (/[（「『【(]/.test(left) || /[、。！？）」』】)ーッャュョァィゥェォ]/.test(right)) continue
+                                const a = titleMetrics.advanceWidth(chars.slice(0, i).join("").trim())
+                                const b = titleMetrics.advanceWidth(chars.slice(i).join("").trim())
+                                if (Math.max(a, b) > width) continue
+                                const boundary = /\s/.test(left + right) || /[ァ-ヿ]/.test(left) !== /[ァ-ヿ]/.test(right)
+                                const score = Math.abs(a - b) - (boundary ? baseSize * 2 : 0)
+                                if (score < cost) { best = i; cost = score }
+                            }
+                            return best < 0 ? title : chars.slice(0, best).join("").trimEnd() + "\n"
+                                + chars.slice(best).join("").trimStart()
+                        }
                         color: "#ffffff"
-                        font.pixelSize: 16; font.bold: true
+                        readonly property int baseSize: page.dense ? 14 : page.roomy ? 18 : 16
+                        FontMetrics {
+                            id: titleMetrics
+                            font.family: titleLabel.font.family
+                            font.bold: true; font.pixelSize: titleLabel.baseSize
+                        }
+                        // 接近一行的标题轻微收紧，避免单个标点被挤到下一行。
+                        TextMetrics {
+                            id: titleWidth
+                            font: titleMetrics.font
+                            text: card.songName
+                        }
+                        readonly property real natural: titleWidth.advanceWidth
+                        font.pixelSize: natural > width && natural <= width * 1.12
+                            ? Math.max(baseSize - 2, Math.floor(baseSize * width / natural)) : baseSize
+                        font.bold: true
                         wrapMode: Text.Wrap; maximumLineCount: 2
                         HoverHandler { id: titleHover }
-                        ToolTip.visible: truncated && titleHover.hovered
-                        ToolTip.text: text; ToolTip.delay: 500
+                        ToolTip.visible: (truncated || lineCount > 1) && titleHover.hovered
+                        ToolTip.text: card.songName; ToolTip.delay: 500
                     }
                     Ink {
                         width: parent.width
-                        color: page.muted; font.pixelSize: 13
+                        color: page.muted; font.pixelSize: page.dense ? 11 : 13
                         text: card.artistName || "未知艺术家"
                         HoverHandler { id: artistHover }
                         ToolTip.visible: truncated && artistHover.hovered
@@ -187,8 +228,8 @@ Item {
                         text: page.sortKey === "genre" ? card.songGenre
                               : page.sortKey === "short_id" && card.songNumber ? "#" + card.songNumber + "   ·   " + card.songVersion
                               : card.songVersion
-                        font.pixelSize: 12; font.weight: Font.DemiBold
-                        color: page.cyan
+                        font.pixelSize: page.dense ? 10 : 11; font.weight: Font.Medium
+                        color: "#9fb6cb"
                         HoverHandler { id: versionHover }
                         ToolTip.visible: versionHover.hovered
                         ToolTip.text: card.songVersion + "   ·   " + card.songGenre
@@ -197,13 +238,13 @@ Item {
                     }
                     Row {
                         id: details
-                        spacing: 8
+                        spacing: 6
                         Rectangle {
                             id: typeBadge
                             readonly property bool dx: card.chartType === "DX"
                             readonly property color tint: dx ? "#ffcd84" : card.chartType === "宴" ? "#ffa9d0" : "#95e2ff"
                             visible: !!card.chartType
-                            width: 39; height: 20; radius: 6
+                            width: page.dense ? 32 : 38; height: page.dense ? 17 : 19; radius: 5
                             color: Qt.alpha(tint, .14)
                             border.color: Qt.alpha(tint, .36)
                             Ink {
@@ -215,19 +256,19 @@ Item {
                             }
                         }
                         Ink {
-                            width: Math.max(20, parent.parent.width - (typeBadge.visible ? 46 : 0) - 30)
-                            height: 20
+                            width: Math.max(20, labels.width - (typeBadge.visible ? typeBadge.width + details.spacing : 0) - 26)
+                            height: typeBadge.height
                             color: page.muted
-                            font.pixelSize: 12; font.weight: Font.DemiBold
+                            font.pixelSize: page.dense ? 11 : 12; font.weight: Font.Medium
                             text: "BPM " + card.songBpm
                         }
                     }
                 }
                 ActionButton {
                     objectName: "favoriteButton"
-                    anchors.right: parent.right; anchors.rightMargin: 10
+                    anchors.right: parent.right; anchors.rightMargin: page.inset - 6
                     y: labels.y + details.y + (details.height - height) / 2
-                    width: 32; height: 32; flat: true
+                    width: 28; height: 26; flat: true
                     glyph: card.favorite ? "favorite" : "star"
                     hint: card.favorite ? "取消收藏" : "收藏歌曲"
                     ink: card.favorite ? "#ffcc62" : hovered ? "white" : "#cbd0d8"
@@ -235,9 +276,9 @@ Item {
                 }
                 Row {
                     id: pills
-                    x: 14; width: tile.width - 28
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 14
-                    spacing: card.badges.length > 5 ? 4 : 6
+                    x: page.inset; width: tile.width - 2 * x
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: page.inset
+                    spacing: card.badges.length > 5 ? 2 : page.dense ? 4 : 6
                     readonly property real badgeWidth: (width + spacing) / Math.max(1, card.badges.length) - spacing
                     readonly property var shortNames: ["", "EAS", "BAS", "ADV", "EXP", "MAS", "Re:M", "UTO"]
                     Repeater {
@@ -251,7 +292,7 @@ Item {
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.name + " " + modelData.level
                             Accessible.onPressAction: page.openSong(card.songKey, modelData.id)
-                            width: pills.badgeWidth; height: 47; radius: 11
+                            width: pills.badgeWidth; height: page.dense ? 39 : page.roomy ? 51 : 44; radius: 9
                             color: Qt.alpha(tint, matched || hit.containsMouse ? .27 : .11)
                             border.color: Qt.alpha(tint, matched || hit.containsMouse ? .9 : .23)
                             Column {
@@ -260,7 +301,7 @@ Item {
                                 Ink {
                                     width: parent.width
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: parent.width < 57 && card.chartType !== "宴"
+                                    text: card.chartType !== "宴"
                                           ? pills.shortNames[modelData.id] || modelData.name : modelData.name
                                     color: badge.tint
                                     font.pixelSize: 10; font.weight: Font.Bold
@@ -271,7 +312,7 @@ Item {
                                     horizontalAlignment: Text.AlignHCenter
                                     text: modelData.level
                                     color: "#ffffff"
-                                    font.pixelSize: 15; font.weight: Font.Bold
+                                    font.pixelSize: page.dense ? 14 : page.roomy ? 18 : 16; font.weight: Font.Bold
                                     fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
                                 }
                             }
@@ -288,8 +329,7 @@ Item {
             }
         }
         header: Item {
-            readonly property bool choosing: sortBox.popup.visible
-            readonly property real hintCenter: (brand.width + actions.x) / 2
+            readonly property bool choosing: sortBox.popup.visible || sizeBox.popup.visible
             width: grid.width - 16
             height: heading.y + heading.height + (chips.visible ? chips.implicitHeight + 22 : 14)
             onHeightChanged: if (grid.contentY < 0) Qt.callLater(grid.positionViewAtBeginning)
@@ -298,9 +338,9 @@ Item {
             Row {
                 id: brand
                 anchors.left: parent.left
-                y: 18; spacing: 12
+                y: 16; spacing: 10
                 Rectangle {
-                    width: 44; height: width; radius: 22
+                    width: 40; height: width; radius: 20
                     gradient: Gradient {
                         GradientStop { position: 0; color: "#a2f7ff" }
                         GradientStop { position: .43; color: "#48bfff" }
@@ -319,39 +359,40 @@ Item {
                 }
                 Ink {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "Maimai Rhythm Analysis"
+                    text: grid.width < 1250 ? "MRA" : "Maimai Rhythm Analysis"
                     color: "#ffffff"
                     font.family: "Segoe UI"
-                    font.pixelSize: 26; font.letterSpacing: -.6; font.bold: true
+                    font.pixelSize: 21; font.letterSpacing: -.6; font.bold: true
                 }
             }
             Row {
                 id: actions
                 anchors.right: parent.right
-                y: 19; spacing: 10
-                ToolbarButton { text: "返回分析"; glyph: "return"; visible: page.canReturn; onClicked: page.browse() }
+                y: 15; spacing: 8
+                ToolbarButton { text: grid.width < 1450 ? "" : "返回分析"; hint: "返回分析"; glyph: "return"; visible: page.canReturn; onClicked: page.browse() }
                 ToolbarButton {
-                    glyph: "refresh"; text: "刷新歌曲"
+                    glyph: "refresh"; text: ""; hint: "刷新歌曲"; implicitWidth: 42
                     enabled: !desk.scanning && !desk.importing
                     onClicked: desk.scan(true)
                 }
                 ToolbarButton {
                     objectName: "openSettings"
-                    glyph: "settings"; text: "运行设置"; onClicked: page.settings()
+                    glyph: "settings"; text: ""; hint: "运行设置"; implicitWidth: 42; onClicked: page.settings()
                 }
                 ImportButton { objectName: "importSongsButton" }
             }
             RowLayout {
                 id: toolbar
-                width: parent.width; height: 44
-                y: 80; spacing: 10
+                anchors.left: brand.right; anchors.leftMargin: 20
+                anchors.right: actions.left; anchors.rightMargin: 8
+                height: 42; y: 15; spacing: 8
                 TextField {
                     id: search
                     objectName: "search"
-                    Layout.fillWidth: true; Layout.fillHeight: true
-                    placeholderText: "搜索曲名、艺术家或谱面，如 DX 14.5"
+                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 120
+                    placeholderText: width < 420 ? "搜索曲名、艺术家或谱面" : "搜索曲名、艺术家或谱面，如 DX 14.5"
                     placeholderTextColor: "#bdc0c9"; color: "#ffffff"
-                    leftPadding: 50; rightPadding: 98
+                    leftPadding: 46; rightPadding: width < 330 ? 42 : 92
                     font.pixelSize: 15
                     selectByMouse: true
                     background: GlassPane {
@@ -366,7 +407,7 @@ Item {
                         symbol: "search"; tint: search.activeFocus ? page.cyan : "#eef1f5"
                     }
                     Rectangle {
-                        visible: !search.text && !search.activeFocus
+                        visible: search.width >= 330 && !search.text && !search.activeFocus
                         anchors.right: parent.right; anchors.rightMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
                         width: 64; height: 25; radius: 8
@@ -396,7 +437,7 @@ Item {
             }
             RowLayout {
                 id: heading
-                y: toolbar.y + toolbar.height + 14
+                y: toolbar.y + toolbar.height + 12
                 width: parent.width
                 spacing: 12
                 GlassPane {
@@ -476,14 +517,29 @@ Item {
                 }
                 Ink {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 60
                     objectName: "resultCount"
                     color: desk.importing || page.query || filters.chips.length ? page.cyan : page.muted
                     text: desk.importing ? desk.importStatus : desk.scanning ? "正在加载歌曲…"
                         : (page.query || filters.chips.length ? "匹配 " : "共 ") + grid.count + " 首"
                 }
+                LibraryChoice {
+                    id: sizeBox
+                    objectName: "cardSize"
+                    Accessible.name: "歌曲卡片大小"
+                    Layout.preferredWidth: 116
+                    model: ["紧凑卡片", "标准卡片", "宽松卡片"]
+                    currentIndex: prefs.cardSize
+                    active: false
+                    hint: "调整歌曲卡片大小"
+                    onActivated: index => {
+                        prefs.cardSize = index
+                        grid.positionViewAtBeginning()
+                    }
+                }
                 Ink {
                     color: page.muted
-                    text: page.sortKey === "level" && heading.width > 1100 ? "按匹配谱面中的最高定数排序" : "排序"
+                    text: page.sortKey === "level" && heading.width > 1210 ? "按匹配谱面中的最高定数排序" : "排序"
                 }
                 LibraryChoice {
                     id: sortBox

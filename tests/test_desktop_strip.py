@@ -12,7 +12,6 @@ from PySide6.QtQuick import QQuickWindow
 from mra.desktop.strip import RhythmStrip, _Scene, _StripTile, _raster_tile
 from mra.difficulty import sweep_json_path
 from mra.export_player import _serialize_primitive, export_player, player_scene
-from mra.make_html import SVG_SCALE
 from mra.sweeps import SweepEdits, beat_key
 from mra.simai_parser import parse_maidata, parse_maidata_content
 from mra.visualize import LABEL_AREA_H, LABEL_GAP, NOTE_AREA_H, NOTE_CY, NOTE_OUTER_DIAMETER, PX_PER_BEAT
@@ -202,7 +201,7 @@ class RhythmStripTests(unittest.TestCase):
 
     def test_zoom_layer_order_and_long_line_intersection(self):
         self.item.set_scene(*sample_scene())
-        # 窄屏沿用网页的 20% 判定位置。第一拍正好在判定点右边 100px。
+        # 窄屏使用 20% 判定位置。第一拍正好在判定点右边 100px。
         self.assertEqual(self.render().pixelColor(200, 23).name(), "#237dda")
         # 轨道和拍距成比例放大，圆点不能只在水平方向拉伸。
         self.item.setHeight(120)
@@ -222,6 +221,10 @@ class RhythmStripTests(unittest.TestCase):
         self.item.set_scene(manifest, scene)
         for n, ms in enumerate([0., 2000., 5000., 8000.], 1):
             self.assertEqual(self.item.measureTime(n), ms)
+            old = self.item.positionMs
+            self.assertEqual(self.item.measureAt(ms), n)
+            self.assertEqual(self.item.measureAt(ms - 1), max(1, n - 1))
+            self.assertEqual(self.item.positionMs, old)
             self.item.positionMs = ms
             self.assertEqual(self.item.measure, n)
         self.assertLess(self.item.measureTime(0), 0)
@@ -571,18 +574,19 @@ class RhythmStripTests(unittest.TestCase):
         self.assertEqual(end, self.render())
         self.assertNotIsInstance(lazy.glyphs[-1], dict)
 
-    def test_web_scale_pentagon_bpm_and_play_marker(self):
+    def test_default_scale_pentagon_bpm_and_play_marker(self):
         item = self.item
         item.set_scene(*sample_scene())
-        self.assertEqual(item.implicitHeight(), (NOTE_AREA_H + LABEL_AREA_H + LABEL_GAP) * SVG_SCALE)
+        scale = 1.8
+        self.assertEqual(item.implicitHeight(), (NOTE_AREA_H + LABEL_AREA_H + LABEL_GAP) * scale)
         item.setHeight(item.implicitHeight())
         item.setWidth(1250)
         x = round(item.width() * .168)
-        y = round(NOTE_CY * SVG_SCALE)
-        radius = round((NOTE_OUTER_DIAMETER + 2) * SVG_SCALE / 2)
+        y = round(NOTE_CY * scale)
+        radius = round((NOTE_OUTER_DIAMETER + 2) * scale / 2)
         image = self.render()
-        self.assertEqual(image.pixelColor(x + round(100 * SVG_SCALE), y).name(), "#237dda")
-        # 网页判定圈只有 2px 的白色描边和 1px 的外阴影，没有贯穿的竖线。
+        self.assertEqual(image.pixelColor(x + round(100 * scale), y).name(), "#237dda")
+        # 判定圈只有 2px 的白色描边和 1px 的外阴影，没有贯穿的竖线。
         self.assertEqual(image.pixelColor(x, 2).name(), "#10151e")
         self.assertGreater(image.pixelColor(x + radius - 1, y).lightness(), 247)
         self.assertLess(image.pixelColor(x + radius, y).red(), 16)

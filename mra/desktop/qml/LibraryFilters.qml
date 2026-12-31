@@ -19,7 +19,7 @@ GlassPopup {
 
     function options(list, selected) {
         // 刷新后即使暂时没有匹配歌曲，也保留已选条件。
-        return [...list, ...(selected || []).filter(value => !list.includes(value))]
+        return [...new Set([...list, ...(selected || [])])]
     }
     function onlyUtage(types) {
         return types && types.length === 1 && types[0] === "宴"
@@ -70,7 +70,7 @@ GlassPopup {
         filtered()
         close()
     }
-    function apply() {
+    function draftValues() {
         const values = {}
         if (versionBox.selected.length) values.version = versionBox.selected
         if (genreBox.selected.length) values.genre = genreBox.selected
@@ -82,10 +82,32 @@ GlassPopup {
             if (low) values[pair[2] + "Min"] = low
             if (high) values[pair[2] + "Max"] = high
         }
-        commit(values)
+        if (onlyUtage(values.type)) delete values.difficulty
+        return values
+    }
+    readonly property bool validInput: validRange && [levelMin, levelMax, bpmMin, bpmMax].every(f => !f.text || f.acceptableInput)
+    readonly property var draft: draftValues()
+    readonly property var versions: options(library.versionOptions, [...(applied.version || []), ...versionBox.selected])
+    property int count: 0
+    property bool confirmingDelete: false
+    onConfirmingDeleteChanged: if (confirmingDelete) deleteTimeout.restart()
+    Timer { id: deleteTimeout; interval: 3500; onTriggered: panel.confirmingDelete = false }
+    onDraftChanged: if (visible) recount.restart()
+    Timer {
+        id: recount
+        interval: 75
+        onTriggered: if (panel.visible && panel.validInput) panel.count = library.previewCount(panel.draft)
+    }
+    Connections {
+        target: library
+        function onCatalogChanged() { if (panel.visible) recount.restart() }
     }
     onAboutToShow: {
         load(applied)
+        presetBox.currentIndex = 0
+        presetName.clear()
+        confirmingDelete = false
+        count = library.previewCount(applied)
         scroll.contentItem.contentY = 0
     }
 
@@ -104,13 +126,16 @@ GlassPopup {
         id: group
         required property var options
         property var selected: []
+        property var owner: group
         function toggle(value) {
-            selected = selected.includes(value) ? selected.filter(item => item !== value) : [...selected, value]
+            const items = owner.selected
+            owner.selected = items.includes(value) ? items.filter(item => item !== value) : [...items, value]
         }
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         spacing: 6
         ActionButton {
+            visible: group.owner === group
             text: "不限"
             implicitHeight: 32
             checked: !group.enabled || !group.selected.length
@@ -128,7 +153,7 @@ GlassPopup {
                 hint: text === label ? "" : label
                 implicitHeight: 32
                 implicitWidth: contentItem.implicitWidth + 24
-                checked: enabled && group.selected.includes(modelData)
+                checked: enabled && group.owner.selected.includes(modelData)
                 highlighted: checked
                 Accessible.role: Accessible.CheckBox
                 Accessible.name: label
@@ -142,38 +167,61 @@ GlassPopup {
         RowLayout {
             spacing: 16
             Ink { text: "筛选歌曲"; font.bold: true; font.pixelSize: 20 }
-            Ink { text: "每栏可多选，点击「不限」清空该栏"; color: panel.muted }
+            Ink { text: "每栏可多选，两个世代共用版本筛选"; color: panel.muted }
             Item { Layout.fillWidth: true }
             ActionButton { glyph: "close"; flat: true; hint: "关闭"; onClicked: panel.close() }
         }
-        ScrollView {
-            id: scroll
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(groups.implicitHeight, panel.parent.height - 240)
-            contentWidth: availableWidth
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            GridLayout {
-                id: groups
-                width: scroll.availableWidth - 12
-                columns: 2; columnSpacing: 12; rowSpacing: 15
-                Ink { text: "收录版本"; Layout.preferredWidth: 72; Layout.alignment: Qt.AlignTop; Layout.topMargin: 7 }
-                Choices {
-                    id: versionBox; objectName: "filterVersion"
-                    options: panel.options(library.versionOptions, panel.applied.version)
+        RowLayout {
+            spacing: 10
+            Ink { text: "常用筛选"; Layout.preferredWidth: 74 }
+            LibraryChoice {
+                id: presetBox
+                objectName: "filterPresets"
+                Layout.preferredWidth: 192; implicitHeight: 36
+                inPanel: true
+                Accessible.name: "载入常用筛选"
+                model: ["选择预设", ...prefs.presetNames]
+                onActivated: index => {
+                    panel.confirmingDelete = false
+                    presetName.text = index > 0 ? currentText : ""
+                    panel.load(index > 0 ? prefs.preset(currentText) : panel.applied)
+                    scroll.contentItem.contentY = 0
                 }
-                Ink { text: "歌曲分类"; Layout.alignment: Qt.AlignTop; Layout.topMargin: 7 }
-                Choices {
-                    id: genreBox; objectName: "filterGenre"
-                    options: panel.options(library.genreOptions, panel.applied.genre)
+            }
+            TextField {
+                id: presetName
+                objectName: "presetName"
+                Layout.fillWidth: true; Layout.preferredHeight: 36
+                placeholderText: "为当前条件命名"; Accessible.name: placeholderText
+                maximumLength: 32; selectByMouse: true; leftPadding: 12
+                color: "#edf2fa"; placeholderTextColor: "#a1a3ad"
+                onTextChanged: panel.confirmingDelete = false
+                background: Rectangle {
+                    radius: 8; color: panel.well
+                    border.color: presetName.activeFocus ? panel.accent : panel.line
                 }
-                Ink { text: "谱面类型" }
-                Choices { id: typeBox; objectName: "filterType"; options: ["标准", "DX", "宴"] }
-                Ink { text: "难度" }
-                Choices {
-                    id: chartBox; objectName: "filterDifficulty"
-                    options: [1, 2, 3, 4, 5, 6, 7]
-                    enabled: !panel.onlyUtage(typeBox.selected)
+            }
+            ActionButton {
+                objectName: "savePreset"
+                text: prefs.presetNames.includes(presetName.text.trim()) ? "更新预设" : "保存预设"
+                enabled: panel.validInput && !!presetName.text.trim() && Object.keys(panel.draft).length > 0
+                onClicked: {
+                    const name = presetName.text.trim()
+                    prefs.savePreset(name, panel.draft)
+                    presetBox.currentIndex = prefs.presetNames.indexOf(name) + 1
+                    panel.confirmingDelete = false
+                }
+            }
+            ActionButton {
+                objectName: "deletePreset"
+                enabled: presetBox.currentIndex > 0 && presetBox.currentText === presetName.text.trim()
+                text: panel.confirmingDelete ? "确认删除" : "删除预设"
+                flat: true
+                onClicked: {
+                    if (!panel.confirmingDelete) { panel.confirmingDelete = true; return }
+                    prefs.removePreset(presetBox.currentText)
+                    presetBox.currentIndex = 0
+                    presetName.clear()
                 }
             }
         }
@@ -188,8 +236,45 @@ GlassPopup {
             Ink { text: "—"; color: "#a1a3ad" }
             RangeField { id: bpmMax; objectName: "bpmMax"; placeholderText: "最高"; Accessible.name: "最高 BPM" }
         }
+        ScrollView {
+            id: scroll
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(groups.implicitHeight, Math.max(180, panel.parent.height - 292))
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            GridLayout {
+                id: groups
+                width: scroll.availableWidth - 12
+                columns: 2; columnSpacing: 12; rowSpacing: 14
+                Ink { text: "谱面类型"; Layout.preferredWidth: 72 }
+                Choices { id: typeBox; objectName: "filterType"; options: ["标准", "DX", "宴"] }
+                Ink { text: "难度" }
+                Choices {
+                    id: chartBox; objectName: "filterDifficulty"
+                    options: [1, 2, 3, 4, 5, 6, 7]
+                    enabled: !panel.onlyUtage(typeBox.selected)
+                }
+                Ink { text: "DX 世代"; Layout.alignment: Qt.AlignTop; Layout.topMargin: 7 }
+                Choices {
+                    id: versionBox; objectName: "filterVersion"
+                    options: panel.versions.filter(v => !library.classicVersions.includes(v))
+                }
+                Ink { text: "旧框世代"; visible: classic.visible; Layout.alignment: Qt.AlignTop; Layout.topMargin: 7 }
+                Choices {
+                    id: classic; objectName: "filterClassic"; owner: versionBox
+                    options: panel.versions.filter(v => library.classicVersions.includes(v))
+                    visible: options.length > 0
+                }
+                Ink { text: "歌曲分类"; Layout.alignment: Qt.AlignTop; Layout.topMargin: 7 }
+                Choices {
+                    id: genreBox; objectName: "filterGenre"
+                    options: panel.options(library.genreOptions, [...(panel.applied.genre || []), ...selected])
+                }
+            }
+        }
         RowLayout {
-            ActionButton { text: "重置"; flat: true; onClicked: panel.reset() }
+            ActionButton { text: "重置"; flat: true; onClicked: { panel.load({}); presetBox.currentIndex = 0; presetName.clear() } }
             Ink {
                 Layout.fillWidth: true
                 color: panel.validRange ? panel.muted : "#ff92a2"
@@ -197,12 +282,17 @@ GlassPopup {
                     : !chartBox.enabled ? "宴谱不区分常规难度。"
                     : "范围留空表示不限，难度和定数需匹配同一张谱面。"
             }
+            Ink {
+                objectName: "matchCount"
+                color: panel.accent; font.bold: true
+                text: panel.validInput ? "匹配 " + panel.count + " 首" : "请检查范围"
+            }
             ActionButton { text: "取消"; onClicked: panel.close() }
             ActionButton {
                 objectName: "applyFilters"
                 text: "应用筛选"; highlighted: true
-                enabled: panel.validRange && [levelMin, levelMax, bpmMin, bpmMax].every(f => !f.text || f.acceptableInput)
-                onClicked: panel.apply()
+                enabled: panel.validInput
+                onClicked: panel.commit(panel.draft)
             }
         }
     }

@@ -1,14 +1,11 @@
-"""验证后台任务的进度、取消竞争、重复关闭和 SSE 流在停机时的退出行为。"""
+"""验证后台任务的进度、取消竞争、重复关闭与任务退出行为。"""
 
-import asyncio
-import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from mra.web_app import _job_event_stream, create_app
-from mra.web_jobs import AnalysisJob, JobManager
+from mra.jobs import AnalysisJob, JobManager
 
 
 class JobManagerShutdownTests(unittest.TestCase):
@@ -83,7 +80,7 @@ class JobManagerShutdownTests(unittest.TestCase):
             self.assertTrue(allow_popen_to_return.wait(timeout=2))
             return process
 
-        with mock.patch("mra.web_jobs.subprocess.Popen", delayed_popen), \
+        with mock.patch("mra.jobs.subprocess.Popen", delayed_popen), \
              mock.patch.object(manager, "_stop_process_tree") as stop_process:
             job = manager.submit(Path.cwd(), 5)
             self.assertTrue(popen_entered.wait(timeout=2))
@@ -94,69 +91,3 @@ class JobManagerShutdownTests(unittest.TestCase):
         self.assertEqual(job.status, "cancelled")
         stop_process.assert_called_once_with(process)
         manager.shutdown()
-
-    def test_unchanged_job_event_stream_is_cancellable(self):
-        """状态未变化时事件流仍在等待；客户端取消应立即以 CancelledError 打断。"""
-        # 状态不变时流仍会异步等待，客户端取消必须及时打断等待。
-        manager = JobManager(Path.cwd())
-        job = AnalysisJob("streaming", Path.cwd(), 5, False)
-        job.status = "running"
-        manager._jobs[job.id] = job
-
-        async def exercise_stream():
-            stream = _job_event_stream(manager, job.id, poll_interval=0.01)
-            first = await anext(stream)
-            self.assertIn('"status": "running"', first)
-
-            waiting = asyncio.create_task(anext(stream))
-            await asyncio.sleep(0.03)
-            waiting.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await waiting
-            await stream.aclose()
-
-        asyncio.run(exercise_stream())
-        manager.shutdown()
-
-    def test_shutdown_event_ends_unchanged_job_event_stream(self):
-        """停机标记应主动结束未变化的事件流（StopAsyncIteration），不依赖任务状态变化。"""
-        # 停机标记应主动结束流，不依赖下一次任务状态变化或完成事件。
-        manager = JobManager(Path.cwd())
-        job = AnalysisJob("streaming", Path.cwd(), 5, False)
-        job.status = "running"
-        manager._jobs[job.id] = job
-        shutdown_requested = threading.Event()
-
-        async def exercise_stream():
-            stream = _job_event_stream(
-                manager,
-                job.id,
-                shutdown_requested=shutdown_requested,
-                poll_interval=0.01,
-            )
-            await anext(stream)
-            waiting = asyncio.create_task(anext(stream))
-            shutdown_requested.set()
-            with self.assertRaises(StopAsyncIteration):
-                await asyncio.wait_for(waiting, timeout=0.1)
-
-        asyncio.run(exercise_stream())
-        manager.shutdown()
-
-    def test_fastapi_lifespan_shuts_down_job_manager(self):
-        """FastAPI 生命周期进入/退出时调用 JobManager.shutdown 清理后台任务。"""
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "songs"
-            app = create_app(songs_root=root)
-            with mock.patch.object(app.state.jobs, "shutdown") as shutdown:
-                async def exercise_lifespan():
-                    async with app.router.lifespan_context(app):
-                        pass
-
-                asyncio.run(exercise_lifespan())
-
-        shutdown.assert_called_once_with()
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -21,8 +21,8 @@ if not defined PYTHON (
 )
 
 REM ===== 检查并安装依赖 =====
-REM 以 Web 服务必需模块作为快速检查，缺失时按项目依赖清单安装。
-%PYTHON% -c "import fastapi, uvicorn, pydantic" >nul 2>&1
+REM 以桌面版必需模块作为快速检查，缺失时按项目依赖清单安装。
+%PYTHON% -c "from PySide6 import QtQuick, QtMultimedia; import numpy, scipy, matplotlib, PIL" >nul 2>&1
 if errorlevel 1 (
     echo [提示] 首次运行，正在安装依赖，请稍候...
     %PYTHON% -m pip install -r requirements.txt
@@ -34,12 +34,11 @@ if errorlevel 1 (
 )
 
 REM 将用户附加的命令行参数原样交给模块入口；异常退出时暂停以保留错误信息。
-echo 正在启动 Maimai Rhythm Analysis Web 应用...
-echo 应用仅监听本机 127.0.0.1，关闭本窗口即停止服务。
-%PYTHON% -m mra.web_app %*
+echo 正在启动 Maimai Rhythm Analysis 桌面版...
+%PYTHON% -m mra.desktop %*
 if errorlevel 1 (
     echo.
-    echo [错误] Web 应用异常退出，请查看上方错误信息。
+    echo [错误] 桌面版异常退出，请查看上方错误信息。
     pause
 )
 exit /b %errorlevel%

@@ -1,4 +1,4 @@
-"""统一命令行、本地 Web 应用和发布启动器使用的配置。
+"""统一命令行、桌面应用和发布启动器使用的配置。
 
 读取时将用户字段递归合并到默认值并规范化类型；非法配置回退到完整默认值，
 同时返回可展示的警告。保存前重新校验，防止部分非法内容覆盖可用配置。
@@ -22,14 +22,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "version": CONFIG_VERSION,
     # songs_root: 歌曲库目录；相对路径最终以项目根为基准解析
     "songs_root": "songs",
-    "web": {
-        # host: 只允许回环地址，防止 Web 服务暴露给局域网其他机器
-        "host": "127.0.0.1",
-        # port: 0 表示让操作系统分配一个空闲端口
-        "port": 0,
-        # open_browser: Web 启动成功后自动用默认浏览器打开页面
-        "open_browser": True,
-    },
 }
 
 
@@ -72,22 +64,6 @@ def validate_config(data: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("songs_root 必须是非空路径")
     merged["songs_root"] = songs_root.strip()
 
-    web = merged.get("web")
-    if not isinstance(web, dict):
-        raise ConfigError("web 必须是对象")
-    host = str(web.get("host", "127.0.0.1")).strip()
-    # Web 服务能够访问本地歌曲文件，因此配置入口只接受回环地址。
-    if host not in {"127.0.0.1", "localhost"}:
-        raise ConfigError("本地 Web 应用只允许绑定 127.0.0.1 或 localhost")
-    web["host"] = host
-    try:
-        port = int(web.get("port", 0))
-    except (TypeError, ValueError) as exc:
-        raise ConfigError("web.port 必须是整数") from exc
-    if not 0 <= port <= 65535:
-        raise ConfigError("web.port 必须在 0 到 65535 之间")
-    web["port"] = port
-    web["open_browser"] = bool(web.get("open_browser", True))
     merged["version"] = CONFIG_VERSION
     return merged
 
@@ -97,7 +73,7 @@ def load_config(path: str | Path | None = None) -> tuple[dict[str, Any], list[st
 
     文件缺失不算错误：直接返回默认配置且无警告；文件存在但无法解析或
     校验失败时同样回退默认配置，但附上一条可展示的警告（不抛出异常，
-    让 Web/CLI 都能带着降级配置继续启动）。
+    让 桌面应用和 CLI 都能带着降级配置继续启动）。
     """
     target = Path(path) if path else config_path()
     if not target.is_file():
@@ -137,7 +113,7 @@ def resolve_songs_root(config: dict[str, Any] | None = None) -> Path:
     """解析歌曲库绝对路径；相对路径不受当前终端工作目录影响。
 
     expanduser 先展开开头的 ~；相对路径一律拼到 PROJECT_ROOT 之下而不是
-    进程当前目录，保证从任意位置调用（Web 服务、后台任务、脚本）得到
+    进程当前目录，保证从任意位置调用（桌面应用、后台任务、脚本）得到
     同一结果。路径不存在时 resolve() 同样返回规范化结果，不做存在性检查。
     """
     active = config if config is not None else load_config()[0]

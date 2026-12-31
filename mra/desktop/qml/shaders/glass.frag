@@ -84,8 +84,20 @@ void main() {
         float y = dot(bg, vec3(0.213, 0.715, 0.072));
         float focus = 1.0 - smoothstep(0.0, 0.62, qt_TexCoord0.x);
         float amount = (0.17 + 0.40 * focus + 0.13 * touch) * (1.0 - material.z);
+#ifndef CLASSIC_GLASS
+        // The coarsest mip is the jacket average. Keep a subdued pool of colour
+        // behind the jacket and let the pointer reveal more local detail.
+        vec3 album = textureLod(field, vec2(0.5), 10.0).rgb;
+        vec3 wash = mix(album, bg, 0.52 + 0.28 * touch);
+        float lum = dot(wash, vec3(0.213, 0.715, 0.072));
+        vec3 chroma = max(vec3(-0.07), (wash - lum) * 1.48 + 0.33 * lum);
+        float fade = (1.0 - qt_TexCoord0.y) * 0.18 + 0.44 * focus;
+        color += chroma * (0.12 + fade + hover * 0.11 + touch * 0.28) * (1.0 - material.z);
+        color += bg * edge * (0.025 + touch * 0.09);
+#else
         color += (0.63 * y + (bg - y) * 1.55) * amount;
         color += bg * edge * (0.07 + 0.06 * focus + touch * 0.14);
+#endif
     } else {
         // On pure black, a cool reflection still travels along the curved glass.
         vec2 reflection = (ray - h) / h - tilt;
@@ -108,6 +120,9 @@ void main() {
     vec3 white = vec3(0.93, 0.97, 1.0);
     color += vec3(0.061, 0.068, 0.081) * (1.0 - v) * (1.0 - v);
     color *= 1.0 - 0.24 * slope;
+#ifndef CLASSIC_GLASS
+    white *= 0.34 + 0.24 * touch;
+#endif
     color += white * (0.036 + 0.21 * pole) * slope * slope;
     color += white * (0.022 + pole * 0.35 + 0.16 * touch) * bead;
     color += white * (0.09 + 0.22 * sweep * sweep + 0.52 * pole + 0.50 * touch) * hairline;

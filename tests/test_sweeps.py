@@ -5,13 +5,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from mra.song_store import EditConflict
 
 from mra.difficulty import sweep_json_path, sweep_maidata_path, sweep_source_path
 from mra.simai_parser import parse_maidata
 from mra.sweeps import SweepEdits, apply_sweep_marks, beat_key, sweep_revision
 from mra.visualize import compute_rhythm_events
-from mra.web_app import read_sweep_points, save_sweep_edits, write_sweep_points
+from mra.song_store import read_sweep_points, save_sweep_edits, write_sweep_points
 
 
 SCORE = """&title=测试
@@ -58,9 +58,9 @@ class SweepStoreTests(unittest.TestCase):
         save_sweep_edits(self.root, 5, rev, SweepEdits("empty"))
         self.assertEqual(self.load()[1], [])
         self.assertEqual(self.path.with_suffix(".json.bak").read_bytes(), before)
-        with self.assertRaises(HTTPException) as error:
+        with self.assertRaises(EditConflict) as error:
             save_sweep_edits(self.root, 5, rev, added)
-        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(error.exception.args[0], "谱面或标记已在其他窗口修改，请重新加载后再编辑")
         self.assertEqual(self.load()[1], [])
         self.assertEqual(self.source.read_text(encoding="utf-8"), SCORE)
 
@@ -115,9 +115,9 @@ class SweepStoreTests(unittest.TestCase):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(SweepEdits("empty").serialize(5), encoding="utf-8")
         loaded = sweep_revision(self.root, 5, content=SCORE, state=state)
-        with self.assertRaises(HTTPException) as stale:
+        with self.assertRaises(EditConflict) as stale:
             save_sweep_edits(self.root, 5, loaded, SweepEdits())
-        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(stale.exception.args[0], "谱面或标记已在其他窗口修改，请重新加载后再编辑")
 
         current = sweep_revision(self.root, 5)
         external = SweepEdits(added=frozenset({1 / 6})).serialize(5)
@@ -125,9 +125,9 @@ class SweepStoreTests(unittest.TestCase):
         def during_backup(path, backup):
             path.write_text(external, encoding="utf-8")
 
-        with patch("mra.web_app.shutil.copy2", side_effect=during_backup), self.assertRaises(HTTPException) as stale:
+        with patch("mra.song_store.shutil.copy2", side_effect=during_backup), self.assertRaises(EditConflict) as stale:
             save_sweep_edits(self.root, 5, current, SweepEdits())
-        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(stale.exception.args[0], "谱面或标记已在其他窗口修改，请重新加载后再编辑")
         self.assertEqual(self.path.read_text(encoding="utf-8"), external)
         self.assertFalse(list(self.path.parent.glob("*.tmp")))
 

@@ -104,8 +104,7 @@ $rootFiles = @(
     "THIRD_PARTY_NOTICES.md",
     "requirements.txt",
     "requirements-runtime.txt",
-    "config.example.json",
-    "web_app.py"
+    "config.example.json"
 )
 foreach ($file in $rootFiles) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $appRoot -Force
@@ -151,20 +150,6 @@ set "MRA_APP_ROOT=%~dp0"
 exit /b %errorlevel%
 '@
 
-$startWeb = @'
-@echo off
-setlocal
-cd /d "%~dp0"
-set "MRA_APP_ROOT=%~dp0"
-"%~dp0..\required-programs\.tools\python\3.12.10\python.exe" -m mra.web_app
-if errorlevel 1 (
-    echo.
-    echo Web application stopped with an error.
-    pause
-)
-exit /b %errorlevel%
-'@
-
 $songsReadme = @'
 把每首歌放在这个目录下的独立文件夹中。
 
@@ -173,7 +158,6 @@ $songsReadme = @'
 
 # 批处理内容使用 ASCII 和 Windows 换行，中文曲库说明使用 UTF-8。
 Set-Content -LiteralPath (Join-Path $appRoot "run_all.bat") -Value ($runAll -replace "\r*\n", "`r`n") -Encoding ASCII
-Set-Content -LiteralPath (Join-Path $appRoot "启动节奏分析.cmd") -Value ($startWeb -replace "\r*\n", "`r`n") -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $appRoot "songs\把歌曲放到这里.txt") -Value $songsReadme -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $packageRoot "VERSION") -Value $Version -Encoding ASCII
 
@@ -186,8 +170,14 @@ if ($LASTEXITCODE -ne 0) {
 # 使用 Windows 自带的 tar.exe 打包（-a 按扩展名自动选格式），无需引入额外压缩依赖。
 $tar = Get-Command tar.exe -ErrorAction Stop
 # 显式写入 ZIP 的 UTF-8 标志，避免系统解压器把中文入口名称按本地代码页解码。
-# Qt Quick 桌面端无需随 PySide6 分发 Chromium 和网页引擎资源。
-& $tar.Source -a -c -f $archive --options "zip:hdrcharset=UTF-8" `
+# 复用旧运行环境时也仅分发桌面应用需要的组件。
+$obsoletePackages = @("annotated_doc", "annotated_types", "anyio", "click", "colorama", "fastapi",
+                      "h11", "idna", "pydantic", "pydantic_core", "starlette", "typing_inspection", "uvicorn")
+$excludePackages = foreach ($name in $obsoletePackages) {
+    "--exclude=*/site-packages/$name"
+    "--exclude=*/site-packages/$name-*.dist-info"
+}
+& $tar.Source -a -c -f $archive --options "zip:hdrcharset=UTF-8" @excludePackages `
     --exclude="__pycache__" --exclude="*.pyc" --exclude="*.whl" `
     --exclude="*/site-packages/bin" --exclude="*/site-packages/bin/*" `
     --exclude="*/SFX/bgm_*.mp3" --exclude="*WebEngine*" `

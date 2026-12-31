@@ -6,11 +6,10 @@ maimai 节奏解析 一键生成
   1. init_meter     — 生成默认 4/4 拍号文件
   2. visualize      — 用拍号时间轴生成节奏解析图片 (SVG + PNG)
   3. align_audio    — 自动对齐视频音轨与谱面 (整曲相关匹配，失败时回退到 onset 检测)
-  4. make_html      — 生成网页版 (谱面预览视频或原曲 + 滚动节奏条)
-  5. export_player  — 导出原生桌面播放器 manifest/scene
+  4. export_player  — 导出原生桌面播放器 manifest/scene
 
-一般步骤失败后仍尝试后续步骤；音频对齐失败时停止该难度的 HTML 与播放器导出，
-避免将旧偏移量固化到新的前端产物中。
+一般步骤失败后仍尝试后续步骤；音频对齐失败时停止该难度的播放器导出，
+避免将旧偏移量固化到新的播放器数据中。
 用法:
   python run_all.py                            # 批量所有歌曲 (默认 MASTER/Re:MASTER)
   python run_all.py -d "WiPE OUT MEMORIES"     # 单曲
@@ -79,7 +78,7 @@ def run_step(name, script, args_list, force=False):
 
 
 def main():
-    """主入口：解析参数 → 发现歌曲 → 依次运行 6 个步骤。"""
+    """主入口：解析参数 → 发现歌曲 → 依次运行 各步骤。"""
     ap = argparse.ArgumentParser(description='maimai 节奏解析一键生成')
     ap.add_argument('-i', '--input', default=None, help='歌曲根目录')
     ap.add_argument('-d', '--dir', default=None, help='只处理指定曲目名')
@@ -89,7 +88,6 @@ def main():
         '-f', '--force', action='store_true',
         help='强制重建可视化并重新对齐；保留扫键标记、拍号与视频',
     )
-    ap.add_argument('-offset', '--offset', type=float, default=0.0, help='初始延迟 (秒)')
     args = ap.parse_args()
 
     base_dir = os.path.abspath(args.input) if args.input else str(PROJECT_ROOT)
@@ -100,13 +98,12 @@ def main():
 
     common = ['-i', args.input] if args.input else []
 
-    # 处理步骤: (名称, 脚本路径, 是否响应用户 -f, 是否附加 offset)
+    # 处理步骤: (名称, 脚本路径, 是否响应用户 -f)
     steps = [
-        ('1/5 拍号文件', 'mra.init_meter', False, False),
-        ('2/5 节奏解析图片', 'mra.visualize', True, False),
-        ('3/5 音频自动对齐', 'mra.align_audio', True, False),
-        ('4/5 网页版预览', 'mra.make_html', True, True),
-        ('5/5 桌面播放器数据', 'mra.export_player', True, False),
+        ('1/4 拍号文件', 'mra.init_meter', False),
+        ('2/4 节奏解析图片', 'mra.visualize', True),
+        ('3/4 音频自动对齐', 'mra.align_audio', True),
+        ('4/4 桌面播放器数据', 'mra.export_player', True),
     ]
 
     ok_all = True
@@ -115,24 +112,22 @@ def main():
         difficulties = target_difficulties_for_song(song.path, args.difficulty)
         for difficulty in difficulties:
             diff_ok = True
-            for name, script, accept_force, needs_offset in steps:
+            for name, script, accept_force in steps:
                 if script == "mra.align_audio" and not find_preview_video(str(song.path), difficulty):
                     continue
                 step_args = common + ['-d', song.path.name, '-diff', str(difficulty)]
-                if needs_offset:
-                    step_args += ['-offset', str(args.offset)]
                 force = args.force and accept_force
                 step_ok = run_step(name, script, step_args, force)
                 diff_ok = diff_ok and step_ok
                 ok_all = ok_all and step_ok
-                # 后两个产物会把 offset 固化到 HTML/manifest 中。本次
+                # 播放器会把 offset 固化到 manifest 中。本次
                 # 重新对齐失败时不能继续沿用旧文件，否则会生成一份
-                # 看似成功、实际延迟过期的前端。
+                # 看似成功、实际延迟过期的播放器数据。
                 if script == 'mra.align_audio' and not step_ok:
                     print(
                         f'[{timestamp_now()}] {song.path.name} '
                         f'{DIFFICULTY_NAMES.get(difficulty, difficulty)} '
-                        '音频对齐失败，已停止生成前端产物',
+                        '音频对齐失败，已停止生成播放器数据',
                     )
                     break
             if diff_ok:

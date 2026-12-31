@@ -1,17 +1,16 @@
-"""QML 的本地编辑接口，和 Web 入口共用按难度检查、重排、备份与原子保存。"""
+"""QML 的本地编辑接口，负责按难度检查、重排、备份与原子保存。"""
 from __future__ import annotations
 
 import hashlib
 import math
 from pathlib import Path
-from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Slot
 
 from ..difficulty import difficulty_name, meter_file_path
 from ..meter import MeterMap
 from ..sweeps import sweep_revision
-from ..web_app import _safe_song, read_meter, read_sweep, write_meter, write_sweep
+from ..song_store import _safe_song, read_meter, read_sweep, write_meter, write_sweep
 
 
 def _revision(*paths: Path) -> str:
@@ -25,7 +24,7 @@ def _revision(*paths: Path) -> str:
 
 
 def _error(exc: Exception) -> dict:
-    return {"error": str(getattr(exc, "detail", exc)) or type(exc).__name__}
+    return {"error": str(exc) or type(exc).__name__}
 
 
 class Editor(QObject):
@@ -36,7 +35,7 @@ class Editor(QObject):
 
     def _resolve(self, song_id: str, difficulty: int, tab: int) -> tuple[Path, str]:
         # 桌面传入原始文件夹名，保护名字中的字面量 %20 等字符。
-        song = _safe_song(self._root, quote(song_id, safe=""))
+        song = _safe_song(self._root, song_id)
         if tab not in (0, 1):
             raise ValueError("未知编辑类型")
         revision = (sweep_revision(song, difficulty) if tab else

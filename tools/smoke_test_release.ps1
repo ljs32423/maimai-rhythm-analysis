@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-检查已组装发行目录中的嵌入式 Python、Web 应用工厂、桌面启动器及 QML。
+检查已组装发行目录中的嵌入式 Python、曲库索引、桌面启动器及 QML。
 .PARAMETER PackageRoot
-同时包含 app 和 required-programs 的发行包根目录；此检查不启动 HTTP 服务。
+同时包含 app 和 required-programs 的发行包根目录。
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -19,8 +19,8 @@ $desktop = Join-Path $appRoot "节奏分析桌面版.exe"
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw "Embedded Python not found: $python"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $appRoot "mra\web_app.py") -PathType Leaf)) {
-    throw "Packaged web application not found under: $appRoot"
+if (-not (Test-Path -LiteralPath (Join-Path $appRoot "mra\song_store.py") -PathType Leaf)) {
+    throw "Packaged song store not found under: $appRoot"
 }
 if (-not (Test-Path -LiteralPath $desktop -PathType Leaf)) {
     throw "Desktop launcher not found: $desktop"
@@ -43,7 +43,7 @@ try {
     }
     & $python -c "from mra.preview_audio import preview_audio; from mra.media_tools import require_binary; require_binary('ffmpeg'); print('Audio smoke test: ok')"
     if ($LASTEXITCODE -ne 0) { throw "Audio check failed" }
-    & $python -c "import os, fastapi, uvicorn, numpy, scipy, matplotlib, PIL; from mra.web_app import create_app; app=create_app(songs_root=os.path.join(os.environ['MRA_APP_ROOT'], 'songs')); assert app.title == 'Maimai Rhythm Analysis'; print('web smoke test: ok')"
+    & $python -c "import numpy, scipy, matplotlib, PIL; from mra.song_store import _SongCatalogIndex; print('Desktop imports ok')"
     if ($LASTEXITCODE -ne 0) {
         throw "Embedded Python import smoke test failed with exit code $LASTEXITCODE"
     }

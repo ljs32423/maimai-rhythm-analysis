@@ -7,6 +7,11 @@ import Mra 1.0
 Item {
     id: player
     property bool immersive: false
+    readonly property bool focusMode: controls.refined && prefs.focusMode
+    readonly property color chartAccent: desk.difficultyColors[song.difficulty] || "#95ecff"
+    function measureAt(ms) {
+        return strip.measureAt(ms - (song.offsetMs || 0) - shift)
+    }
     property bool obscured: false
     property var song: desk.song
     readonly property bool recorded: !!song.video
@@ -138,6 +143,7 @@ Item {
             let previous = player.song
             if (incoming.key !== previous.key || incoming.difficulty !== previous.difficulty) {
                 player.reset()
+                if (incoming.key && controls.refined && controls.effects) reveal.restart()
             }
             player.song = incoming
             player.refreshVersions()
@@ -326,6 +332,11 @@ Item {
 
             Column {
                 id: details
+                NumberAnimation {
+                    id: reveal
+                    target: details; property: "opacity"; from: .76; to: 1
+                    duration: 165; easing.type: Easing.OutCubic
+                }
                 width: parent.width - info.padding * 2
                 anchors.centerIn: parent
                 // 曲名换行时也给轨道高度框预留空隙，不在鼠标悬停时移动控件。
@@ -336,7 +347,10 @@ Item {
                     interactive: true
                     artwork: jacket.texture
                     width: parent.width
-                    height: metadata.y + metadata.height + (info.compact ? 12 : 20)
+                    id: songCard
+                    objectName: "songDetails"
+                    tint: refined ? Qt.tint("#101722", Qt.alpha(player.chartAccent, .045)) : "#121418"
+                    height: player.focusMode ? rule.y + 4 : metadata.y + metadata.height + (info.compact ? 12 : 20)
                     readonly property int inset: info.compact ? 16 : 22
                     Artwork {
                         id: jacket
@@ -345,6 +359,18 @@ Item {
                         width: info.compact ? 73 : 88; height: width
                         source: player.song.cover || ""
                     }
+                    ActionButton {
+                        id: focusButton
+                        objectName: "focusMode"
+                        visible: songCard.refined
+                        width: 30; height: 30
+                        anchors.right: parent.right; anchors.rightMargin: parent.inset - 4
+                        y: parent.inset - 3
+                        flat: true; checked: player.focusMode; accent: player.chartAccent
+                        glyph: checked ? "expand" : "focus"
+                        hint: (checked ? "展开歌曲资料" : "专注模式 · 隐藏歌曲资料") + "  Ctrl + I"
+                        onClicked: prefs.focusMode = !prefs.focusMode
+                    }
                     Column {
                         id: label
                         anchors.left: jacket.right; anchors.leftMargin: 16
@@ -352,7 +378,7 @@ Item {
                         y: jacket.y + Math.max(0, (jacket.height - height) / 2)
                         spacing: info.compact ? 7 : 10
                         Ink {
-                            width: parent.width
+                            width: parent.width - (focusButton.visible ? 34 : 0)
                             text: player.song.title || ""
                             font.pixelSize: info.compact ? 20 : Math.max(22, Math.min(32, player.width * .018))
                             font.weight: Font.ExtraBold; color: "#ffffff"
@@ -470,12 +496,15 @@ Item {
                     }
                     Rectangle {
                         id: rule
+                        visible: !player.focusMode
                         x: parent.inset; width: parent.width - 2 * x
                         y: Math.max(jacket.y + jacket.height, label.y + label.height) + (info.compact ? 12 : 20)
-                        height: 1; color: "#33ffffff"
+                        height: 1; color: songCard.refined ? Qt.alpha(player.chartAccent, .19) : "#33ffffff"
                     }
                     Grid {
                         id: metadata
+                        objectName: "songMetadata"
+                        visible: !player.focusMode
                         x: parent.inset; y: rule.y + (info.compact ? 4 : 8)
                         width: parent.width - 2 * x
                         columns: 2; columnSpacing: 22
@@ -487,17 +516,18 @@ Item {
                             ]
                             Item {
                                 required property var modelData
+                                required property int index
                                 width: (metadata.width - metadata.columnSpacing) / 2
                                 height: info.compact ? 44 : 56
                                 Column {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width; spacing: 3
                                     Ink {
-                                        text: modelData[0]; color: "#b6bdc7"; font.bold: true
+                                        text: modelData[0]; color: "#b6bdc7"; font.bold: !songCard.refined
                                         font.pixelSize: 11; font.letterSpacing: .5
                                     }
                                     Ink {
-                                        text: modelData[1] || "—"; color: "#f6faff"; font.bold: true; font.pixelSize: 14
+                                        text: modelData[1] || "—"; color: "#f6faff"; font.bold: !songCard.refined || index === 2 || index === 3; font.pixelSize: 14
                                         width: parent.width
                                         ToolTip.visible: truncated && detailHover.hovered
                                         ToolTip.text: text

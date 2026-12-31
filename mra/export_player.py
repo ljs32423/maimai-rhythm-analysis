@@ -2,7 +2,7 @@
 """把共享节奏绘图原语导出为原生桌面播放器可读取的 JSON 文件。
 
 scene.json 保存像素坐标和绘制样式，manifest 保存歌曲、媒体、拍号及变速
-信息。导出复用 visualize 的分析与布局结果，确保桌面和网页显示同一套节奏。
+信息。导出复用 visualize 的分析与布局结果，确保播放器与静态图使用同一套节奏。
 """
 from __future__ import annotations
 

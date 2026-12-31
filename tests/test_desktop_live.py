@@ -24,7 +24,7 @@ from mra.desktop.viewer_clock import ViewerClock
 from mra.desktop.workspace import Workspace
 from mra.difficulty import DIFFICULTY_NAMES, sweep_json_path, sweep_maidata_path
 from mra.sweeps import SweepEdits
-from mra.web_app import read_sweep
+from mra.song_store import read_sweep
 
 
 SCORE = """&title=离屏试听
@@ -559,6 +559,78 @@ class DesktopLiveTests(unittest.TestCase):
         item = next(child for child in choices.childItems() if child.property("text") == label)
         self.click_item(item)
 
+    def test_filter_preview_presets_and_cross_generation_selection(self):
+        self.win.resize(1040, 660)
+        lib = self.ws.library
+        lib.replace([dict(id=k, title="目标" if k != "C" else "其他", version=v,
+                          chart_type="DX", difficulties=[dict(id=5, name="MASTER", level=level)])
+                     for k, v, level in [("A", "FiNALE", "14.2"), ("B", "PRiSM", "13.8"), ("C", "PRiSM", "14.4")]])
+        self.win.findChild(QQuickItem, "search").setProperty("text", "目标")
+        panel = self.win.findChild(QObject, "libraryFilters")
+        self.win.findChild(QQuickItem, "filterSongs").clicked.emit()
+        self.wait_for(lambda: panel.property("opened"))
+        self.click_filter(panel, "filterClassic", "FiNALE")
+        self.click_filter(panel, "filterVersion", "PRiSM")
+        self.click_filter(panel, "filterDifficulty", "MASTER")
+        minimum = panel.findChild(QQuickItem, "levelMin")
+        minimum.setProperty("text", "14.0")
+        self.wait_for(lambda: panel.property("count") == 1)
+        self.assertEqual(lib.rowCount(), 2)
+        self.assertEqual(lib.matchedDifficulty("A"), 0)
+        panel.findChild(QQuickItem, "presetName").setProperty("text", "跨代紫谱")
+        self.click_item(panel.findChild(QQuickItem, "savePreset"))
+        self.assertEqual(self.ws.preferences.preset("跨代紫谱"),
+                         {"version": ["FiNALE", "PRiSM"], "difficulty": [5], "levelMin": "14.0"})
+        minimum.setProperty("text", "10")
+        self.wait_for(lambda: panel.property("count") == 2)
+        choice = panel.findChild(QQuickItem, "filterPresets")
+        choice.setProperty("currentIndex", 1)
+        choice.activated.emit(1)
+        self.assertEqual(minimum.property("text"), "14.0")
+        delete = panel.findChild(QQuickItem, "deletePreset")
+        self.click_item(delete)
+        self.assertEqual(self.ws.preferences.presetNames, ["跨代紫谱"])
+        self.click_item(delete)
+        self.assertEqual(self.ws.preferences.presetNames, [])
+        self.click_item(panel.findChild(QQuickItem, "applyFilters"))
+        self.assertEqual([r["id"] for r in lib.rows], ["A"])
+        self.assertEqual(lib.matchedDifficulty("A"), 5)
+
+    def test_card_density_and_focus_preserve_playback_layout(self):
+        self.win.resize(1366, 768)
+        grid = self.win.findChild(QQuickItem, "library")
+        size = self.win.findChild(QQuickItem, "cardSize")
+        for index, columns in [(0, 5), (2, 3), (1, 4)]:
+            size.activated.emit(index)
+            self.wait_for(lambda: grid.property("columns") == columns)
+            self.assertLessEqual(grid.property("headerItem").height(), 130)
+        self.load()
+        meta = self.win.findChild(QQuickItem, "songMetadata")
+        strip = self.win.findChild(QQuickItem, "strip")
+        previous = (strip.size(), self.viewport.size())
+        self.click_item(self.win.findChild(QQuickItem, "focusMode"))
+        self.assertFalse(meta.isVisible())
+        self.assertTrue(self.win.findChild(QQuickItem, "analysisControls").isVisible())
+        self.assertEqual(previous, (strip.size(), self.viewport.size()))
+        QTest.keyClick(self.win, Qt.Key_I, Qt.ControlModifier)
+        self.assertTrue(meta.isVisible())
+
+    def test_hover_preview_uses_chart_offset_and_delay_without_seeking(self):
+        (self.folder / "maidata.txt").write_text(SCORE.replace("1,2/3,4,5,E", "1,2/3,4,5,6,7,8,1,2,3,4,5,E"), encoding="utf-8")
+        self.load()
+        seek = self.win.findChild(QQuickItem, "seek")
+        preview = self.win.findChild(QQuickItem, "seekPreview")
+        point = seek.mapToScene(QPointF(seek.width() * .44, seek.height() / 2))
+        QTest.mouseMove(self.win, point.toPoint())
+        self.wait_for(preview.isVisible)
+        self.assertEqual(preview.property("measure"), 2)
+        self.player.setProperty("shift", 600)
+        self.assertEqual(preview.property("measure"), 1)
+        self.assertEqual(self.player.property("clockMs"), 0)
+        self.assertFalse(self.player.property("playing"))
+        self.player.setProperty("clockMs", 3000)
+        self.assertAlmostEqual(seek.property("value"), 3000)
+
     def test_library_multi_select_apply_cancel_and_remove_one_chip(self):
         lib = self.ws.library
         lib.replace([
@@ -838,7 +910,7 @@ class DesktopLiveTests(unittest.TestCase):
         before = self.ws.sweepInfo
         notices = []
         self.ws.notice.connect(notices.append)
-        with patch("mra.web_app._atomic_text", side_effect=PermissionError("只读")):
+        with patch("mra.song_store._atomic_text", side_effect=PermissionError("只读")):
             self.ws.changeSweeps("undo")
             self.wait_for(lambda: not self.ws.savingSweep)
         self.assertEqual(before, self.ws.sweepInfo)

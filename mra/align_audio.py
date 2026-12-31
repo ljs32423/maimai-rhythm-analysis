@@ -10,7 +10,7 @@
   python align_audio.py -d "WiPE OUT MEMORIES" -diff 4 # 指定难度
 
 与其它模块的关系: desktop_backend.analyze 的 alignment 步骤与 run_all 的第 4 步
-都会调用 align_song；二者在写 HTML/manifest 前要求对齐成功，防止固化过期偏移。
+都会调用 align_song；二者在写 manifest 前要求对齐成功，防止固化过期偏移。
 关键约定: 偏移以秒写入 <难度>_offset 文件（同目录 alignment.json 记录输入指纹），
 修改匹配算法时必须递增 ALIGNMENT_CACHE_REVISION，避免误复用旧算法缓存。
 """

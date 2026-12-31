@@ -70,6 +70,7 @@ ApplicationWindow {
     Shortcut { sequence: "Left"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs - 1000) }
     Shortcut { sequence: "Right"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs + 1000) }
     SweepShortcuts { enabled: win.hotkeys && stage.canEditSweep && !desk.savingSweep }
+    Shortcut { sequence: "Ctrl+I"; enabled: win.hotkeys; autoRepeat: false; onActivated: prefs.focusMode = !prefs.focusMode }
     Shortcut { sequence: "Ctrl+G"; enabled: win.hotkeys; onActivated: stage.navigate() }
     Shortcut { sequence: "Ctrl+B"; enabled: win.hotkeys; autoRepeat: false; onActivated: stage.toggleBookmark() }
     Shortcut { sequence: "Shift+Left"; enabled: win.hotkeys; onActivated: stage.stepMeasure(-1) }
@@ -173,9 +174,9 @@ ApplicationWindow {
     GlassPane {
         objectName: "fullscreenHint"
         // 实时圆盘由 DWM 在 Qt 上方合成，分析页的提示放在右栏。
-        x: Math.round(win.showingLibrary ? catalog.hintCenter - width / 2
+        x: Math.round(win.showingLibrary ? (win.width - width) / 2
                                         : stage.controlSurface.x + (stage.controlSurface.width - width) / 2)
-        y: win.showingLibrary ? 19 : 12
+        y: win.showingLibrary ? win.height - height - 24 : 12
         width: hintLabel.implicitWidth + 28; height: 42
         tint: "#142528"; density: .9
         visible: win.fullScreen && win.canToggleFullScreen && opacity > 0
