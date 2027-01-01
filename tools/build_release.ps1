@@ -180,6 +180,7 @@ $excludePackages = foreach ($name in $obsoletePackages) {
 & $tar.Source -a -c -f $archive --options "zip:hdrcharset=UTF-8" @excludePackages `
     --exclude="__pycache__" --exclude="*.pyc" --exclude="*.whl" `
     --exclude="*/site-packages/bin" --exclude="*/site-packages/bin/*" `
+    --exclude="*/qml/Qt/labs/assetdownloader/objects-*" `
     --exclude="*/SFX/bgm_*.mp3" --exclude="*WebEngine*" `
     --exclude="*webengine*" --exclude="*WebView*" --exclude="v8_context_snapshot*" `
     -C $stageRoot $packageName

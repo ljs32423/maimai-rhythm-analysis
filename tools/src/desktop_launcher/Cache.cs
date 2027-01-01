@@ -30,17 +30,22 @@ internal sealed class Cache
                 .Replace("-", "").ToLowerInvariant();
     }
 
-    public static Mutex Gate()
+    public static Mutex Gate(bool installed = false)
     {
         // 构建检查使用自己的锁，不让隔离解压阻塞日常启动。
-        if (String.IsNullOrWhiteSpace(Custom)) return new Mutex(false, @"Local\MRA.SingleFile");
+        if (installed || String.IsNullOrWhiteSpace(Custom)) return new Mutex(false, @"Local\MRA.SingleFile");
         string key = Key(Path.GetFullPath(Custom).TrimEnd('\\').ToUpperInvariant());
         return new Mutex(false, @"Local\MRA.SingleFile." + key);
     }
 
-    public static void Enter(Mutex gate)
+    public static void Enter(Mutex gate, CancellationToken cancel = default(CancellationToken))
     {
-        try { gate.WaitOne(); }
+        try
+        {
+            if (!cancel.CanBeCanceled) gate.WaitOne();
+            else if (WaitHandle.WaitAny(new WaitHandle[] { gate, cancel.WaitHandle }) == 1)
+                cancel.ThrowIfCancellationRequested();
+        }
         catch (AbandonedMutexException) { } // 上次启动中断，仍需检查完成标记。
     }
 
@@ -48,6 +53,17 @@ internal sealed class Cache
     {
         return error is IOException || error is UnauthorizedAccessException
             || error is System.Security.SecurityException;
+    }
+
+    internal static DirectorySecurity OwnerAccess(SecurityIdentifier user)
+    {
+        var acl = new DirectorySecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        return acl;
     }
 
     private static string Preferred(string driveName)
@@ -64,13 +80,7 @@ internal sealed class Cache
             Directory.CreateDirectory(parent);
             if (Link(parent)) return null;
             string root = Path.Combine(parent, Key(user.Value));
-            var acl = new DirectorySecurity();
-            acl.SetOwner(user);
-            acl.SetAccessRuleProtection(true, false);
-            acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None, AccessControlType.Allow));
-            var directory = Directory.CreateDirectory(root, acl);
+            var directory = Directory.CreateDirectory(root, OwnerAccess(user));
             if (Link(root)) return null;
             var actual = directory.GetAccessControl();
             if (!actual.AreAccessRulesProtected || !user.Equals(actual.GetOwner(typeof(SecurityIdentifier))))
@@ -121,16 +131,35 @@ internal sealed class Cache
                 && !Link(Path.Combine(directory, name)));
     }
 
+    // 安装或修复时检查整份清单。日常打开时只检查启动必需文件。
+    private static bool FilesPresent(string directory, string hash)
+    {
+        var known = ReadList(directory, hash.Substring(0, 16));
+        if (known == null) return false;
+        foreach (var entry in known)
+        {
+            string path = Path.GetFullPath(Path.Combine(directory, entry.Key));
+            if (!path.StartsWith(directory + @"\", StringComparison.OrdinalIgnoreCase)) return false;
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length != entry.Value ||
+                (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+        }
+        return true;
+    }
+
     // 缺文件、意外退出或遇到同名陌生目录时，绝不在原目录里覆盖文件。
     private static string Slot(string parent, string prefix, string hash, string subdir, string[] required,
-                               out bool exists)
+                               bool verify, out bool exists)
     {
         string stem = prefix + hash.Substring(0, 16);
-        foreach (string candidate in Directory.GetDirectories(parent, stem + "*"))
+        var candidates = Directory.Exists(parent) ? Directory.GetDirectories(parent, stem + "*") : new string[0];
+        // 修复时原文件可能正被占用，优先使用最近完成的那份。
+        foreach (string candidate in candidates.Where(path =>
+            Regex.IsMatch(Path.GetFileName(path), "^" + stem + "(-[0-9]+)?$") && !Link(path))
+            .OrderByDescending(path => File.GetLastWriteTimeUtc(Path.Combine(path, subdir, Ready))))
         {
-            if (!Regex.IsMatch(Path.GetFileName(candidate), "^" + stem + "(-[0-9]+)?$") || Link(candidate))
-                continue;
-            if (Valid(Path.Combine(candidate, subdir), hash, required))
+            string directory = Path.Combine(candidate, subdir);
+            if (Valid(directory, hash, required) && (!verify || FilesPresent(directory, hash)))
             {
                 exists = true;
                 return candidate;
@@ -144,14 +173,14 @@ internal sealed class Cache
         }
     }
 
-    public Cache(string root)
+    public Cache(string root, bool create = true, bool verify = false)
     {
         Root = root;
-        Directory.CreateDirectory(root);
-        if (Link(root)) throw new IOException("缓存目录不能是链接。");
-        string family = Slot(root, "r-", Build.RuntimeHash, Bundle, SingleFile.ProgramFiles, out HasPrograms);
+        if (create) Directory.CreateDirectory(root);
+        if (Directory.Exists(root) && Link(root)) throw new IOException("运行目录不能是链接。");
+        string family = Slot(root, "r-", Build.RuntimeHash, Bundle, SingleFile.ProgramFiles, verify, out HasPrograms);
         Programs = Path.Combine(family, Bundle);
-        App = HasPrograms ? Slot(family, "app-", Build.Hash, "", SingleFile.ApplicationFiles, out Complete)
+        App = HasPrograms ? Slot(family, "app-", Build.Hash, "", SingleFile.ApplicationFiles, verify, out Complete)
                           : Path.Combine(family, "app-" + Build.Hash.Substring(0, 16));
     }
 
@@ -359,20 +388,21 @@ internal sealed class Cache
         }
     }
 
-    public void Collect(Mutex gate, bool smoke)
+    public void Collect(Mutex gate, bool smoke, bool installed)
     {
         // 只在本次启动成功后进行。并发版本依靠启动锁和桌面进程持有的文件句柄保护。
         Enter(gate);
         try
         {
             Try(delegate {
-                foreach (string root in new[] { Root, Local }.Distinct(Names))
+                foreach (string root in (installed ? new[] { Root } : new[] { Root, Local }).Distinct(Names))
                 {
                     if (!Names.Equals(root, Root) && (!String.IsNullOrWhiteSpace(Custom) || smoke)) continue;
                     if (!Directory.Exists(root) || Link(root)) continue;
                     foreach (string family in Directory.GetDirectories(root, "r-*"))
                         Try(delegate { CollectFamily(family); });
                 }
+                if (installed) return;
                 if (!String.IsNullOrWhiteSpace(Custom)) CollectLegacy(Root);
                 else if (!smoke) CollectLegacy(Home);
             });

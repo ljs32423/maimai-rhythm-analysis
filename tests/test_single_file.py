@@ -1,5 +1,6 @@
 """用微型 ZIP 编译并运行真正的 Windows 单文件启动器，不接触日常缓存和配置。"""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -93,6 +94,152 @@ def run(path):
     subprocess.run([path, "--smoke-test"], check=True, timeout=60)
 
 
+def setup(exe, tmp_path, target=None, mode="install"):
+    """加载真实安装窗口，驱动按钮和消息循环。配置与快捷方式均落在测试目录。"""
+    desktop = tmp_path / "desktop"
+    desktop.mkdir(exist_ok=True)
+    script = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+$flags = [Reflection.BindingFlags]'Instance, Public, NonPublic'
+$asm = [Reflection.Assembly]::LoadFrom($env:SETUP_EXE)
+$model = [Activator]::CreateInstance($asm.GetType('Installation'), $flags, $null,
+                                    @($env:SETUP_HOME, $env:SETUP_DESKTOP), $null)
+$page = [Activator]::CreateInstance($asm.GetType('Setup'), $flags, $null, @($model), $null)
+$window = $page.GetType().GetField('Window', $flags).GetValue($page)
+$button = $window.FindName('Primary')
+$folder = $window.FindName('Folder')
+$check = $window.FindName('Shortcut')
+$info = @{suggested=$folder.Text; shortcut=$check.IsChecked}
+foreach ($bad in @('relative', 'C:\', 'C:\a\..\b', 'C:\nul', 'C:\a:b', ('C:\' + 'a'*260))) {
+    $folder.Text = $bad
+    if ($button.IsEnabled -or !$window.FindName('Error').Text) { throw "Accepted $bad" }
+}
+$folder.Text = if ($env:SETUP_FOLDER) { $env:SETUP_FOLDER } else { $info.suggested }
+$info.enabled = $button.IsEnabled
+$info.space = $window.FindName('Space').Text
+if ($env:SETUP_MODE -ne 'check' -and $button.IsEnabled) {
+    $check.IsChecked = $env:SETUP_MODE -ne 'plain'
+    $frame = [Windows.Threading.DispatcherFrame]::new()
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(20)
+    $timer.Add_Tick({
+        if ($null -eq $page.GetType().GetField('active', $flags).GetValue($page)) {
+            $frame.Continue = $false
+        }
+    })
+    $window.Dispatcher.Invoke([Action]{
+        if ($env:SETUP_MODE -eq 'cancel') {
+            $gate = $asm.GetType('Cache').GetMethod('Gate').Invoke($null, @($true))
+            [void]$gate.WaitOne()
+        }
+        try {
+            $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            if ($env:SETUP_MODE -eq 'cancel') { $window.Close() }
+        } finally {
+            if ($gate) { $gate.ReleaseMutex(); $gate.Dispose() }
+        }
+    })
+    $timer.Start()
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
+    $timer.Stop()
+}
+$info.error = $window.FindName('Error').Text
+$info.done = $window.FindName('OpenFolder').Visibility.ToString() -eq 'Visible'
+$info.progress = $window.FindName('Percent').Text
+$shell = New-Object -ComObject WScript.Shell
+$info.links = @(Get-ChildItem -LiteralPath $env:SETUP_DESKTOP -Filter '*.lnk' | ForEach-Object {
+    $shell.CreateShortcut($_.FullName).TargetPath
+})
+$window.Close()
+$info | ConvertTo-Json -Compress
+"""
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+        env=dict(os.environ, SETUP_EXE=str(exe), SETUP_HOME=str(tmp_path / "home"),
+                 SETUP_DESKTOP=str(desktop), SETUP_FOLDER=str(target or ""), SETUP_MODE=mode),
+        stdout=subprocess.PIPE, encoding="utf-8", check=True, timeout=60,
+    )
+    return json.loads(result.stdout)
+
+
+def test_graphical_install_remembers_path_and_reuses_files_on_upgrade(launchers, cache, tmp_path):
+    target = tmp_path / "音乐 游戏" / "节奏分析"
+    first = setup(launchers[0], tmp_path, target)
+    assert first["done"] and first["progress"] == "100%" and not first["error"], first
+    assert "MB" in first["space"] and target.drive[0] in first["space"]
+    entry = target / "节奏分析.exe"
+    assert entry.stat().st_size < launchers[0].stat().st_size
+    assert first["links"] == [str(entry)]
+    run(entry)
+    assert not cache.exists()
+    app, = target.glob("r-*/app-*")
+    interpreter = app.parent / "required-programs/.tools/python/3.12.10/python.exe"
+    identity = interpreter.stat().st_ino, interpreter.stat().st_mtime_ns
+    upgraded = setup(launchers[1], tmp_path)
+    assert upgraded["done"] and upgraded["suggested"] == str(target) and upgraded["shortcut"]
+    assert upgraded["links"] == first["links"]
+    assert app.exists()  # 新版启动成功前保留原程序。
+    run(entry)
+    assert not app.exists() and (interpreter.stat().st_ino, interpreter.stat().st_mtime_ns) == identity
+    assert not cache.exists()
+    other = tmp_path / "另一个目录"
+    assert setup(launchers[2], tmp_path, other, "plain")["done"]
+    assert not setup(launchers[2], tmp_path, mode="check")["shortcut"]
+    assert entry.exists() and (other / entry.name).exists()
+
+
+def test_setup_never_overwrites_unrelated_files_or_shortcuts(launchers, cache, tmp_path):
+    target = tmp_path / "应用"
+    target.mkdir()
+    user = target / "曲库.txt"
+    user.write_bytes(b"keep")
+    blocked = setup(launchers[0], tmp_path, target)
+    assert not blocked["enabled"] and blocked["error"] and user.read_bytes() == b"keep"
+    other = tmp_path / "新目录"
+    cancelled = setup(launchers[0], tmp_path, other, "cancel")
+    assert not cancelled["done"] and not other.exists() and not (tmp_path / "home").exists()
+    link = tmp_path / "desktop/节奏分析.lnk"
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
+                    "$link.TargetPath = $env:PROGRAM; $link.Save()"],
+                   env=dict(os.environ, LINK=str(link), PROGRAM=str(launchers[0])), check=True)
+    saved = link.read_bytes()
+    result = setup(launchers[0], tmp_path, other)
+    entry = other / "节奏分析.exe"
+    assert result["done"] and set(result["links"]) == {str(launchers[0]), str(entry)}
+    assert link.read_bytes() == saved
+    entry.write_bytes(b"another app")
+    assert not setup(launchers[1], tmp_path, other)["enabled"]
+    assert entry.read_bytes() == b"another app"
+
+
+def test_setup_rolls_back_failed_update_and_repairs_incomplete_install(launchers, cache, tmp_path):
+    target = tmp_path / "installed"
+    entry = target / "节奏分析.exe"
+    assert setup(launchers[0], tmp_path, target, "plain")["done"]
+    saved = entry.read_bytes()
+    state = tmp_path / "home/install.txt"
+    previous = state.read_bytes()
+    original, = target.glob("r-*/app-*")
+    with entry.open("rb"):
+        failed = setup(launchers[2], tmp_path)
+    assert failed["error"] and not failed["done"]
+    assert state.read_bytes() == previous and entry.read_bytes() == saved
+    assert list(target.glob("r-*/app-*")) == [original]
+    assert list(target.glob("r-*")) == [original.parent]
+    assert not list((tmp_path / "desktop").iterdir())
+    run(entry)
+    (original / "README.md").unlink()
+    repaired = setup(launchers[0], tmp_path, mode="plain")
+    assert repaired["done"] and not repaired["error"]
+    run(entry)
+    app, = target.glob("r-*/app-*")
+    assert (app / "README.md").read_text() == "0"
+    assert not cache.exists()
+
+
 def test_repack_reuses_components_and_reclaims_superseded_app(launchers, cache):
     p = subprocess.Popen([launchers[0], "--smoke-test"])
     run(launchers[0])
@@ -140,9 +287,9 @@ def test_only_a_successful_window_from_this_launch_can_retire_the_previous_app(l
     with (previous / ".ready").open("rb"):
         run(launchers[1])
     # 新版曾经启动成功，本次建窗失败时仍需保留上个版本。
-    result = subprocess.run([launchers[1]], env={**os.environ, "MRA_TEST_FAIL": "1"}, timeout=15)
+    result = subprocess.run([launchers[1], "--portable"], env={**os.environ, "MRA_TEST_FAIL": "1"}, timeout=15)
     assert result.returncode == 42 and (previous / ".ready").is_file()
-    subprocess.run([launchers[1]], check=True, timeout=15)
+    subprocess.run([launchers[1], "--portable"], check=True, timeout=15)
     assert not previous.exists()
     assert len(list(cache.glob("r-*/app-*"))) == 1
 

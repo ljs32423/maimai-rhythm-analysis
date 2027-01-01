@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-将 build_release.ps1 生成的完整 ZIP 封装为一个可独立分发的 Windows x64 EXE。
+将 build_release.ps1 生成的完整 ZIP 封装为可选择安装位置的 Windows x64 EXE。
 .EXAMPLE
 pwsh -File tools/build_single_exe.ps1 -Version v1.0.0
 #>
@@ -32,8 +32,23 @@ $zip = [IO.Compression.ZipFile]::OpenRead($archive)
 try {
     $entries = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
     $prefix = "$name/required-programs/"
+    [long]$runtimeBytes = 0
+    [long]$appBytes = 0
+    $maxRoot = 240
     foreach ($entry in $zip.Entries) {
-        if (!$entry.Name -or !$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (!$entry.Name) { continue }
+        # 按常规 4 KiB 分配单元估算空间。为目录编号和回收时的临时名称留出余量。
+        $size = [long]([Math]::Ceiling($entry.Length / 4096.0) * 4096)
+        $runtime = $entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)
+        if ($runtime) {
+            $runtimeBytes += $size
+            $tail = '/r-0123456789abcdef/' + $entry.FullName.Substring($name.Length + 1)
+        } elseif ($entry.FullName.StartsWith("$name/app/", [StringComparison]::Ordinal)) {
+            $appBytes += $size
+            $tail = '/r-0123456789abcdef/app-0123456789abcdef/' + $entry.FullName.Substring($name.Length + 5)
+        } else { continue }
+        $maxRoot = [Math]::Min($maxRoot, [Math]::Min(259 - $tail.Length, 247 - $tail.LastIndexOf('/')) - 10)
+        if (!$runtime) { continue }
         $inputStream = $entry.Open()
         try {
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputStream))
@@ -54,6 +69,7 @@ $stage = Join-Path $release (".s-" + [Guid]::NewGuid().ToString("N").Substring(0
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     $metadata = Join-Path $stage "Build.cs"
+    $launcher = Join-Path $stage "MRA.Launcher.exe"
     $binary = Join-Path $stage "节奏分析.exe"
     $log = Join-Path $stage "smoke.log"
     @"
@@ -62,20 +78,36 @@ using System.Reflection;
 [assembly: AssemblyTitle("节奏分析")]
 [assembly: AssemblyFileVersion("$($Version.Substring(1)).0")]
 internal static class Build {
+    public const string Version = "$Version";
+    public const long RuntimeBytes = $($runtimeBytes)L;
+    public const long AppBytes = $($appBytes)L;
+    public const int MaxRoot = $maxRoot;
     public const string Prefix = "$name/";
     public const string Hash = "$hash";
     public const string RuntimeHash = "$runtimeHash";
 }
 "@ | Set-Content -LiteralPath $metadata -Encoding utf8
-    $options = @(
+    $src = Join-Path $PSScriptRoot 'src\desktop_launcher'
+    $common = @(
         "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
         "/reference:System.IO.Compression.dll", "/reference:System.Drawing.dll",
-        "/reference:System.Windows.Forms.dll", "/resource:$archive,package.zip",
-        "/win32icon:$(Join-Path $PSScriptRoot '..\maimai-rhythm-analysis.ico')",
-        "/out:$binary", $metadata, (Join-Path $PSScriptRoot "src\desktop_launcher\SingleFile.cs"),
-        (Join-Path $PSScriptRoot "src\desktop_launcher\Cache.cs")
+        "/reference:System.Windows.Forms.dll",
+        "/win32icon:$(Join-Path $PSScriptRoot '..\maimai-rhythm-analysis.ico')"
     )
-    & $compiler @options
+    $sources = @($metadata, "$src\SingleFile.cs", "$src\Cache.cs")
+    # 安装后只保留小型入口和已展开的程序，不再复制一份内嵌 ZIP 的安装包。
+    & $compiler @common "/out:$launcher" @sources
+    if ($LASTEXITCODE -ne 0) { throw "安装入口编译失败，退出码 $LASTEXITCODE" }
+    $wpf = Join-Path (Split-Path $compiler) 'WPF'
+    $options = @(
+        "/out:$binary", "/main:Setup", "/resource:$archive,package.zip",
+        "/resource:$launcher,launcher.exe", "/resource:$src\Setup.xaml,setup.xaml",
+        "/resource:$(Join-Path $PSScriptRoot '..\maimai-rhythm-analysis.ico'),logo.ico",
+        "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\PresentationFramework.dll",
+        "/reference:$wpf\WindowsBase.dll", "/reference:System.Xaml.dll", "/reference:Microsoft.CSharp.dll",
+        "$src\Package.cs", "$src\Installation.cs", "$src\Setup.cs"
+    )
+    & $compiler @common @options @sources
     if ($LASTEXITCODE -ne 0) {
         throw "单文件程序编译失败，退出码 $LASTEXITCODE"
     }
