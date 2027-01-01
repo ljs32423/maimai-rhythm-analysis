@@ -17,7 +17,7 @@ GlassPopup {
 
     component Choice: ActionButton {
         Layout.fillWidth: true
-        font.pixelSize: 12
+        font.pixelSize: 12 * prefs.fontFactor
         implicitHeight: 32
         accent: panel.accent
     }
@@ -36,12 +36,12 @@ GlassPopup {
         spacing: 10
         RowLayout {
             spacing: 10
-            Ink { text: "播放选项"; font.pixelSize: 15; font.bold: true }
+            Ink { text: "播放选项"; font.pixelSize: 15 * prefs.fontFactor; font.bold: true }
             Ink {
                 visible: player.nativeView
                 text: "MajdataViewX"
                 color: panel.accent
-                font.pixelSize: 12
+                font.pixelSize: 12 * prefs.fontFactor
             }
             Item { Layout.fillWidth: true }
             StepButton { glyph: "close"; hint: "关闭"; onClicked: panel.close() }
@@ -82,7 +82,7 @@ GlassPopup {
             Ink { text: "轨道高度" }
             Ink {
                 text: Math.round(player.stripModel.height / player.stripModel.baseHeight * 100) + "%"
-                color: panel.muted; font.pixelSize: 12
+                color: panel.muted; font.pixelSize: 12 * prefs.fontFactor
             }
             Item { Layout.fillWidth: true }
             StepButton {
@@ -133,7 +133,7 @@ GlassPopup {
                       : panel.sweeps.isAuto ? "自动识别"
                       : (panel.sweeps.count ? "已修正" : "已清空") + " · 自动识别 " + panel.sweeps.autoCount + " 个"
                 color: panel.muted
-                font.pixelSize: 12
+                font.pixelSize: 12 * prefs.fontFactor
             }
         }
         RowLayout {
@@ -158,7 +158,7 @@ GlassPopup {
         }
         Ink {
             text: "暂停后右键点击节奏点即可增删标记，修改自动保存"
-            font.pixelSize: 12; color: panel.muted
+            font.pixelSize: 12 * prefs.fontFactor; color: panel.muted
         }
     }
 }

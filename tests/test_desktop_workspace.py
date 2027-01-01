@@ -4,13 +4,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PySide6.QtCore import QEventLoop, QObject, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlExpression
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from mra.desktop.__main__ import create_window
+from mra.desktop.preferences import Preferences
 from mra.desktop.strip import RhythmStrip
 from mra.desktop.workspace import Workspace, load_chart
 from mra.difficulty import offset_file_path, preview_video_path
@@ -187,6 +190,17 @@ class DesktopTests(unittest.TestCase):
         ws.library.replace(ws.catalog.get(recheck=True))
         self.assertEqual(ws.library.data(ws.library.index(0), 260), "")
 
+    def test_invalid_display_preferences_fall_back_without_changing_playback(self):
+        path = Preferences(self.root).path
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text('{"uiScale":0, "fontScale":"140", "playback":{"zoom":1.5}}', encoding="utf-8")
+        prefs = Preferences(self.root)
+        self.assertEqual((prefs.uiScale, prefs.fontScale), (100, 100))
+        self.assertEqual(prefs.initialPlayback["zoom"], 1.5)
+        prefs.uiScale = 1000
+        prefs.fontScale = -10
+        self.assertEqual((prefs.uiFactor, prefs.fontFactor), (1, 1))
+
     def test_personal_history_and_playback_survive_restart_in_same_library_only(self):
         ws = Workspace(self.root)
         engine, win = create_window(ws)
@@ -197,6 +211,8 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(ws.preferences.glass)
         ws.preferences.glass = False
         ws.preferences.cardSize = 2
+        ws.preferences.uiScale = 150
+        ws.preferences.fontScale = 90
         ws.preferences.focusMode = True
         preset = {"type": ["DX"], "difficulty": [5], "levelMin": "14.0", "levelMax": "14.9"}
         ws.preferences.savePreset("紫谱", preset)
@@ -217,6 +233,7 @@ class DesktopTests(unittest.TestCase):
         self.assertAlmostEqual(win.findChild(QQuickItem, "volume").property("value"), .4)
         self.assertFalse(ws.preferences.glass)
         self.assertEqual(ws.preferences.cardSize, 2)
+        self.assertEqual((ws.preferences.uiScale, ws.preferences.fontScale), (150, 90))
         self.assertTrue(player.property("focusMode"))
         self.assertEqual(ws.preferences.preset("紫谱"), preset)
         self.assertFalse(win.property("glassEnabled"))
@@ -233,6 +250,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(other.close)
         self.assertTrue(other.preferences.glass)
         self.assertEqual(other.preferences.cardSize, 1)
+        self.assertEqual((other.preferences.uiScale, other.preferences.fontScale), (100, 100))
         self.assertFalse(other.preferences.focusMode)
         self.assertEqual(other.preferences.presetNames, [])
         self.assertEqual(other.preferences.played, [])
@@ -268,6 +286,7 @@ class DesktopTests(unittest.TestCase):
         def open_picker(window=win):
             button.clicked.emit()
             self.assertTrue(window.property("blocked"))
+            window.findChild(QQuickItem, "chooseImportFolder").clicked.emit()
             return next(dialog for dialog in window.findChildren(QObject, "importFolderDialog")
                         if dialog.property("visible"))
 
@@ -297,6 +316,52 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(done, [source.name])
         self.assertIn("重复", notices[-1])
         self.assertEqual(ws.library.rowCount(), 2)
+        win.close()
+        del win, engine
+
+    def test_import_selects_multiple_archives_in_one_dialog(self):
+        urls = []
+        for name in ("单曲.zip", "另一首.adx"):
+            path = self.root / name
+            with ZipFile(path, "w") as pack:
+                pack.writestr("maidata.txt", SCORE.replace("试听", path.stem))
+                pack.writestr("track.mp3", b"audio")
+            urls.append(QUrl.fromLocalFile(str(path)))
+        root = self.root / "曲库"
+        root.mkdir()
+        ws = Workspace(root)
+        self.addCleanup(ws.close)
+        ws.catalog.cache_path = self.root / "index.json"
+        engine, win = create_window(ws)
+        win.show()
+        ws.scan()
+        wait_for(lambda: not ws.scanning)
+        header = win.findChild(QQuickItem, "library").property("headerItem")
+        notices = []
+        ws.notice.connect(notices.append)
+
+        def open_files(window=win):
+            header.findChild(QQuickItem, "importSongsButton").clicked.emit()
+            window.findChild(QQuickItem, "chooseImportFiles").clicked.emit()
+            self.assertTrue(window.property("blocked"))
+            return next(d for d in window.findChildren(QObject, "importFilesDialog") if d.property("visible"))
+
+        open_files().reject()
+        self.assertFalse(win.property("blocked"))
+        self.assertFalse(ws.importing)
+        picker = open_files()
+        engine.rootContext().setContextProperty("testUrls", urls)
+        expr = QQmlExpression(engine.rootContext(), picker, "currentFiles = [testUrls[0], testUrls[1]]")
+        expr.evaluate()
+        self.assertFalse(expr.hasError(), expr.error().toString())
+        self.assertEqual(picker.property("selectedFiles"), urls)
+        # 离屏对话框的 accept() 会从空的文件视图重读选区，直接触发确认信号。
+        picker.accepted.emit()
+        self.assertFalse(win.property("blocked"))
+        wait_for(lambda: not ws.importing)
+        self.assertEqual(ws.library.rowCount(), 2, notices)
+        self.assertEqual({ws.library.keyAt(i) for i in range(2)}, {"单曲", "另一首"})
+        self.assertIn("已导入 2 首", notices[-1])
         win.close()
         del win, engine
 

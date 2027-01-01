@@ -7,7 +7,6 @@ GlassPopup {
     id: panel
     objectName: "libraryFilters"
     parent: Overlay.overlay
-    anchors.centerIn: parent
     width: Math.min(912, parent.width - 40); padding: 24
     modal: true; focus: true
     property var applied: ({})
@@ -114,7 +113,7 @@ GlassPopup {
     component RangeField: TextField {
         Layout.fillWidth: true
         Layout.preferredWidth: 125; Layout.preferredHeight: 38
-        font.pixelSize: 14; leftPadding: 12; selectByMouse: true
+        font.pixelSize: 14 * prefs.fontFactor; leftPadding: 12; selectByMouse: true
         color: "#edf2fa"; placeholderTextColor: "#a1a3ad"
         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}(\.[0-9]{1,2})?/ }
         background: Rectangle {
@@ -166,7 +165,7 @@ GlassPopup {
         spacing: 16
         RowLayout {
             spacing: 16
-            Ink { text: "筛选歌曲"; font.bold: true; font.pixelSize: 20 }
+            Ink { text: "筛选歌曲"; font.bold: true; font.pixelSize: 20 * prefs.fontFactor }
             Ink { text: "每栏可多选，两个世代共用版本筛选"; color: panel.muted }
             Item { Layout.fillWidth: true }
             ActionButton { glyph: "close"; flat: true; hint: "关闭"; onClicked: panel.close() }
@@ -178,7 +177,7 @@ GlassPopup {
                 id: presetBox
                 objectName: "filterPresets"
                 Layout.preferredWidth: 192; implicitHeight: 36
-                inPanel: true
+                inPanel: true; menuScale: panel.scale
                 Accessible.name: "载入常用筛选"
                 model: ["选择预设", ...prefs.presetNames]
                 onActivated: index => {
@@ -239,7 +238,7 @@ GlassPopup {
         ScrollView {
             id: scroll
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(groups.implicitHeight, Math.max(180, panel.parent.height - 292))
+            Layout.preferredHeight: Math.min(groups.implicitHeight, Math.max(180, panel.parent.height / Math.max(1, prefs.uiFactor) - 306))
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff

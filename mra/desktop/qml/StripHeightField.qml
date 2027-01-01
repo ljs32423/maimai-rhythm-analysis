@@ -5,14 +5,15 @@ import QtQuick.Controls
 TextField {
     id: field
     required property var track
+    property real textScale: prefs.fontFactor
     readonly property int pixels: track.height
-    implicitWidth: 74
+    implicitWidth: 74 * Math.max(1, field.textScale)
     implicitHeight: 28
-    leftPadding: 7; rightPadding: 27
+    leftPadding: 7; rightPadding: 27 * Math.max(1, field.textScale)
     topPadding: 0; bottomPadding: 0
     horizontalAlignment: TextInput.AlignHCenter
     verticalAlignment: TextInput.AlignVCenter
-    font.family: "Consolas"; font.pixelSize: 14; font.bold: true
+    font.family: "Consolas"; font.pixelSize: 14 * field.textScale; font.bold: true
     color: "#ffffff"
     selectionColor: "#326681"
     selectedTextColor: "#ffffff"
@@ -46,7 +47,7 @@ TextField {
         Ink {
             anchors.right: parent.right; anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: "px"; font.pixelSize: 11
+            text: "px"; font.pixelSize: 11 * field.textScale
             color: field.activeFocus ? "#86e8ff" : "#bfc6d2"
         }
     }

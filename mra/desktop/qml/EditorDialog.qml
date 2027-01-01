@@ -5,7 +5,6 @@ import QtQuick.Layouts
 GlassPopup {
     id: panel
     parent: Overlay.overlay
-    anchors.centerIn: parent
     modal: true
     focus: true
     closePolicy: dirty ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -13,7 +12,7 @@ GlassPopup {
     height: Math.min(590, parent.height - 48)
     padding: 24
     font.family: "Microsoft YaHei UI"
-    font.pixelSize: 14
+    font.pixelSize: 14 * prefs.fontFactor
 
     signal saved()
     property string songId
@@ -86,7 +85,7 @@ GlassPopup {
     component Caption: Text {
         font.family: "Microsoft YaHei UI"
         color: panel.muted
-        font.pixelSize: 13
+        font.pixelSize: 13 * prefs.fontFactor
         textFormat: Text.PlainText
     }
 
@@ -97,7 +96,7 @@ GlassPopup {
         leftPadding: 12
         color: "#f1f4fa"
         font.family: "Consolas"
-        font.pixelSize: 16
+        font.pixelSize: 16 * prefs.fontFactor
         selectByMouse: true
         background: Rectangle {
             color: panel.well
@@ -110,7 +109,7 @@ GlassPopup {
         spacing: 16
         RowLayout {
             spacing: 12
-            Caption { text: "编辑拍号"; color: "#f1f4fa"; font.pixelSize: 21; font.bold: true }
+            Caption { text: "编辑拍号"; color: "#f1f4fa"; font.pixelSize: 21 * prefs.fontFactor; font.bold: true }
             Caption {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
@@ -212,13 +211,12 @@ GlassPopup {
     GlassPopup {
         id: confirmDiscard
         parent: Overlay.overlay
-        anchors.centerIn: parent
         modal: true
         focus: true
         padding: 20
         contentItem: ColumnLayout {
             spacing: 18
-            Caption { text: "放弃本次未保存的修改？"; color: "#f1f4fa"; font.pixelSize: 16 }
+            Caption { text: "放弃本次未保存的修改？"; color: "#f1f4fa"; font.pixelSize: 16 * prefs.fontFactor }
             RowLayout {
                 spacing: 12
                 ActionButton {

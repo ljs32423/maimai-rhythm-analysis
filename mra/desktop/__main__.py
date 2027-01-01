@@ -11,7 +11,7 @@ from functools import cache
 from pathlib import Path
 from threading import Thread
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QTimer, QUrl
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuick import QQuickItem
@@ -81,6 +81,47 @@ def create_engine(workspace: Workspace):
     return engine
 
 
+class _ZoomInput(QObject):
+    """在窗口分发事件前处理缩放，避免滚动曲库、改动滑块或输入框。"""
+
+    def __init__(self, window, preferences):
+        super().__init__(window)
+        self.preferences = preferences
+        self.remainder = 0
+        window.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in (QEvent.Type.Wheel, QEvent.Type.KeyPress):
+            return False
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        if kind == QEvent.Type.Wheel:
+            if modifiers != ctrl:
+                self.remainder = 0
+                return False
+            # 高精度滚轮一次刻度可能分成多次事件。触控板也可能只提供像素位移。
+            delta = event.angleDelta().y() or event.pixelDelta().y() * 3
+            if event.phase() == Qt.ScrollPhase.ScrollBegin or self.remainder * delta < 0:
+                self.remainder = 0
+            self.remainder += delta
+            steps = int(self.remainder / 120)
+            if steps:
+                self.remainder -= steps * 120
+                self.preferences.step_ui_scale(steps)
+        elif (modifiers in (ctrl, ctrl | Qt.KeyboardModifier.ShiftModifier)
+              and event.key() in (Qt.Key_Plus, Qt.Key_Equal)):
+            self.preferences.step_ui_scale(1)
+        elif modifiers == ctrl and event.key() == Qt.Key_Minus:
+            self.preferences.step_ui_scale(-1)
+        elif modifiers == ctrl and event.key() == Qt.Key_0:
+            self.preferences.uiScale = 100
+        else:
+            return False
+        event.accept()
+        return True
+
+
 def create_window(workspace: Workspace):
     engine = create_engine(workspace)
     workspace.editor = Editor(workspace.root, workspace)
@@ -89,6 +130,7 @@ def create_window(workspace: Workspace):
     if not engine.rootObjects():
         raise RuntimeError("无法加载桌面界面 Main.qml")
     window = engine.rootObjects()[0]
+    _ZoomInput(window, workspace.preferences)
     app = QGuiApplication.instance()
     if app.platformName() == "windows":
         maximize = _MaximizeButton(window)

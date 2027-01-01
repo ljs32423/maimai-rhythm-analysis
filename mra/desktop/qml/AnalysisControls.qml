@@ -17,10 +17,14 @@ GlassPane {
     }
     // 轨道拉高后，上方可用空间也可能比小窗口更少。
     readonly property bool compact: player.height < 748 || player.height - strip.height < 560
+    // 缩放只压缩留白，避免刚切换一档时按钮和文字反而变小。
+    readonly property real space: Math.max(0, Math.min(1, ((player.height - strip.height) / prefs.uiFactor - 340) / 180))
     readonly property bool narrow: width < 455
-    readonly property int gap: compact ? 8 : 12
-    readonly property int padX: compact ? 14 : 18
-    readonly property int padY: compact ? 12 : 18
+    readonly property bool slim: width < 344 + 110 * Math.max(0, prefs.fontFactor - 1)
+    readonly property bool stacked: inner < 310 + 156 * (prefs.fontFactor - 1)
+    readonly property real gap: slim ? 4 : 5 + space * (compact ? 3 : 7)
+    readonly property real padX: slim ? 6 : 8 + space * (compact ? 6 : 10)
+    readonly property real padY: slim ? 6 : 6 + space * (compact ? 6 : 12)
     readonly property real inner: width - 2 * padX
     readonly property bool wrapSeek: inner < status.contentWidth + 3 * gap + 280
     implicitHeight: timing.y + timing.height + padY
@@ -29,7 +33,7 @@ GlassPane {
     enabled: player.active && player.hasMedia
 
     component ControlButton: ActionButton {
-        width: controls.compact ? 34 : 38
+        width: Math.min(controls.compact ? 34 : 38, controls.inner * .14)
         height: width
         iconSize: 18
         onPressed: controls.forceActiveFocus()
@@ -38,35 +42,44 @@ GlassPane {
     component Status: Rectangle {
         id: badge
         property bool meter: false
-        height: controls.compact ? 30 : 32
-        width: Math.max(content.width + (controls.compact ? 18 : 22),
-                        meter ? (controls.compact ? 62 : 68) : (controls.compact ? 72 : 82))
+        height: Math.min(controls.compact ? 30 : 32, playback.height)
+        readonly property real capacity: status.badgeSpace * (controls.slim ? .5 : meter ? .42 : .58)
+        width: controls.slim ? capacity : Math.min(capacity,
+            Math.max(content.implicitWidth + (controls.compact ? 18 : 22),
+                     meter ? (controls.compact ? 62 : 68) : (controls.compact ? 72 : 82)))
         radius: height / 2
         color: meter ? "#115cffdc" : "#1a86e8ff"
         border.color: "#375cffdc"
         RowLayout {
             id: content
             anchors.centerIn: parent
+            width: Math.min(parent.width - 8, implicitWidth)
             spacing: badge.meter ? 5 : 4
             Text {
                 Layout.alignment: Qt.AlignBaseline
+                visible: !controls.slim && status.badgeSpace >= 202 * prefs.fontFactor
                 text: badge.meter ? "拍号" : "小节"
-                font.pixelSize: controls.compact ? 11 : 12
+                font.pixelSize: (controls.compact ? 11 : 12) * prefs.fontFactor
                 font.bold: true
                 color: badge.meter ? "#a3ebdc" : "#b3ebff"
             }
             Text {
                 id: number
+                Layout.fillWidth: controls.slim
+                Layout.minimumWidth: 0
+                horizontalAlignment: Text.AlignHCenter
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 9
                 Layout.alignment: Qt.AlignBaseline
                 text: badge.meter ? controls.strip.signature || "—" : controls.strip.measure || 1
                 color: "white"
                 font.family: "Consolas"
-                font.pixelSize: controls.compact ? 13 : 14
+                font.pixelSize: (controls.compact ? 13 : 14) * prefs.fontFactor
                 font.bold: true
             }
             Text {
                 Layout.alignment: Qt.AlignBaseline
-                visible: !badge.meter
+                visible: !badge.meter && !controls.slim
                 text: "/ " + (controls.player.song.measureCount || "—")
                 color: "#d1d6de"
                 font: number.font
@@ -122,12 +135,13 @@ GlassPane {
     Row {
         id: status
         readonly property real contentWidth: playback.width + indicators.width + bookmark.width
+        readonly property real badgeSpace: Math.max(0, controls.inner - playback.width - bookmark.width - 3 * controls.gap)
         x: controls.padX
         y: controls.padY
         spacing: controls.wrapSeek ? Math.max(controls.gap, (controls.inner - contentWidth) / 2) : controls.gap
         Row {
             id: playback
-            spacing: 6
+            spacing: controls.slim ? 3 : 6
             ControlButton {
                 objectName: "play"
                 glyph: controls.player.playing ? "pause" : "play"
@@ -160,7 +174,8 @@ GlassPane {
                 HoverHandler { id: measureHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { id: measureTap; onTapped: controls.openNavigation() }
                 ToolTip.visible: measureHover.hovered
-                ToolTip.text: "跳转小节、变速、扫键与书签  Ctrl + G"
+                ToolTip.text: "第 " + controls.strip.measure + " / " + (controls.player.song.measureCount || "—")
+                              + " 小节 · 定位与书签  Ctrl + G"
                 ToolTip.delay: 300
             }
             Status { meter: true }
@@ -180,8 +195,9 @@ GlassPane {
     }
     NavigationPopup {
         id: navigation
-        x: 0; y: -height - 5
-        width: Math.min(controls.width, 422)
+        x: 0; y: -height * scale / prefs.uiFactor - 5
+        width: Math.max(390 + 205 * (prefs.fontFactor - 1), Math.min(controls.width, 422))
+        scale: Math.min(fitScale, prefs.uiFactor * controls.width / width)
         player: controls.player
         strip: controls.strip
     }
@@ -237,13 +253,13 @@ GlassPane {
             width: timeReadout.width
             Ink {
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
-                color: controls.theme; font.bold: true; font.pixelSize: 12
+                color: controls.theme; font.bold: true; font.pixelSize: 12 * prefs.fontFactor
                 text: "定位  " + controls.player.stamp(preview.targetMs)
             }
             Ink {
                 visible: preview.measure > 0
                 width: parent.width; horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: 11
+                font.pixelSize: 11 * prefs.fontFactor
                 text: "第 " + preview.measure + " 小节"
             }
         }
@@ -253,12 +269,12 @@ GlassPane {
             anchors.right: parent.right
             anchors.rightMargin: controls.compact ? 7 : 9
             anchors.verticalCenter: parent.verticalCenter
-            width: controls.compact ? 90 : 100
+            width: (controls.compact ? 90 : 100) * prefs.fontFactor
             text: controls.player.stamp(controls.player.position) + " / " + controls.player.stamp(controls.media.duration)
             horizontalAlignment: Text.AlignHCenter
             color: "#e3e6eb"
             font.family: "Consolas"
-            font.pixelSize: controls.compact ? 11 : 12
+            font.pixelSize: (controls.compact ? 11 : 12) * prefs.fontFactor
             font.bold: true
         }
     }
@@ -272,27 +288,36 @@ GlassPane {
         ToolTip.visible: delay && hot && !dragging
         ToolTip.delay: 450
         ToolTip.text: "只调整下方节奏条，正值推迟，负值提前。圆盘、原曲和键音保持不变。"
-        height: controls.compact ? 34 : 38
+        height: controls.stacked ? 42 : controls.compact ? 34 : 38
         width: (controls.inner - timing.spacing) / 2
         dragging: slider.pressed
         function apply(number) {
             if (delay) controls.player.shift = number
             else controls.player.rate = number / 100
         }
-        RowLayout {
+        GridLayout {
             anchors.fill: parent
-            anchors.leftMargin: controls.narrow ? 7 : 9
+            anchors.leftMargin: controls.slim ? 2 : controls.narrow ? 7 : 9
             anchors.rightMargin: anchors.leftMargin
-            spacing: controls.compact ? 5 : 6
+            columnSpacing: controls.slim ? 2 : controls.compact ? 5 : 6
+            rowSpacing: 0
             Text {
+                Layout.row: 0; Layout.column: 0
+                Layout.fillWidth: controls.stacked
+                Layout.minimumWidth: 16
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
                 text: box.delay ? "延迟" : "倍速"
-                font.pixelSize: controls.compact ? 11 : 12
+                font.pixelSize: (controls.compact ? 11 : 12) * prefs.fontFactor
                 color: "#e3e6eb"
                 font.bold: true
             }
             Track {
                 id: slider
                 objectName: box.delay ? "delaySlider" : "speedSlider"
+                Layout.row: controls.stacked ? 1 : 0
+                Layout.column: controls.stacked ? 0 : 1
+                Layout.columnSpan: controls.stacked ? 2 : 1
+                Layout.preferredHeight: controls.stacked ? 18 : 24
                 Layout.fillWidth: true
                 Layout.minimumWidth: 20
                 Layout.leftMargin: 2
@@ -314,7 +339,8 @@ GlassPane {
             SpinBox {
                 id: spin
                 objectName: box.delay ? "delayInput" : "speedInput"
-                Layout.preferredWidth: controls.narrow ? 53 : 58
+                Layout.row: 0; Layout.column: controls.stacked ? 1 : 2
+                Layout.preferredWidth: (controls.narrow ? 53 : 58) + 32 * Math.max(0, prefs.fontFactor - 1)
                 Layout.preferredHeight: 24
                 padding: 1
                 rightPadding: 14
@@ -338,7 +364,7 @@ GlassPane {
                 contentItem: TextInput {
                     text: spin.displayText
                     font.family: "Consolas"
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * prefs.fontFactor
                     font.bold: true
                     color: "#ffffff"
                     selectByMouse: true
@@ -371,9 +397,10 @@ GlassPane {
                 }
             }
             Text {
-                visible: box.delay
+                Layout.row: 0; Layout.column: 3
+                visible: box.delay && !controls.stacked
                 text: "ms"
-                font.pixelSize: 11
+                font.pixelSize: 11 * prefs.fontFactor
                 font.bold: true
                 color: "#b3d6d9e3"
             }
@@ -383,7 +410,7 @@ GlassPane {
         id: timing
         x: controls.padX
         y: Math.max(status.y + status.height, seekBox.y + seekBox.height) + controls.gap
-        spacing: controls.narrow ? 6 : 10
+        spacing: controls.slim ? 4 : controls.narrow ? 6 : 10
         Timing { id: rateBox }
         Timing { id: delayBox; delay: true }
     }

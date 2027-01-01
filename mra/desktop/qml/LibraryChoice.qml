@@ -4,12 +4,14 @@ import QtQuick.Controls
 ComboBox {
     id: control
     property bool inPanel: false
+    property bool compact: false
+    property real menuScale: prefs.uiFactor
     property bool active: currentIndex > 0
     property string hint: ""
     implicitHeight: 40
-    leftPadding: inPanel ? 12 : 16
-    rightPadding: 36
-    font.pixelSize: 14
+    leftPadding: compact ? 10 : inPanel ? 12 : 16
+    rightPadding: compact ? 26 : 36
+    font.pixelSize: 14 * prefs.fontFactor
     hoverEnabled: true
     HoverHandler { cursorShape: Qt.PointingHandCursor }
     ToolTip.visible: hovered && !popup.visible && (!!hint || label.truncated)
@@ -22,7 +24,7 @@ ComboBox {
         color: control.active ? "#95ecff" : "#edf2fa"
     }
     indicator: Glyph {
-        x: control.width - width - 13; y: (control.height - height) / 2
+        x: control.width - width - (control.compact ? 7 : 13); y: (control.height - height) / 2
         width: 15; height: width
         symbol: "chevronDown"; rotation: control.popup.visible ? 180 : 0
         tint: label.color
@@ -56,6 +58,9 @@ ComboBox {
         }
     }
     popup: Popup {
+        objectName: control.objectName + "Menu"
+        scale: control.menuScale
+        transformOrigin: Popup.TopLeft
         x: Math.min(0, control.width - width)
         y: control.height + 5
         width: Math.max(control.width, 196)

@@ -17,6 +17,9 @@ Item {
     readonly property bool dense: prefs.cardSize === 0
     readonly property bool roomy: prefs.cardSize === 2
     readonly property int inset: dense ? 10 : roomy ? 16 : 13
+    readonly property real extra: Math.max(0, prefs.fontFactor - 1)
+    readonly property bool compactHeader: grid.width < 910 + 620 * extra
+    readonly property bool narrowHeader: grid.width < 680 + 250 * extra
     property string query: ""
     property string collection: ""
     readonly property bool menuOpen: filters.visible || !!(grid.headerItem && grid.headerItem.choosing)
@@ -68,8 +71,8 @@ Item {
     component ToolbarButton: ActionButton {
         id: tool
         implicitHeight: 42
-        implicitWidth: contentItem.implicitWidth + 34
-        font.pixelSize: 14
+        implicitWidth: text ? contentItem.implicitWidth + 34 : implicitHeight
+        font.pixelSize: 14 * prefs.fontFactor
         font.weight: Font.DemiBold
         background: GlassPane {
             radius: tool.height / 2
@@ -81,7 +84,7 @@ Item {
         text: desk.importing ? "导入中…" : "导入歌曲"
         glyph: "plus"
         highlighted: true
-        font.pixelSize: 14; font.bold: true
+        font.pixelSize: 14 * prefs.fontFactor; font.bold: true
         implicitHeight: 42
         implicitWidth: contentItem.implicitWidth + 36
         enabled: !desk.scanning && !desk.importing
@@ -92,13 +95,31 @@ Item {
     GridView {
         id: grid
         objectName: "library"
-        readonly property int columns: Math.max(1, Math.floor(width / (page.dense ? 260 : page.roomy ? 380 : 308)))
+        readonly property int columns: Math.max(1, Math.floor(width / ((page.dense ? 260 : page.roomy ? 380 : 308)
+                                                                     + 200 * page.extra)))
+        // 换列时沿用第一行的歌曲，连续滚动缩放只在新布局完成后定位一次。
+        property int pinnedIndex: -1
+        function restorePosition() {
+            forceLayout()
+            if (pinnedIndex < 0) positionViewAtBeginning()
+            else positionViewAtIndex(Math.min(pinnedIndex, count - 1), GridView.Beginning)
+            pinnedIndex = -1
+        }
+        Connections {
+            target: prefs
+            function onScaleAboutToChange() {
+                if (grid.pinnedIndex >= 0) return
+                grid.cancelFlick()
+                grid.pinnedIndex = grid.indexAt(grid.cellWidth / 2, grid.contentY + 1)
+                Qt.callLater(grid.restorePosition)
+            }
+        }
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: 8
-        width: Math.max(1, Math.min(1616, parent.width - 48))
+        width: Math.max(1, Math.min(1616 / Math.min(1, page.scale), parent.width - 48))
         height: parent.height
         cellWidth: Math.floor(width / columns)
-        cellHeight: page.dense ? 172 : page.roomy ? 230 : 196
+        cellHeight: (page.dense ? 172 : page.roomy ? 230 : 196) + Math.ceil(152 * page.extra)
         model: library
         clip: true
         reuseItems: true
@@ -158,7 +179,8 @@ Item {
                 Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 Artwork {
                     id: jacket
-                    x: page.inset; y: page.inset; width: page.dense ? 82 : page.roomy ? 116 : 99; height: width
+                    x: page.inset; y: page.inset + Math.round(54 * page.extra)
+                    width: page.dense ? 82 : page.roomy ? 116 : 99; height: width
                     source: card.artwork
                 }
                 Column {
@@ -193,7 +215,7 @@ Item {
                                 + chars.slice(best).join("").trimStart()
                         }
                         color: "#ffffff"
-                        readonly property int baseSize: page.dense ? 14 : page.roomy ? 18 : 16
+                        readonly property int baseSize: Math.round((page.dense ? 14 : page.roomy ? 18 : 16) * prefs.fontFactor)
                         FontMetrics {
                             id: titleMetrics
                             font.family: titleLabel.font.family
@@ -216,7 +238,7 @@ Item {
                     }
                     Ink {
                         width: parent.width
-                        color: page.muted; font.pixelSize: page.dense ? 11 : 13
+                        color: page.muted; font.pixelSize: (page.dense ? 11 : 13) * prefs.fontFactor
                         text: card.artistName || "未知艺术家"
                         HoverHandler { id: artistHover }
                         ToolTip.visible: truncated && artistHover.hovered
@@ -228,7 +250,7 @@ Item {
                         text: page.sortKey === "genre" ? card.songGenre
                               : page.sortKey === "short_id" && card.songNumber ? "#" + card.songNumber + "   ·   " + card.songVersion
                               : card.songVersion
-                        font.pixelSize: page.dense ? 10 : 11; font.weight: Font.Medium
+                        font.pixelSize: (page.dense ? 10 : 11) * prefs.fontFactor; font.weight: Font.Medium
                         color: "#9fb6cb"
                         HoverHandler { id: versionHover }
                         ToolTip.visible: versionHover.hovered
@@ -244,7 +266,8 @@ Item {
                             readonly property bool dx: card.chartType === "DX"
                             readonly property color tint: dx ? "#ffcd84" : card.chartType === "宴" ? "#ffa9d0" : "#95e2ff"
                             visible: !!card.chartType
-                            width: page.dense ? 32 : 38; height: page.dense ? 17 : 19; radius: 5
+                            width: (page.dense ? 32 : 38) + 24 * page.extra
+                            height: (page.dense ? 17 : 19) + 17 * page.extra; radius: 5
                             color: Qt.alpha(tint, .14)
                             border.color: Qt.alpha(tint, .36)
                             Ink {
@@ -252,14 +275,14 @@ Item {
                                 anchors.centerIn: parent
                                 text: card.chartType
                                 color: typeBadge.tint
-                                font.pixelSize: 11; font.weight: Font.ExtraBold
+                                font.pixelSize: 11 * prefs.fontFactor; font.weight: Font.ExtraBold
                             }
                         }
                         Ink {
                             width: Math.max(20, labels.width - (typeBadge.visible ? typeBadge.width + details.spacing : 0) - 26)
                             height: typeBadge.height
                             color: page.muted
-                            font.pixelSize: page.dense ? 11 : 12; font.weight: Font.Medium
+                            font.pixelSize: (page.dense ? 11 : 12) * prefs.fontFactor; font.weight: Font.Medium
                             text: "BPM " + card.songBpm
                         }
                     }
@@ -292,7 +315,8 @@ Item {
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.name + " " + modelData.level
                             Accessible.onPressAction: page.openSong(card.songKey, modelData.id)
-                            width: pills.badgeWidth; height: page.dense ? 39 : page.roomy ? 51 : 44; radius: 9
+                            width: pills.badgeWidth; radius: 9
+                            height: (page.dense ? 39 : page.roomy ? 51 : 44) + Math.ceil(44 * page.extra)
                             color: Qt.alpha(tint, matched || hit.containsMouse ? .27 : .11)
                             border.color: Qt.alpha(tint, matched || hit.containsMouse ? .9 : .23)
                             Column {
@@ -304,7 +328,7 @@ Item {
                                     text: card.chartType !== "宴"
                                           ? pills.shortNames[modelData.id] || modelData.name : modelData.name
                                     color: badge.tint
-                                    font.pixelSize: 10; font.weight: Font.Bold
+                                    font.pixelSize: 10 * prefs.fontFactor; font.weight: Font.Bold
                                     fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
                                 }
                                 Ink {
@@ -312,7 +336,7 @@ Item {
                                     horizontalAlignment: Text.AlignHCenter
                                     text: modelData.level
                                     color: "#ffffff"
-                                    font.pixelSize: page.dense ? 14 : page.roomy ? 18 : 16; font.weight: Font.Bold
+                                    font.pixelSize: (page.dense ? 14 : page.roomy ? 18 : 16) * prefs.fontFactor; font.weight: Font.Bold
                                     fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
                                 }
                             }
@@ -359,17 +383,18 @@ Item {
                 }
                 Ink {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: grid.width < 1250 ? "MRA" : "Maimai Rhythm Analysis"
+                    visible: !page.narrowHeader
+                    text: grid.width < 1250 + page.extra * 840 ? "MRA" : "Maimai Rhythm Analysis"
                     color: "#ffffff"
                     font.family: "Segoe UI"
-                    font.pixelSize: 21; font.letterSpacing: -.6; font.bold: true
+                    font.pixelSize: 21 * prefs.fontFactor; font.letterSpacing: -.6; font.bold: true
                 }
             }
             Row {
                 id: actions
                 anchors.right: parent.right
                 y: 15; spacing: 8
-                ToolbarButton { text: grid.width < 1450 ? "" : "返回分析"; hint: "返回分析"; glyph: "return"; visible: page.canReturn; onClicked: page.browse() }
+                ToolbarButton { text: grid.width < 1450 + 840 * page.extra ? "" : "返回分析"; hint: "返回分析"; glyph: "return"; visible: page.canReturn; onClicked: page.browse() }
                 ToolbarButton {
                     glyph: "refresh"; text: ""; hint: "刷新歌曲"; implicitWidth: 42
                     enabled: !desk.scanning && !desk.importing
@@ -377,23 +402,29 @@ Item {
                 }
                 ToolbarButton {
                     objectName: "openSettings"
-                    glyph: "settings"; text: ""; hint: "运行设置"; implicitWidth: 42; onClicked: page.settings()
+                    glyph: "settings"; text: ""; hint: "运行设置  Ctrl + ,"; implicitWidth: 42; onClicked: page.settings()
                 }
-                ImportButton { objectName: "importSongsButton" }
+                ImportButton {
+                    objectName: "importSongsButton"
+                    text: page.compactHeader ? "" : hint
+                    hint: desk.importing ? "导入中…" : "导入歌曲"
+                    implicitWidth: text ? contentItem.implicitWidth + 36 : 42
+                }
             }
             RowLayout {
                 id: toolbar
-                anchors.left: brand.right; anchors.leftMargin: 20
+                anchors.left: brand.right; anchors.leftMargin: page.narrowHeader ? 8 : 20
                 anchors.right: actions.left; anchors.rightMargin: 8
                 height: 42; y: 15; spacing: 8
                 TextField {
                     id: search
                     objectName: "search"
                     Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 120
-                    placeholderText: width < 420 ? "搜索曲名、艺术家或谱面" : "搜索曲名、艺术家或谱面，如 DX 14.5"
+                    placeholderText: width < 275 * prefs.fontFactor ? "搜索"
+                        : width < 420 * prefs.fontFactor ? "搜索曲名、艺术家或谱面" : "搜索曲名、艺术家或谱面，如 DX 14.5"
                     placeholderTextColor: "#bdc0c9"; color: "#ffffff"
-                    leftPadding: 46; rightPadding: width < 330 ? 42 : 92
-                    font.pixelSize: 15
+                    leftPadding: 46; rightPadding: !text && width >= 330 * prefs.fontFactor ? 92 * prefs.fontFactor : 42
+                    font.pixelSize: 15 * prefs.fontFactor
                     selectByMouse: true
                     background: GlassPane {
                         radius: height / 2
@@ -407,12 +438,12 @@ Item {
                         symbol: "search"; tint: search.activeFocus ? page.cyan : "#eef1f5"
                     }
                     Rectangle {
-                        visible: search.width >= 330 && !search.text && !search.activeFocus
+                        visible: search.width >= 330 * prefs.fontFactor && !search.text && !search.activeFocus
                         anchors.right: parent.right; anchors.rightMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 64; height: 25; radius: 8
+                        width: 64 * prefs.fontFactor; height: 25; radius: 8
                         color: "#12ffffff"; border.color: "#37ffffff"
-                        Ink { anchors.centerIn: parent; font.pixelSize: 12; text: "Ctrl + F" }
+                        Ink { anchors.centerIn: parent; font.pixelSize: 12 * prefs.fontFactor; text: "Ctrl + F" }
                     }
                     ActionButton {
                         anchors.right: parent.right; anchors.rightMargin: 7; anchors.verticalCenter: parent.verticalCenter
@@ -431,7 +462,8 @@ Item {
                 ToolbarButton {
                     objectName: "filterSongs"
                     Layout.fillHeight: true
-                    glyph: "filter"; text: "筛选"; checked: filters.chips.length > 0
+                    glyph: "filter"; text: page.narrowHeader ? "" : "筛选"; hint: "筛选歌曲"
+                    checked: filters.chips.length > 0
                     onClicked: filters.open()
                 }
             }
@@ -439,7 +471,7 @@ Item {
                 id: heading
                 y: toolbar.y + toolbar.height + 12
                 width: parent.width
-                spacing: 12
+                spacing: page.narrowHeader ? 4 : 12
                 GlassPane {
                     id: collections
                     implicitWidth: tabs.width + 8; implicitHeight: 44
@@ -472,7 +504,8 @@ Item {
                                 id: tab
                                 required property var modelData
                                 objectName: "collection_" + modelData[0]
-                                text: modelData[1]; glyph: modelData[2]; iconSize: 15
+                                text: page.compactHeader ? "" : modelData[1]
+                                hint: modelData[1]; glyph: modelData[2]; iconSize: 15
                                 checked: page.collection === modelData[0]
                                 font.weight: checked ? Font.Bold : Font.Normal
                                 flat: true; accent: "#eafcff"
@@ -517,17 +550,23 @@ Item {
                 }
                 Ink {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 60
+                    Layout.minimumWidth: page.narrowHeader ? 36 : 60
                     objectName: "resultCount"
                     color: desk.importing || page.query || filters.chips.length ? page.cyan : page.muted
                     text: desk.importing ? desk.importStatus : desk.scanning ? "正在加载歌曲…"
+                        : page.narrowHeader ? (width < 72 * prefs.fontFactor ? String(grid.count) : grid.count + " 首")
                         : (page.query || filters.chips.length ? "匹配 " : "共 ") + grid.count + " 首"
+                    ToolTip.visible: truncated && countHover.hovered
+                    ToolTip.text: text
+                    HoverHandler { id: countHover }
                 }
                 LibraryChoice {
                     id: sizeBox
                     objectName: "cardSize"
                     Accessible.name: "歌曲卡片大小"
-                    Layout.preferredWidth: 116
+                    Layout.preferredWidth: page.narrowHeader ? 68 + 32 * page.extra : 116 + 60 * page.extra
+                    displayText: page.narrowHeader ? currentText.slice(0, 2) : currentText
+                    compact: page.narrowHeader
                     model: ["紧凑卡片", "标准卡片", "宽松卡片"]
                     currentIndex: prefs.cardSize
                     active: false
@@ -539,13 +578,15 @@ Item {
                 }
                 Ink {
                     color: page.muted
-                    text: page.sortKey === "level" && heading.width > 1210 ? "按匹配谱面中的最高定数排序" : "排序"
+                    visible: !page.compactHeader
+                    text: page.sortKey === "level" && heading.width > 1210 + 700 * page.extra ? "按匹配谱面中的最高定数排序" : "排序"
                 }
                 LibraryChoice {
                     id: sortBox
                     objectName: "sortField"
                     Accessible.name: "排序依据"
-                    Layout.preferredWidth: 126
+                    Layout.preferredWidth: page.narrowHeader ? 94 + 50 * page.extra : 126 + 58 * page.extra
+                    compact: page.narrowHeader
                     model: page.sorts.map(pair => pair[1])
                     currentIndex: page.sortIndex
                     background: GlassPane {
@@ -558,7 +599,7 @@ Item {
                 }
                 ToolbarButton {
                     objectName: "sortDirection"
-                    text: page.descending ? "降序" : "升序"
+                    text: page.compactHeader ? "" : page.descending ? "降序" : "升序"
                     glyph: page.descending ? "descending" : "ascending"
                     implicitHeight: 40
                     hint: page.descending ? "切换为升序" : "切换为降序"
@@ -594,15 +635,16 @@ Item {
         }
         footer: Item {
             width: grid.width - 16
-            height: !grid.count ? 225 : 8
+            height: !grid.count ? 255 : 8
             GlassPane {
                 visible: !grid.count
-                width: parent.width; height: 166
+                width: parent.width; height: Math.max(166, emptyState.implicitHeight + 32)
                 Column {
+                    id: emptyState
                     anchors.centerIn: parent; spacing: 14; width: parent.width - 40
                     Ink {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter
-                        color: page.muted; font.pixelSize: 16
+                        color: page.muted; font.pixelSize: 16 * prefs.fontFactor
                         text: desk.importing ? "正在将歌曲复制到曲库…" : desk.scanning ? "正在加载歌曲…"
                             : page.query ? "没有匹配「" + page.query + "」的歌曲"
                             : filters.chips.length ? "没有符合筛选条件的歌曲"
@@ -618,8 +660,9 @@ Item {
                     }
                     Ink {
                         visible: actions.visible && !desk.errorText
+                        wrapMode: Text.Wrap; elide: Text.ElideNone
                         width: parent.width; horizontalAlignment: Text.AlignHCenter
-                        text: "选择单曲或曲包文件夹。每首歌需包含 maidata.txt 和 track.mp3，导入时会复制到曲库，保留原文件。"
+                        text: "选择文件夹、ZIP 或 ADX 曲包。每首歌需包含 maidata.txt 和 track.mp3，导入时保留原文件。"
                     }
                     Row {
                         id: actions

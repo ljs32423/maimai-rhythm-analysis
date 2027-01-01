@@ -19,16 +19,17 @@ Item {
     readonly property bool hot: interactive && tracker.hovered
     property real glow: effects && hot ? 1 : 0
     Behavior on glow { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-    // 浮层快照以窗口为坐标系，普通面板无需跟踪滚动容器的偏移。
+    // 弹窗以左上角为原点缩放，着色器中的位置和视口需用相同的逻辑像素。
+    readonly property real snapshotScale: floating && !localTexture && parent ? parent.scale : 1
     readonly property point topLeft: {
         let dx = 0, dy = 0
         if (floating && !localTexture && effects && visible) {
             for (let item = pane; item; item = item.parent) {
-                dx += item.x
-                dy += item.y
+                dx = item.x + dx * item.scale
+                dy = item.y + dy * item.scale
             }
         }
-        return Qt.point(dx, dy)
+        return Qt.point(dx / snapshotScale, dy / snapshotScale)
     }
 
     HoverHandler { id: tracker; enabled: pane.interactive; blocking: false }
@@ -59,7 +60,8 @@ Item {
         readonly property int mode: pane.floating ? 2 : pane.localTexture ? 3 : hasCover ? 1 : 0
         property vector2d extent: Qt.vector2d(width, height)
         readonly property var sourceArea: pane.localTexture || (pane.floating ? pane.host : null)
-        property vector2d viewport: sourceArea ? Qt.vector2d(Math.max(1, sourceArea.width), Math.max(1, sourceArea.height))
+        property vector2d viewport: sourceArea ? Qt.vector2d(Math.max(1, sourceArea.width / pane.snapshotScale),
+                                                           Math.max(1, sourceArea.height / pane.snapshotScale))
                                              : Qt.vector2d(1, 1)
         property vector2d origin: pane.localTexture ? Qt.vector2d(pane.x - pane.localTexture.x, pane.y - pane.localTexture.y)
                                                     : Qt.vector2d(pane.topLeft.x, pane.topLeft.y)

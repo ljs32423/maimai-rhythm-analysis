@@ -150,18 +150,22 @@ class Workspace(QObject):
 
     @Slot(QUrl)
     def importSongs(self, folder):
+        self.importSources([folder])
+
+    @Slot("QVariantList")
+    def importSources(self, urls):
         if self._closed or self._scanning or self.importing:
             return
-        source = Path(folder.toLocalFile())
-        if not folder.isLocalFile() or not source.is_absolute():
-            self.notice.emit("请选择本机的歌曲文件夹或曲包目录")
+        sources = [Path(url.toLocalFile()) for url in urls if isinstance(url, QUrl) and url.isLocalFile()]
+        if not sources or len(sources) != len(urls) or not all(path.is_absolute() for path in sources):
+            self.notice.emit("请选择本机的歌曲文件夹、ZIP 或 ADX 曲包")
             return
         self._set_import_status("正在查找歌曲…")
 
         def run():
             result = rows = None
             try:
-                result = import_songs(source, self.root, self._importProgress.emit,
+                result = import_songs(sources, self.root, self._importProgress.emit,
                                       cancelled=lambda: self._closed)
                 if result.added and not self._closed:
                     self._importProgress.emit("正在更新曲库…")

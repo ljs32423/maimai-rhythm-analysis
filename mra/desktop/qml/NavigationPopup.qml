@@ -27,7 +27,7 @@ GlassPopup {
         required property int direction
         Layout.fillWidth: true
         implicitHeight: 32
-        font.pixelSize: 12
+        font.pixelSize: 12 * prefs.fontFactor
         onClicked: {
             panel.close()
             panel.player.jumpEvent(kind, direction)
@@ -36,9 +36,9 @@ GlassPopup {
     contentItem: ColumnLayout {
         spacing: 10
         RowLayout {
-            Ink { text: "小节定位"; font.pixelSize: 16; font.bold: true }
+            Ink { text: "小节定位"; font.pixelSize: 16 * prefs.fontFactor; font.bold: true }
             Item { Layout.fillWidth: true }
-            Ink { text: "Shift + ← / →  前后小节"; color: panel.muted; font.pixelSize: 12 }
+            Ink { text: "Shift + ← / →  前后小节"; color: panel.muted; font.pixelSize: 12 * prefs.fontFactor }
             ActionButton { glyph: "close"; hint: "关闭"; flat: true; implicitHeight: 28; onClicked: panel.close() }
         }
         RowLayout {
@@ -50,7 +50,7 @@ GlassPopup {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 36
                 selectByMouse: true; leftPadding: 12
-                font.pixelSize: 16; color: "#f5f7fb"
+                font.pixelSize: 16 * prefs.fontFactor; color: "#f5f7fb"
                 validator: IntValidator { bottom: 1; top: Math.max(1, panel.count) }
                 onAccepted: if (acceptableInput) panel.go(Number(text))
                 background: Rectangle {

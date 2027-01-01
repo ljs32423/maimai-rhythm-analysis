@@ -15,7 +15,7 @@ Button {
     rightPadding: 0
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
-    font.pixelSize: 13
+    font.pixelSize: 13 * prefs.fontFactor
     opacity: enabled ? 1 : .46
     scale: down ? .965 : 1
     Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }

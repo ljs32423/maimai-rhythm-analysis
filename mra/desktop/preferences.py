@@ -57,14 +57,25 @@ def _preset(values):
     return result
 
 
+UI_SCALES = (75, 80, 90, 100, 110, 125, 150, 175, 200)
+FONT_SCALES = tuple(range(80, 141, 10))
+
+
+def _scale(value, choices):
+    return value if type(value) is int and value in choices else 100
+
+
 class Preferences(QObject):
     warning = Signal(str)
     collectionChanged = Signal(str, str)
     bookmarksChanged = Signal()
     appearanceChanged = Signal()
+    scaleAboutToChange = Signal()
+    uiScaleChanged = Signal()
+    fontScaleChanged = Signal()
     presetsChanged = Signal()
 
-    def __init__(self, root: Path, parent=None):
+    def __init__(self, root: Path, parent=None, *, fixed_display=False):
         super().__init__(parent)
         self.path = profile_path(root)
         self._timer = QTimer(self, singleShot=True, interval=300)
@@ -88,6 +99,9 @@ class Preferences(QObject):
         self.played = keys("played")[:100]
         self.imports = keys("imports")
         self._playback = _playback(data.get("playback"))
+        self._fixed_display = fixed_display
+        self._ui_scale = _scale(data.get("uiScale"), UI_SCALES)
+        self._font_scale = _scale(data.get("fontScale"), FONT_SCALES)
         self._glass = data.get("glass", True) is not False
         size = data.get("cardSize")
         self._card_size = size if type(size) is int and size in range(3) else 1
@@ -106,6 +120,40 @@ class Preferences(QObject):
 
     # 播放控件只在创建时读取一次，后续写回不打断滑块拖动。
     initialPlayback = Property("QVariantMap", lambda self: dict(self._playback), constant=True)
+    uiScales = Property("QVariantList", lambda self: list(UI_SCALES), constant=True)
+    fontScales = Property("QVariantList", lambda self: list(FONT_SCALES), constant=True)
+
+    @Property(int, notify=uiScaleChanged)
+    def uiScale(self):
+        return 100 if self._fixed_display else self._ui_scale
+
+    @uiScale.setter
+    def uiScale(self, value):
+        if not self._fixed_display and value in UI_SCALES and self._ui_scale != value:
+            self.scaleAboutToChange.emit()
+            self._ui_scale = value
+            self._schedule()
+            self.uiScaleChanged.emit()
+
+    @Property(int, notify=fontScaleChanged)
+    def fontScale(self):
+        return 100 if self._fixed_display else self._font_scale
+
+    @fontScale.setter
+    def fontScale(self, value):
+        if not self._fixed_display and value in FONT_SCALES and self._font_scale != value:
+            self.scaleAboutToChange.emit()
+            self._font_scale = value
+            self._schedule()
+            self.fontScaleChanged.emit()
+
+    uiFactor = Property(float, lambda self: self.uiScale / 100, notify=uiScaleChanged)
+    fontFactor = Property(float, lambda self: self.fontScale / 100, notify=fontScaleChanged)
+
+    def step_ui_scale(self, steps):
+        index = UI_SCALES.index(self.uiScale) + steps
+        self.uiScale = UI_SCALES[max(0, min(index, len(UI_SCALES) - 1))]
+
     @Property(bool, notify=appearanceChanged)
     def glass(self):
         return self._glass
@@ -213,6 +261,7 @@ class Preferences(QObject):
         if not self._dirty:
             return
         payload = json.dumps(dict(self._previous, favorites=sorted(self.favorites), played=self.played,
+                                  uiScale=self._ui_scale, fontScale=self._font_scale,
                                   cardSize=self._card_size, focusMode=self._focus, filterPresets=self._presets,
                                   imports=self.imports, playback=self._playback, bookmarks=self._marks,
                                   glass=self._glass),

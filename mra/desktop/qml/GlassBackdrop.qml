@@ -15,7 +15,8 @@ Item {
         visible: false
         live: false
         sourceItem: backdrop.effects ? backdrop.panel : null
-        sourceRect: sourceItem ? Qt.rect(-sourceItem.x, -sourceItem.y, backdrop.width, backdrop.height)
+        sourceRect: sourceItem ? Qt.rect(-sourceItem.x / sourceItem.scale, -sourceItem.y / sourceItem.scale,
+                                         backdrop.width / sourceItem.scale, backdrop.height / sourceItem.scale)
                                : Qt.rect(0, 0, 0, 0)
         // 玻璃边缘读取细节，中心读取同一帧的低分辨率层。
         textureSize: Qt.size(Math.max(1, backdrop.width / 2), Math.max(1, backdrop.height / 2))

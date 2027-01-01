@@ -13,7 +13,7 @@ ApplicationWindow {
     title: !showingLibrary && song.title ? song.title + " — 节奏解析" : "Maimai Rhythm Analysis"
     color: "#000000"
     font.family: "Microsoft YaHei"
-    font.pixelSize: 13
+    font.pixelSize: 13 * prefs.fontFactor
     property bool showingLibrary: true
     property bool wasMax: false
     readonly property bool fullScreen: visibility === Window.FullScreen
@@ -23,7 +23,7 @@ ApplicationWindow {
     readonly property alias dialogTexture: backdrop.dialogTexture
     function disableGlass() { backdrop.failed = true }
     readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible
-                                    || importFolder.active
+                                    || importChoice.visible || importFiles.active || importFolder.active
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
     readonly property bool canToggleFullScreen: showingLibrary ? !blocked : hotkeys
 
@@ -66,6 +66,10 @@ ApplicationWindow {
             editorDialog.leave(-1)
         }
     }
+    Shortcut {
+        sequence: "Ctrl+,"; enabled: !win.blocked && !stage.menuOpen
+        onActivated: settingsDialog.open()
+    }
     Shortcut { sequence: "Space"; enabled: win.hotkeys; onActivated: stage.toggle() }
     Shortcut { sequence: "Left"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs - 1000) }
     Shortcut { sequence: "Right"; enabled: win.hotkeys; onActivated: stage.jump(stage.clockMs + 1000) }
@@ -99,6 +103,13 @@ ApplicationWindow {
         function onImported() { catalog.showImported() }
     }
 
+    Connections {
+        target: prefs
+        function onUiScaleChanged() {
+            if (!win.blocked && !stage.menuOpen) zoomTimer.restart()
+        }
+    }
+
     GlassBackdrop {
         id: backdrop
         anchors.fill: parent
@@ -107,13 +118,17 @@ ApplicationWindow {
     LibraryPage {
         id: catalog
         objectName: "catalog"
-        anchors.fill: parent
+        // 和网页缩放一样，把当前窗口换算成逻辑视口，再让卡片重新排版。
+        transformOrigin: Item.TopLeft
+        scale: prefs.uiFactor
+        width: parent.width / scale
+        height: parent.height / scale
         visible: win.showingLibrary
         canReturn: !!win.song.key
         onChoose: (key, difficulty) => win.openChart(key, difficulty)
         onBrowse: { win.showingLibrary = false; stage.forceActiveFocus() }
         onSettings: settingsDialog.open()
-        onImportRequested: importFolder.active = true
+        onImportRequested: importChoice.open()
     }
     Player {
         id: stage
@@ -140,7 +155,7 @@ ApplicationWindow {
             Ink {
                 width: parent.width
                 text: desk.loading ? "正在解析谱面…" : desk.errorText || "无法加载歌曲"
-                font.pixelSize: 15
+                font.pixelSize: 15 * prefs.fontFactor
                 wrapMode: Text.Wrap; elide: Text.ElideNone
                 horizontalAlignment: Text.AlignHCenter
             }
@@ -154,6 +169,48 @@ ApplicationWindow {
     EditorDialog { id: editorDialog; objectName: "editorDialog"; onSaved: desk.reload() }
     SettingsDialog {
         id: settingsDialog; objectName: "settingsDialog"; glassSupported: win.glassAvailable
+    }
+    GlassPopup {
+        id: importChoice
+        modal: true; focus: true; padding: 22
+        contentItem: ColumnLayout {
+            spacing: 14
+            Ink { text: "导入歌曲"; font.pixelSize: 18 * prefs.fontFactor; font.bold: true }
+            Ink { text: "选择文件夹会同时导入各级子目录中的歌曲和曲包。"; color: importChoice.muted }
+            RowLayout {
+                spacing: 10
+                ActionButton {
+                    objectName: "chooseImportFolder"
+                    text: "选择文件夹"; glyph: "folder"; highlighted: true
+                    Layout.fillWidth: true
+                    onClicked: { importChoice.close(); importFolder.active = true }
+                }
+                ActionButton {
+                    objectName: "chooseImportFiles"
+                    text: "选择 ZIP / ADX"; glyph: "plus"
+                    Layout.fillWidth: true
+                    onClicked: { importChoice.close(); importFiles.active = true }
+                }
+            }
+        }
+    }
+    Loader {
+        id: importFiles
+        active: false
+        onLoaded: item.open()
+        sourceComponent: Dialogs.FileDialog {
+            objectName: "importFilesDialog"
+            title: "选择一个或多个曲包"
+            fileMode: Dialogs.FileDialog.OpenFiles
+            nameFilters: ["谱面曲包 (*.zip *.adx)"]
+            acceptLabel: "导入歌曲"
+            rejectLabel: "取消"
+            onRejected: importFiles.active = false
+            onAccepted: {
+                desk.importSources(Array.from(selectedFiles))
+                importFiles.active = false
+            }
+        }
     }
     Loader {
         id: importFolder
@@ -172,6 +229,24 @@ ApplicationWindow {
         }
     }
     GlassPane {
+        objectName: "zoomHint"
+        visible: zoomTimer.running && !win.blocked && !stage.menuOpen
+        anchors.horizontalCenter: win.showingLibrary ? parent.horizontalCenter : undefined
+        anchors.right: win.showingLibrary ? undefined : parent.right
+        anchors.rightMargin: 32
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: win.showingLibrary ? 16 : stage.stripModel.height + 3
+        width: zoomLabel.implicitWidth + 32; height: win.showingLibrary ? 42 : 28
+        radius: height / 2; density: .94
+        Ink {
+            id: zoomLabel
+            anchors.centerIn: parent
+            text: "界面缩放  " + prefs.uiScale + "%     Ctrl + 0  还原"
+            color: "#bcf4ff"; font.weight: Font.DemiBold
+        }
+        Timer { id: zoomTimer; interval: 1300 }
+    }
+    GlassPane {
         objectName: "fullscreenHint"
         // 实时圆盘由 DWM 在 Qt 上方合成，分析页的提示放在右栏。
         x: Math.round(win.showingLibrary ? (win.width - width) / 2
@@ -186,7 +261,7 @@ ApplicationWindow {
             id: hintLabel
             anchors.centerIn: parent
             text: "按 Esc 退出全屏"; color: "#d3fcff"
-            font.pixelSize: 14; font.weight: Font.DemiBold
+            font.pixelSize: 14 * prefs.fontFactor; font.weight: Font.DemiBold
         }
         Timer { id: hintTimer; interval: 2850; running: win.fullScreen }
     }

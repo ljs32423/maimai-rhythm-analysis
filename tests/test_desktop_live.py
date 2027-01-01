@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, QTimer, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -531,6 +531,12 @@ class DesktopLiveTests(unittest.TestCase):
         right = self.viewport.mapToScene(QPointF(self.viewport.width(), 0)).x()
         self.assertGreaterEqual(hint.x(), right)
         self.assertLessEqual(hint.x() + hint.width(), self.win.width())
+        strip = self.win.findChild(QQuickItem, "strip")
+        fixed = self.viewport.mapToScene(QPointF()), self.viewport.size(), strip.y(), strip.size()
+        QTest.keyClick(self.win, Qt.Key_Plus, Qt.ControlModifier)
+        self.win.grabWindow()
+        self.assertEqual(self.ws.preferences.uiScale, 110)
+        self.assertEqual((self.viewport.mapToScene(QPointF()), self.viewport.size(), strip.y(), strip.size()), fixed)
         QTest.keyClick(self.win, Qt.Key_Escape)
         self.wait_for(lambda: not hint.isVisible())
         self.assertFalse(self.win.property("showingLibrary"))
@@ -595,6 +601,147 @@ class DesktopLiveTests(unittest.TestCase):
         self.click_item(panel.findChild(QQuickItem, "applyFilters"))
         self.assertEqual([r["id"] for r in lib.rows], ["A"])
         self.assertEqual(lib.matchedDifficulty("A"), 5)
+
+    def test_browser_zoom_and_font_controls_are_independent(self):
+        self.win.resize(1366, 768)
+        grid = self.win.findChild(QQuickItem, "library")
+        search = self.win.findChild(QQuickItem, "search")
+        prefs = self.ws.preferences
+        initial_size = self.win.size()
+        self.wait_for(lambda: grid.property("columns") == 4)
+        old_font = search.property("font").pixelSize()
+        search.forceActiveFocus()
+        QTest.keyClick(self.win, Qt.Key_Equal, Qt.ControlModifier)
+        self.assertEqual(prefs.uiScale, 110)
+        self.wait_for(lambda: grid.property("columns") == 3)
+        QTest.keyClick(self.win, Qt.Key_Plus, Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(prefs.uiScale, 125)
+        QTest.keyClick(self.win, Qt.Key_Minus, Qt.ControlModifier | Qt.KeypadModifier)
+        self.assertEqual(prefs.uiScale, 110)
+        self.assertEqual(search.property("text"), "")
+        self.assertEqual(self.win.size(), initial_size)
+        self.assertEqual(search.property("font").pixelSize(), old_font)
+        QTest.keyClick(self.win, Qt.Key_Comma, Qt.ControlModifier)
+        panel = self.win.findChild(QObject, "settingsDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        self.click_item(panel.findChild(QQuickItem, "fontScaleUp"))
+        self.assertEqual((prefs.uiScale, prefs.fontScale), (110, 110))
+        self.assertGreater(search.property("font").pixelSize(), old_font)
+        QTest.keyClick(self.win, Qt.Key_0, Qt.ControlModifier)
+        self.assertEqual((prefs.uiScale, prefs.fontScale), (100, 110))
+        self.click_item(panel.findChild(QQuickItem, "uiScaleDown"))
+        self.assertEqual((prefs.uiScale, prefs.fontScale), (90, 110))
+        self.click_item(panel.findChild(QQuickItem, "resetDisplay"))
+        self.assertEqual((prefs.uiScale, prefs.fontScale), (100, 100))
+        self.assertEqual(search.property("font").pixelSize(), old_font)
+        panel.close()
+
+    def test_zoomed_popups_stay_in_the_window_and_outside_the_disc(self):
+        self.win.resize(1040, 660)
+        prefs = self.ws.preferences
+        panel = self.win.findChild(QObject, "settingsDialog")
+        panel.open()
+        self.wait_for(lambda: panel.property("opened"))
+        for ui, font in ((200, 140), (75, 80), (150, 120), (100, 100)):
+            prefs.uiScale, prefs.fontScale = ui, font
+            self.win.grabWindow()
+            bg = panel.property("background")
+            center = bg.mapToScene(bg.boundingRect().center())
+            self.assertAlmostEqual(center.x(), self.win.width() / 2, delta=1)
+            self.assertAlmostEqual(center.y(), self.win.height() / 2, delta=1)
+            self.assertGreaterEqual(min(bg.mapToScene(QPointF()).toTuple()), 0)
+        panel.close()
+        self.load()
+        prefs.uiScale, prefs.fontScale = 200, 140
+        self.win.grabWindow()
+        right = self.viewport.mapToScene(QPointF(self.viewport.width(), 0)).x()
+        for name in ("difficultyList", "navigationPopup", "playbackOptions"):
+            popup = self.win.findChild(QObject, name)
+            popup.open()
+            self.wait_for(lambda: popup.property("opened"))
+            self.win.grabWindow()
+            bg = popup.property("background")
+            corner = bg.mapToScene(QPointF(bg.width(), bg.height()))
+            self.assertGreaterEqual(bg.mapToScene(QPointF()).x(), right, name)
+            self.assertGreaterEqual(bg.mapToScene(QPointF()).y(), 0, name)
+            self.assertLessEqual(corner.x(), self.win.width(), name)
+            self.assertLessEqual(corner.y(), self.win.height(), name)
+            popup.close()
+
+    def test_zoom_wheel_keeps_the_current_row_and_respects_limits(self):
+        self.win.resize(1366, 768)
+        grid = self.win.findChild(QQuickItem, "library")
+        self.ws.library.replace([dict(id=str(i), difficulties=[]) for i in range(150)])
+        prefs = self.ws.preferences
+        self.wait_for(lambda: grid.property("count") == 150)
+        grid.setProperty("contentY", grid.property("cellHeight") * 5)
+        self.win.grabWindow()
+        index = grid.indexAt(20, grid.property("contentY") + 1)
+        self.assertGreater(index, 0)
+
+        def wheel(delta, modifier=Qt.ControlModifier):
+            point = QPointF(320, 380)
+            event = QWheelEvent(point, point, QPoint(), QPoint(0, delta), Qt.NoButton, modifier,
+                                Qt.ScrollUpdate, False)
+            QCoreApplication.sendEvent(self.win, event)
+            QCoreApplication.processEvents()
+
+        wheel(60)
+        self.assertEqual(prefs.uiScale, 100)
+        wheel(60)
+        self.assertEqual(prefs.uiScale, 110)
+        self.win.grabWindow()
+        first = grid.indexAt(20, grid.property("contentY") + 1)
+        self.assertLessEqual(first, index)
+        self.assertLess(index, first + grid.property("columns"))
+        wheel(240)
+        self.assertEqual(prefs.uiScale, 150)
+        wheel(1200)
+        self.assertEqual(prefs.uiScale, 200)
+        wheel(-2400)
+        self.assertEqual(prefs.uiScale, 75)
+        wheel(120, Qt.NoModifier)
+        self.assertEqual(prefs.uiScale, 75)
+        self.assertEqual(prefs.cardSize, 1)
+
+    def test_analysis_zoom_only_changes_cards_and_keeps_native_geometry(self):
+        self.load()
+        prefs = self.ws.preferences
+        def item(name):
+            return self.win.findChild(QQuickItem, name)
+
+        strip = item("strip")
+        cards = item("analysisCards")
+        toolbar = item("sourceButton").parentItem().parentItem()
+        controls = item("analysisControls")
+
+        def bounds(node):
+            return (node.mapToScene(QPointF()), node.mapToScene(QPointF(node.width(), node.height())))
+
+        for size, height_scale in (((1040, 660), 1.), ((1040, 780), 1.), ((1366, 768), 2.), ((1920, 1080), 1.)):
+            with self.subTest(size=size, height_scale=height_scale):
+                self.win.resize(*size)
+                self.player.setProperty("zoom", height_scale)
+                prefs.uiScale = prefs.fontScale = 100
+                self.win.grabWindow()
+                fixed = [bounds(node) for node in (self.viewport, strip, toolbar)]
+                zoom = self.player.property("zoom")
+                for ui, font in ((75, 80), (125, 100), (150, 80), (150, 120), (200, 140), (100, 100)):
+                    prefs.uiScale, prefs.fontScale = ui, font
+                    self.win.grabWindow()
+                    self.assertEqual([bounds(node) for node in (self.viewport, strip, toolbar)], fixed)
+                    self.assertEqual(self.player.property("zoom"), zoom)
+                    self.assertEqual(cards.scale(), ui / 100)
+                    self.assertGreater(bounds(cards)[0].x(), fixed[0][1].x())
+                    self.assertLessEqual(bounds(cards)[1].x(), size[0])
+                    self.assertGreaterEqual(bounds(cards)[0].y(), fixed[2][1].y())
+                    self.assertLessEqual(bounds(controls)[1].y(), fixed[1][0].y())
+                    self.assertLessEqual(bounds(item("difficulty"))[1].y(), bounds(item("songDetails"))[1].y())
+                    for name in ("play", "bookmark", "speedInput", "delayInput", "seek"):
+                        left, right = bounds(item(name))
+                        self.assertGreaterEqual(left.x(), bounds(controls)[0].x(), name)
+                        self.assertLessEqual(right.x(), bounds(controls)[1].x() + 1, name)
+                        self.assertGreater(right.x(), left.x(), name)
 
     def test_card_density_and_focus_preserve_playback_layout(self):
         self.win.resize(1366, 768)
