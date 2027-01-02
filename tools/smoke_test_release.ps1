@@ -43,7 +43,7 @@ try {
     }
     & $python -c "from mra.preview_audio import preview_audio; from mra.media_tools import require_binary; require_binary('ffmpeg'); print('Audio smoke test: ok')"
     if ($LASTEXITCODE -ne 0) { throw "Audio check failed" }
-    & $python -c "import numpy, scipy, matplotlib, PIL; from mra.song_store import _SongCatalogIndex; print('Desktop imports ok')"
+    & $python -B -c "import numpy.testing, matplotlib, PIL; from mra.song_store import _SongCatalogIndex; from mra.align_audio import estimate_track_offset; from mra.preview_audio import preview_audio; print('Desktop imports ok')"
     if ($LASTEXITCODE -ne 0) {
         throw "Embedded Python import smoke test failed with exit code $LASTEXITCODE"
     }

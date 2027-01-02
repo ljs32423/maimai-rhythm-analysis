@@ -53,12 +53,6 @@ function Copy-DirectoryContent([string]$Source, [string]$Destination) {
     }
 }
 
-# 相对 .tools 的结构在发布包中保持一致，供运行时按固定路径定位工具。
-function Copy-Runtime([string]$RelativePath) {
-    $source = Join-Path (Join-Path $project ".tools") $RelativePath
-    $destination = Join-Path $runtimeRoot $RelativePath
-    Copy-DirectoryContent $source $destination
-}
 
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 # 旧版运行时也有 python.exe，打包前检查桌面预览所需的组件。
@@ -119,17 +113,12 @@ if ($SkipRuntimeBuild) {
 if ($LASTEXITCODE -ne 0) {
     throw "组装 MajdataViewX 失败，退出码 $LASTEXITCODE"
 }
-Copy-Runtime "python\$pythonVersion"
-
-# Qt 加载嵌套控件插件时仍受 Windows 路径长度限制，将发布包内的 QML 模块放到较浅的目录。
-$packagePrefix = (Resolve-Path -LiteralPath $packageRoot).Path + [IO.Path]::DirectorySeparatorChar
-$qmlSource = (Resolve-Path -LiteralPath (Join-Path $runtimeRoot "python\$pythonVersion\Lib\site-packages\PySide6\qml")).Path
-$qmlTarget = [IO.Path]::GetFullPath((Join-Path $packageRoot "required-programs\qml"))
-if (-not $qmlSource.StartsWith($packagePrefix, [StringComparison]::OrdinalIgnoreCase) -or
-    -not $qmlTarget.StartsWith($packagePrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "QML 模块路径超出发行包暂存目录"
+$pythonTarget = Join-Path $runtimeRoot "python\$pythonVersion"
+$qmlTarget = Join-Path $packageRoot "required-programs\qml"
+& (Join-Path $pythonSource "python.exe") -B -X utf8 (Join-Path $PSScriptRoot "stage_runtime.py") $pythonSource $pythonTarget $qmlTarget
+if ($LASTEXITCODE -ne 0) {
+    throw "组装桌面运行组件失败。"
 }
-Move-Item -LiteralPath $qmlSource -Destination $qmlTarget
 
 $requiredFiles = @(
     (Join-Path $runtimeRoot "python\$pythonVersion\python.exe")
@@ -146,7 +135,7 @@ $runAll = @'
 setlocal
 cd /d "%~dp0"
 set "MRA_APP_ROOT=%~dp0"
-"%~dp0..\required-programs\.tools\python\3.12.10\python.exe" -m mra.run_all %*
+"%~dp0..\required-programs\.tools\python\3.12.10\python.exe" -B -m mra.run_all %*
 exit /b %errorlevel%
 '@
 

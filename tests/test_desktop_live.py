@@ -1,6 +1,7 @@
 """离屏加载桌面 QML 和曲库。仅模拟 Windows 预览进程与 DWM 窗口。"""
 import gc
 import os
+import re
 from ctypes import addressof
 from ctypes.wintypes import MSG
 from pathlib import Path
@@ -560,6 +561,105 @@ class DesktopLiveTests(unittest.TestCase):
         QTest.keyClick(self.win, Qt.Key_F11)
         self.wait_for(lambda: self.win.windowState() == Qt.WindowNoState)
 
+    def test_help_search_and_guides_stay_in_the_dialog(self):
+        warnings = []
+        connection = self.engine.warnings.connect(lambda issues: warnings.extend(e.toString() for e in issues))
+        self.addCleanup(self.engine.warnings.disconnect, connection)
+        self.win.resize(1040, 660)
+        self.ws.preferences.uiScale, self.ws.preferences.fontScale = 200, 140
+        self.win.grabWindow()
+        self.assertIsNone(self.win.findChild(QObject, "helpDialog"))
+        self.click_item(self.win.findChild(QQuickItem, "libraryHelp"))
+        panel = self.win.findChild(QObject, "helpDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        search = panel.findChild(QQuickItem, "helpSearch")
+        results = panel.findChild(QQuickItem, "helpResults")
+        self.assertTrue(self.win.property("blocked"))
+        self.assertTrue(search.hasActiveFocus())
+        self.assertGreater(results.width(), 550)
+        self.assertIn("歌曲库", results.property("model")[0]["heading"])
+        QTest.keyClick(self.win, Qt.Key_PageDown)
+        self.assertGreater(results.property("contentY"), results.property("originY"))
+        QTest.keyClick(self.win, Qt.Key_PageUp)
+        self.assertAlmostEqual(results.property("contentY"), results.property("originY"))
+
+        def find(query):
+            search.setProperty("text", query)
+            return results.property("model")
+
+        self.assertIn("分析页", find("f5")[0]["heading"])
+        self.assertIn("重做", find("Ctrl + Shift + Z")[0]["title"])
+        self.assertEqual([row["title"] for row in find("Ctrl++")], ["放大界面"])
+        self.assertNotIn("F11", [key for row in find("F1") for key in row["labels"]])
+        self.assertTrue(any(not row["labels"] for row in find("书签")))
+        self.assertFalse(find("不存在的帮助内容"))
+        QTest.keyClick(self.win, Qt.Key_F, Qt.ControlModifier)
+        self.assertEqual(search.property("selectedText"), "不存在的帮助内容")
+        self.assertEqual(self.win.findChild(QQuickItem, "search").property("text"), "")
+        topics = panel.findChild(QQuickItem, "helpTopic0").parentItem()
+        guides = [node for node in topics.childItems() if node.objectName().startswith("helpTopic")
+                  and node.property("number")]
+        self.assertGreaterEqual(len(guides), 6)
+        for guide in guides:
+            self.click_item(guide)
+            self.assertEqual(search.property("text"), "")
+            self.assertEqual(results.property("model")[0]["heading"], guide.property("text"))
+            self.assertGreaterEqual(results.property("count"), 4)
+        QTest.keyClick(self.win, Qt.Key_Escape)
+        self.assertFalse(self.win.property("blocked"))
+        self.assertTrue(self.win.property("showingLibrary"))
+        self.assertEqual(warnings, [])
+
+    def test_help_follows_the_page_and_does_not_trigger_playback_keys(self):
+        self.load()
+        self.click_item(self.win.findChild(QQuickItem, "playerHelp"))
+        panel = self.win.findChild(QObject, "helpDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        results = panel.findChild(QQuickItem, "helpResults")
+        self.assertIn("播放", results.property("model")[0]["heading"])
+        for key in (Qt.Key_Space, Qt.Key_Right, Qt.Key_F11):
+            QTest.keyClick(self.win, key)
+        self.assertFalse(self.player.property("playing"))
+        self.assertEqual(self.player.property("clockMs"), 0)
+        self.assertFalse(self.win.property("fullScreen"))
+        QTest.keyClick(self.win, Qt.Key_F, Qt.ControlModifier)
+        self.assertFalse(self.win.property("showingLibrary"))
+        QTest.keyClick(self.win, Qt.Key_F1)
+        self.assertTrue(self.win.property("hotkeys"))
+        QTest.keyClick(self.win, Qt.Key_F11)
+        self.wait_for(lambda: self.win.property("fullScreen"))
+        QTest.keyClick(self.win, Qt.Key_F1)
+        self.wait_for(lambda: panel.property("opened"))
+        QTest.keyClick(self.win, Qt.Key_Escape)
+        self.assertFalse(self.win.property("blocked"))
+        self.assertTrue(self.win.property("fullScreen"))
+        QTest.keyClick(self.win, Qt.Key_Escape)
+        self.wait_for(lambda: not self.win.property("fullScreen"))
+        self.click_item(self.win.findChild(QQuickItem, "toLibrary"))
+        self.assertTrue(self.win.property("showingLibrary"))
+        QTest.keyClick(self.win, Qt.Key_F1)
+        self.wait_for(lambda: panel.property("opened"))
+        self.assertIn("歌曲库", results.property("model")[0]["heading"])
+        self.click_item(panel.findChild(QQuickItem, "closeHelp"))
+        self.assertFalse(self.win.property("blocked"))
+
+    def test_help_includes_application_shortcuts(self):
+        QTest.keyClick(self.win, Qt.Key_F1)
+        panel = self.win.findChild(QObject, "helpDialog")
+        self.wait_for(lambda: panel.property("opened"))
+        results = panel.findChild(QQuickItem, "helpResults")
+        labels = {key.replace(" ", "") for row in results.property("model") for key in row["labels"]}
+        # 包括 Python 缩放事件、标准保存键、数字输入框和歌曲列表的 Keys 处理。
+        required = {"Ctrl+＋", "Ctrl+=", "Ctrl+-", "Ctrl+0", "Ctrl+滚轮", "Ctrl+S",
+                    "Enter", "Home", "End", "↑", "↓", "Esc"}
+        symbols = {"Space": "空格", "Left": "←", "Right": "→", "Escape": "Esc",
+                   "PgUp": "PageUp", "PgDown": "PageDown"}
+        for path in (Path(__file__).resolve().parents[1] / "mra/desktop/qml").rglob("*.qml"):
+            for value in re.findall(r'\bsequences?\s*:\s*("[^"]+"|\[[^\]]+\])', path.read_text("utf-8")):
+                for key in re.findall(r'"([^"]+)"', value):
+                    required.add("+".join(symbols.get(part, part) for part in key.split("+")))
+        self.assertFalse(required - labels, required - labels)
+
     def click_filter(self, panel, group, label):
         choices = panel.findChild(QQuickItem, group)
         item = next(child for child in choices.childItems() if child.property("text") == label)
@@ -730,6 +830,14 @@ class DesktopLiveTests(unittest.TestCase):
                     prefs.uiScale, prefs.fontScale = ui, font
                     self.win.grabWindow()
                     self.assertEqual([bounds(node) for node in (self.viewport, strip, toolbar)], fixed)
+                    self.assertEqual(item("toLibrary").property("text"), "歌曲库")
+                    self.assertEqual(item("sourceButton").property("text"), "播放选项")
+                    row = item("toLibrary").parentItem()
+                    for button in row.childItems():
+                        content = button.property("contentItem")
+                        if content and button.isVisible():
+                            self.assertGreaterEqual(button.width(), content.implicitWidth())
+                            self.assertLessEqual(button.x() + button.width(), row.width() + 1)
                     self.assertEqual(self.player.property("zoom"), zoom)
                     self.assertEqual(cards.scale(), ui / 100)
                     self.assertGreater(bounds(cards)[0].x(), fixed[0][1].x())

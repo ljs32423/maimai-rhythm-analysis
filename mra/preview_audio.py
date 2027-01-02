@@ -5,12 +5,10 @@ from collections import defaultdict
 import math
 from pathlib import Path
 import subprocess
-import warnings
 
 import numpy as np
-from scipy.io import wavfile
-from scipy.signal import resample_poly
 
+from . import wavfile
 from .media_tools import require_binary
 from .viewer_protocol import MAJDATA_X_VOLUME
 from .simai_parser import Note, NoteType
@@ -26,6 +24,8 @@ def _audio_as_float(data: np.ndarray) -> np.ndarray:
     """
     if np.issubdtype(data.dtype, np.floating):
         result = data.astype(np.float32, copy=False)
+    elif data.dtype == np.uint8:
+        result = (data.astype(np.float32) - 128) / 128
     else:
         info = np.iinfo(data.dtype)
         result = data.astype(np.float32) / max(abs(info.min), info.max)
@@ -33,6 +33,34 @@ def _audio_as_float(data: np.ndarray) -> np.ndarray:
         result = np.column_stack((result, result))
     elif result.shape[1] > 2:
         result = result[:, :2]
+    return result
+
+
+def _resample(sample: np.ndarray, rate: int, target: int) -> np.ndarray:
+    """对短键音做零相位多相重采样，不引入滤波延迟，也不生成插零后的长音轨。"""
+    if min(rate, target) <= 0:
+        raise ValueError("音频采样率必须为正数")
+    if rate == target:
+        return sample
+    divisor = math.gcd(rate, target)
+    up, down = target // divisor, rate // divisor
+    width = max(up, down)
+    half = 10 * width
+    # 截止频率取两个采样率中较低的奈奎斯特频率，沿用 5.0 Kaiser 窗。
+    taps = np.sinc(np.arange(-half, half + 1) / width) * np.kaiser(2 * half + 1, 5.)
+    taps = (taps * (up / taps.sum())).astype(np.float32)
+    result = np.empty(((len(sample) * up + down - 1) // down, 2), np.float32)
+    radius = (half + up - 1) // up
+    # 每个声道连续存放，避免在长键音的每个滤波窗口中跨声道跳读。
+    padded = np.pad(np.ascontiguousarray(sample.T), ((0, 0), (radius, radius)))
+    windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * radius + 1, axis=1)
+    taps = np.pad(taps, (up, 2 * up))
+    offsets = np.arange(-radius, radius + 1) * up
+    for i in range(min(up, len(result))):
+        # 每隔 up 个输出点，输入中心前进 down 个采样并复用同一组系数。
+        first, phase = divmod(i * down, up)
+        weights = taps[up + half + phase - offsets]
+        result[i::up] = np.einsum("cnw,w->nc", windows[:, first::down], weights)
     return result
 
 
@@ -55,16 +83,12 @@ def _decode_track(track: Path) -> np.ndarray:
 def _sound(path: Path, playback_rate: float = 1.) -> np.ndarray:
     if not path.is_file():
         raise FileNotFoundError(f"缺少 MajdataViewX 键音 {path.name}")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", wavfile.WavFileWarning)
-        rate, data = wavfile.read(path)
+    rate, data = wavfile.read(path)
     sample = _audio_as_float(data)
     # 预览中 BASS 会将整条音轨变速。仅预先反向伸缩键音波形，保持听到的
     # 音高和时长不变。事件起点仍在原曲采样坐标上，不能再乘一次倍速。
     target = round(SAMPLE_RATE * playback_rate)
-    if rate != target:
-        divisor = math.gcd(rate, target)
-        sample = resample_poly(sample, target // divisor, rate // divisor, axis=0)
+    sample = _resample(sample, rate, target)
     # v6 按文件名前缀分组，例如 slide_break_start 使用 Slide 的音量。
     return sample * MAJDATA_X_VOLUME[path.stem.split("_", 1)[0].capitalize()]
 

@@ -7,6 +7,7 @@ Item {
     property bool canReturn: false
     signal choose(string key, int difficulty)
     signal settings()
+    signal helpRequested()
     signal browse()
     signal importRequested()
 
@@ -361,6 +362,8 @@ Item {
             function clearSearch() { search.clear() }
             Row {
                 id: brand
+                visible: grid.width >= 560
+                width: visible ? implicitWidth : 0
                 anchors.left: parent.left
                 y: 16; spacing: 10
                 Rectangle {
@@ -393,12 +396,17 @@ Item {
             Row {
                 id: actions
                 anchors.right: parent.right
-                y: 15; spacing: 8
+                y: 15; spacing: page.narrowHeader ? 4 : 8
                 ToolbarButton { text: grid.width < 1450 + 840 * page.extra ? "" : "返回分析"; hint: "返回分析"; glyph: "return"; visible: page.canReturn; onClicked: page.browse() }
                 ToolbarButton {
                     glyph: "refresh"; text: ""; hint: "刷新歌曲"; implicitWidth: 42
                     enabled: !desk.scanning && !desk.importing
                     onClicked: desk.scan(true)
+                }
+                ToolbarButton {
+                    objectName: "libraryHelp"
+                    glyph: "help"; hint: "使用帮助  F1"; iconSize: 20
+                    onClicked: page.helpRequested()
                 }
                 ToolbarButton {
                     objectName: "openSettings"
@@ -415,7 +423,7 @@ Item {
                 id: toolbar
                 anchors.left: brand.right; anchors.leftMargin: page.narrowHeader ? 8 : 20
                 anchors.right: actions.left; anchors.rightMargin: 8
-                height: 42; y: 15; spacing: 8
+                height: 42; y: 15; spacing: page.narrowHeader ? 4 : 8
                 TextField {
                     id: search
                     objectName: "search"
@@ -423,7 +431,8 @@ Item {
                     placeholderText: width < 275 * prefs.fontFactor ? "搜索"
                         : width < 420 * prefs.fontFactor ? "搜索曲名、艺术家或谱面" : "搜索曲名、艺术家或谱面，如 DX 14.5"
                     placeholderTextColor: "#bdc0c9"; color: "#ffffff"
-                    leftPadding: 46; rightPadding: !text && width >= 330 * prefs.fontFactor ? 92 * prefs.fontFactor : 42
+                    leftPadding: 46
+                    rightPadding: text ? 42 : width >= 330 * prefs.fontFactor ? 92 * prefs.fontFactor : 12
                     font.pixelSize: 15 * prefs.fontFactor
                     selectByMouse: true
                     background: GlassPane {

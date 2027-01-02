@@ -220,6 +220,7 @@ Item {
     readonly property var stripModel: strip
     readonly property var clockSource: media
     signal home()
+    signal helpRequested()
 
     // 两条播放路径共用内接圆的边界。实时预览的四角由 DWM 在 Qt 场景上方裁切。
     Item {
@@ -315,25 +316,33 @@ Item {
                 anchors.top: parent.top; anchors.topMargin: info.height < 640 ? 10 : 20
                 visible: !player.immersive
                 height: 48; radius: height / 2
-                // 窄窗口收紧文字按钮两侧的留白。
-                readonly property bool shortLabels: width < 400 + 195 * (prefs.fontFactor - 1)
-                readonly property int trim: width < 428 + 195 * (prefs.fontFactor - 1) ? 8 : 0
+                // 始终显示操作名称，空间不足时先收紧留白，再省略辅助图标。
+                readonly property bool compact: false
+                component ToolbarAction: ActionButton {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: contentItem.implicitWidth + 10
+                    Layout.maximumWidth: implicitWidth
+                    flat: true
+                }
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
                     spacing: 1
-                    ActionButton {
+                    ToolbarAction {
                         objectName: "toLibrary"
-                        Layout.preferredWidth: text ? implicitWidth - toolbar.trim : implicitWidth
-                        text: toolbar.shortLabels ? "" : "歌曲库"; flat: true; glyph: "grid"; font.pixelSize: 13 * prefs.fontFactor
+                        text: "歌曲库"; glyph: "grid"
                         hint: "返回歌曲库  Esc"; onClicked: player.home()
                     }
                     Item { Layout.fillWidth: true }
                     ActionButton {
+                        objectName: "playerHelp"
+                        glyph: "help"; flat: true; iconSize: 19; hint: "使用帮助  F1"
+                        onClicked: player.helpRequested()
+                    }
+                    ToolbarAction {
                         objectName: "sourceButton"
-                        Layout.preferredWidth: text ? implicitWidth - toolbar.trim : implicitWidth
                         enabled: !desk.savingSweep
                         hint: "播放选项"
-                        text: toolbar.shortLabels ? "" : "播放选项"; flat: true; glyph: "settings"; font.pixelSize: 13 * prefs.fontFactor
+                        text: "播放选项"; glyph: toolbar.compact ? "" : "settings"
                         onClicked: options.open()
                     }
                 }

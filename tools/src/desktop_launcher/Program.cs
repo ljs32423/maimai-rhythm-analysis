@@ -68,9 +68,15 @@ internal static class Program
         }
         catch (Exception error)
         {
-            string hint = packaged
-                ? "请确认 app 和 required-programs 已完整解压到同一目录。"
-                : "请确认已安装 Python 3.12，并在项目目录运行 python -m pip install -r requirements.txt。";
+            string hint;
+            if (error.Message.Contains("无法加载桌面界面"))
+                hint = packaged
+                    ? "请重新完整解压程序，或打开安装包并选择「更新或修复」。"
+                    : "请检查下方提示的界面文件是否完整，更新完成后重新打开程序。";
+            else
+                hint = packaged
+                    ? "请确认 app 和 required-programs 已完整解压到同一目录。"
+                    : "请确认已安装 Python 3.12，并在项目目录运行 python -m pip install -r requirements.txt。";
             string message = "桌面应用运行失败。\n" + hint + "\n\n" + error.Message;
             if (smoke)
                 Console.Error.WriteLine(message);

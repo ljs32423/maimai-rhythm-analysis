@@ -9,9 +9,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import numpy as np
-from scipy.io import wavfile
 
-from mra import preview_audio
+from mra import preview_audio, wavfile
 from mra import viewer_protocol as rp
 from mra.desktop import viewer_session
 
@@ -192,6 +191,9 @@ class ViewerSessionTests(unittest.TestCase):
         self.session.play(self.folder, 6, 0, 1.0, 7, 0.5, True, False)
         self.assertEqual([k for k, _ in self.messages], [5, 0, 1, 2])
         self.assertNotEqual(self.messages[2][1]["TrackPath"], str(track))
+        if sys.platform == "win32":
+            self.assertFalse(track.exists())
+            self.assertTrue(Path(self.messages[2][1]["TrackPath"]).is_file())
         self.assertEqual(self.messages[-1][1]["Difficulty"], 5)
         self.decode.assert_called_once_with(self.folder / "track.mp3")
         self.session.stop()

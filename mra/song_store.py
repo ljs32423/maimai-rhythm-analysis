@@ -215,18 +215,19 @@ class _SongCatalogIndex:
 
     VERSION = 5  # 封面缓存键独立存储。
 
+    @staticmethod
+    def cache_filename(root: str) -> str:
+        """只根据已规范化的路径字符串计算文件名，不访问缓存里记录的曲库。"""
+        key = hashlib.sha256(os.path.normcase(root).encode("utf-8")).hexdigest()[:20]
+        return f"song-catalog-{key}.json"
+
     def __init__(self, root: Path):
         """用规范化根路径生成稳定缓存名，并为并发扫描共用一把构建锁。"""
         self.root = root.resolve()
-        # 缓存文件由歌曲根路径的哈希命名：normcase 抹平 Windows 盘符/大小写差异，
-        # 取前 20 个十六进制字符既足够区分不同曲库，也避免目录名直接进文件名。
-        cache_key = hashlib.sha256(
-            os.path.normcase(str(self.root)).encode("utf-8"),
-        ).hexdigest()[:20]
         self.cache_path = (
             Path(tempfile.gettempdir())
             / "maimai-rhythm-analysis"
-            / f"song-catalog-{cache_key}.json"
+            / self.cache_filename(str(self.root))
         )
         self._lock = threading.Lock()
         self._songs: list[dict[str, Any]] | None = None

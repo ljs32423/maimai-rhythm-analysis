@@ -24,6 +24,22 @@ class AudioAlignmentTests(unittest.TestCase):
     覆盖 estimate_track_offset 的偏移方向与数值精度，以及 align_audio.main 在
     未指定难度时对 MASTER / Re:MASTER 的默认选择行为。"""
 
+    def test_fft_matches_both_direct_correlation_ranges(self):
+        rng = np.random.default_rng(52)
+        for lengths in [(65, 32), (64, 60), (25, 25), (13, 1)]:
+            a, b = (rng.normal(size=n).astype(np.float32) for n in lengths)
+            for mode in ("full", "valid"):
+                corr = align_audio._correlate(a, b, valid=mode == "valid")
+                np.testing.assert_allclose(corr, np.correlate(a, b, mode), atol=1e-5)
+
+    def test_negative_lag_refines_to_the_sample(self):
+        sr = 11025
+        t = np.arange(sr * 36) / sr
+        track = (np.random.default_rng(51).normal(size=len(t)) * (.2 + .18 * np.sin(t**2))).astype(np.float32)
+        offset, confidence = estimate_track_offset(track[12987:], track, sr)
+        self.assertEqual(offset, -12987 / sr)
+        self.assertGreater(confidence, .8)
+
     def test_full_track_correlation_finds_preview_lead_in(self):
         """预览音轨前插 1.37 秒静音后，相关性对齐应恢复同方向的正偏移且置信度足够高。"""
         sr = 1000

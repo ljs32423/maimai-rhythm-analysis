@@ -22,7 +22,8 @@ ApplicationWindow {
     readonly property alias glassEnabled: backdrop.effects
     readonly property alias dialogTexture: backdrop.dialogTexture
     function disableGlass() { backdrop.failed = true }
-    readonly property bool blocked: catalog.menuOpen || editorDialog.visible || settingsDialog.visible
+    readonly property bool helpVisible: !!helpLoader.item && helpLoader.item.visible
+    readonly property bool blocked: catalog.menuOpen || helpVisible || editorDialog.visible || settingsDialog.visible
                                     || importChoice.visible || importFiles.active || importFolder.active
     readonly property bool hotkeys: !showingLibrary && !blocked && !stage.menuOpen && !stage.editing
     readonly property bool canToggleFullScreen: showingLibrary ? !blocked : hotkeys
@@ -60,11 +61,24 @@ ApplicationWindow {
         toastLabel.text = text
         toastTimer.restart()
     }
+    function showHelp() {
+        if (helpLoader.item) {
+            helpLoader.item.fromPlayer = !showingLibrary
+            helpLoader.item.open()
+        } else {
+            helpLoader.setSource("HelpDialog.qml", {fromPlayer: !showingLibrary})
+        }
+    }
     onClosing: (close) => {
         if (editorDialog.visible && editorDialog.dirty) {
             close.accepted = false
             editorDialog.leave(-1)
         }
+    }
+    Shortcut {
+        sequence: "F1"; autoRepeat: false
+        enabled: !win.blocked && !stage.menuOpen
+        onActivated: win.showHelp()
     }
     Shortcut {
         sequence: "Ctrl+,"; enabled: !win.blocked && !stage.menuOpen
@@ -127,6 +141,7 @@ ApplicationWindow {
         canReturn: !!win.song.key
         onChoose: (key, difficulty) => win.openChart(key, difficulty)
         onBrowse: { win.showingLibrary = false; stage.forceActiveFocus() }
+        onHelpRequested: win.showHelp()
         onSettings: settingsDialog.open()
         onImportRequested: importChoice.open()
     }
@@ -139,6 +154,7 @@ ApplicationWindow {
         obscured: win.blocked
         onExpand: win.toggleFullScreen()
         onHome: win.home(false)
+        onHelpRequested: win.showHelp()
         onSkip: step => win.skip(step)
         onEditMeter: editorDialog.show(win.song.key, win.song.difficulty, win.song.title)
         onMessage: text => win.tell(text)
@@ -164,6 +180,14 @@ ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 onClicked: win.home(false)
             }
+        }
+    }
+    Loader {
+        id: helpLoader
+        onLoaded: item.open()
+        onStatusChanged: if (status === Loader.Error) {
+            source = ""
+            win.tell("无法打开帮助，请检查程序文件是否完整。")
         }
     }
     EditorDialog { id: editorDialog; objectName: "editorDialog"; onSaved: desk.reload() }

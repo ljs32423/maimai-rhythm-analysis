@@ -23,8 +23,6 @@ import sys
 import tempfile
 from pathlib import Path
 import numpy as np
-from scipy import signal
-from scipy.ndimage import uniform_filter1d
 
 from .simai_parser import parse_maidata
 from .visualize import AnalysisContext, compute_rhythm_events
@@ -36,7 +34,7 @@ from .build_cache import file_fingerprint, fingerprint_digest, media_fingerprint
 
 ALIGN_SAMPLE_RATE = 22050  # 单位 Hz；预览与原曲使用相同采样率，才能直接比较采样点位移。
 # 修改匹配算法时递增版本，使已有偏移不能误用旧算法的缓存。
-ALIGNMENT_CACHE_REVISION = 2
+ALIGNMENT_CACHE_REVISION = 3
 
 
 def write_offset_file(path, offset):
@@ -175,8 +173,11 @@ def detect_first_onset(audio, sr, min_duration=0.3):
     for i in range(0, len(audio) - frame_size + 1, hop):
         e = np.sqrt(np.mean(audio[i:i+frame_size]**2))
         energy.append(e)
+    if not energy:
+        return None
     energy = np.array(energy)
-    energy_smooth = uniform_filter1d(energy, size=5)
+    energy_smooth = np.convolve(np.pad(energy, 2, mode="symmetric"), np.full(5, .2),
+                                mode="valid").astype(energy.dtype)
 
     # 用非静音帧的分位数适应音量，再设绝对下限，避免把底噪当成首音。
     audible = energy_smooth[energy_smooth > 1e-6]
@@ -204,9 +205,21 @@ def _energy_envelope(audio, sr, frame_seconds=0.008):  # 8ms (原 20ms)，包络
     """
     frame = max(1, int(sr * frame_seconds))
     centered = np.clip(audio - np.mean(audio), -0.50, 0.50)  # 放宽削波范围 (原 ±0.35)，保留更多动态
-    energy = np.sqrt(uniform_filter1d(centered * centered, size=frame, mode='nearest'))
-    envelope = energy[::frame]
+    # 只计算每隔一帧取样的窗口。边缘复制首尾值，偶数长度窗口向左多取一个点。
+    power = np.pad(centered * centered, (frame // 2, (frame - 1) // 2), mode="edge")
+    windows = np.lib.stride_tricks.sliding_window_view(power, frame)[::frame]
+    envelope = np.sqrt(windows.mean(axis=1, dtype=np.float64).astype(power.dtype))
     return (envelope - np.mean(envelope)) / (np.std(envelope) + 1e-9), centered, frame
+
+
+def _correlate(a, b, *, valid=False):
+    """实信号互相关。细化只取 b 完全落在 a 内的部分，可省掉接近一半的 FFT 空间。"""
+    length = len(a) if valid else len(a) + len(b) - 1
+    size = 1 << (length - 1).bit_length()
+    spectrum = np.fft.rfft(a, size)
+    spectrum *= np.fft.rfft(b[::-1], size)
+    start = len(b) - 1 if valid else 0
+    return np.fft.irfft(spectrum, size)[start:length]
 
 
 def _aligned_correlation(video, track, lag):
@@ -243,8 +256,8 @@ def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=4
     track_env, track_wave, _ = _energy_envelope(track_audio, sr)
     # full 互相关对两轨的每个相对位移打分，峰值对应的 lag 即粗对齐位移；
     # 正 lag 表示 video 里的同一事件比原曲出现得更晚（与偏移文件的正号含义一致）。
-    correlations = signal.correlate(video_env, track_env, mode='full', method='fft')
-    lags = signal.correlation_lags(len(video_env), len(track_env), mode='full')
+    correlations = _correlate(video_env, track_env)
+    lags = np.arange(1 - len(track_env), len(video_env))
     envelope_rate = sr / hop
     valid = (lags >= min_lag * envelope_rate) & (lags <= max_lag * envelope_rate)
     if not np.any(valid):
@@ -266,10 +279,10 @@ def estimate_track_offset(video_audio, track_audio, sr, min_lag=-15.0, max_lag=4
         video_start = track_start + coarse_samples - radius
         video_end = track_end + coarse_samples + radius
         if video_start >= 0 and video_end <= len(video_wave):
-            waveform_corr = signal.correlate(
+            waveform_corr = _correlate(
                 video_wave[video_start:video_end],
                 track_wave[track_start:track_end],
-                mode='valid', method='fft',
+                valid=True,
             )
             coarse_samples += int(np.argmax(waveform_corr)) - radius
 

@@ -234,6 +234,8 @@ class ViewerSession:
         if self._loaded != load:
             self._request(1, 206, load)
             self._loaded = load
+            if self._mix_dir and self._mix_file and load["TrackPath"] == str(self._mix_file):
+                self._mix_dir.discard_previous_mix(self._mix_file)
         status = self._request(2, 201, play)
         anchor = time.perf_counter()
         if status.get("State", 3) != 3:

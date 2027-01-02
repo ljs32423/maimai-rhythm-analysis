@@ -9,9 +9,8 @@ import sys
 from ctypes.wintypes import MSG
 from functools import cache
 from pathlib import Path
-from threading import Thread
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuick import QQuickItem
@@ -20,9 +19,9 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from ..config import load_config, resolve_songs_root
 from ..file_retry import retry_file_operation
 from ..song_library import PROJECT_ROOT
+from .cache_cleanup import start_cache_cleanup
 from .editor import Editor
 from .playfield import PlayfieldMask
-from .preview_temp import clear_stale_previews
 from .strip import RhythmStrip
 from .workspace import Workspace
 
@@ -126,9 +125,13 @@ def create_window(workspace: Workspace):
     engine = create_engine(workspace)
     workspace.editor = Editor(workspace.root, workspace)
     engine.rootContext().setContextProperty("editor", workspace.editor)
+    # Windows 图形启动器不一定能收到 Qt 的调试输出，保留实际出错的组件和行号。
+    errors = []
+    connection = engine.warnings.connect(lambda issues: errors.extend(issue.toString() for issue in issues))
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
+    engine.warnings.disconnect(connection)
     if not engine.rootObjects():
-        raise RuntimeError("无法加载桌面界面 Main.qml")
+        raise RuntimeError("\n".join(["无法加载桌面界面 Main.qml", *errors]))
     window = engine.rootObjects()[0]
     _ZoomInput(window, workspace.preferences)
     app = QGuiApplication.instance()
@@ -160,6 +163,11 @@ def main(argv=None):
     if os.environ.get("MRA_CACHE_ROOT") and (PROJECT_ROOT / ".ready").is_file():
         lease = retry_file_operation(lambda: (PROJECT_ROOT / ".ready").open("rb"))
     if args.smoke_test:
+        # 帮助页按需加载，打包检查时也要确认它和配套的脚本可用。
+        window.showHelp()
+        results = window.findChild(QQuickItem, "helpResults")
+        if not results or not results.property("count"):
+            raise RuntimeError("无法加载桌面界面中的使用帮助，请检查 HelpDialog.qml 和 HelpContent.js")
         QTimer.singleShot(120, app.quit)
     else:
         window.show()
@@ -168,7 +176,10 @@ def main(argv=None):
         if lease and os.name == "nt" and signal.startswith("Local\\MRA.Start."):
             with suppress(OSError), mmap.mmap(-1, 1, tagname=signal) as confirmation:
                 confirmation[0] = 1
-        Thread(target=clear_stale_previews, name="mra-preview-cleanup", daemon=True).start()
+        cache = QStandardPaths.writableLocation(QStandardPaths.CacheLocation)
+        qml = Path(cache) / "qmlcache" if cache and not os.environ.get("QML_DISK_CACHE_PATH") else None
+        cleanup = start_cache_cleanup(workspace.catalog.cache_path, qml)
+        app.aboutToQuit.connect(cleanup.set)
         workspace.scan()
         for warning in warnings:
             workspace.notice.emit(warning)

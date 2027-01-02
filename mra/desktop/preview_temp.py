@@ -139,6 +139,17 @@ class PreviewDirectory:
     def __exit__(self, *_):
         self.cleanup()
 
+    def discard_previous_mix(self, current: Path):
+        """仅在新音轨加载成功后回收另一槽位。播放器尚未释放旧音轨时保留它。"""
+        folder = Path(self.name)
+        if (self._lease.closed or folder.name[:-8] != _MIX or current.parent != folder
+                or not _NAMES[_MIX].fullmatch(current.name)):
+            return
+        previous = folder / ("b.wav" if current.name == "a.wav" else "a.wav")
+        with suppress(OSError):
+            if _regular(folder, directory=True) and _regular(previous) and _unused(previous):
+                previous.unlink()
+
     def cleanup(self):
         self._lease.close()
         with suppress(OSError):
