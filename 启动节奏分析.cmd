@@ -22,7 +22,7 @@ if not defined PYTHON (
 
 REM ===== 检查并安装依赖 =====
 REM 以桌面版必需模块作为快速检查，缺失时按项目依赖清单安装。
-%PYTHON% -c "from PySide6 import QtQuick, QtMultimedia; import numpy, scipy, matplotlib, PIL" >nul 2>&1
+%PYTHON% -c "from PySide6 import QtQuick, QtMultimedia; import numpy, matplotlib, PIL" >nul 2>&1
 if errorlevel 1 (
     echo [提示] 首次运行，正在安装依赖，请稍候...
     %PYTHON% -m pip install -r requirements.txt

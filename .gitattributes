@@ -1,2 +1,3 @@
 *.qsb binary
 *.frag text eol=lf
+*.cmd -text whitespace=cr-at-eol
